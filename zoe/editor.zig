@@ -181,8 +181,9 @@ pub const Outcome = union(enum) {
     /// `:rmfolder [dir]` -- drop a workspace folder: the named one, or
     /// with null the one the tree's cursor is in. Borrows `cmd_arg`.
     remove_folder: ?[]const u8,
-    /// `:wssave [file]` -- write the sidebar's folders (and this editor's
-    /// own theme, if it has one) to a `.zoe-workspace`. Null means the
+    /// `:wssave [file]` -- write the sidebar's folders (and the theme,
+    /// when it isn't the one `zoe.conf.lua` would pick) to a
+    /// `.zoe-workspace`. Null means the
     /// workspace file this session was opened from or last saved to.
     /// Borrows `cmd_arg`.
     ws_save: ?[]const u8,

@@ -20,8 +20,9 @@
 //!   the command line read: `{"version": 1, "folders": [...], "theme": ...}`
 //!   with the same folder entries, plus an optional theme name that
 //!   overrides zoe's usual choice (`zoe.conf.lua`'s `theme`, else the
-//!   window's). zoe owns every key in it, so writing it back loses
-//!   nothing but hand-added comments.
+//!   window's). `"window"` there means the window's theme even when
+//!   `zoe.conf.lua` sets one. zoe owns every key in it, so writing it
+//!   back loses nothing but hand-added comments.
 //!
 //! VS Code writes and accepts JSONC -- `//` and `/* */` comments, and a
 //! trailing comma before `]` or `}` -- which `std.json` rejects, so
@@ -385,7 +386,9 @@ pub const FolderSpec = struct {
 /// Everything `:wssave` writes, borrowed.
 pub const Snapshot = struct {
     folders: []const FolderSpec,
-    /// The editor's own theme, or null when it follows the window's.
+    /// The theme's name, `window` when it follows the window's despite
+    /// `zoe.conf.lua` setting one, or null when it is what reopening
+    /// would choose anyway (`Ui.workspaceSnapshot`).
     theme: ?[]const u8 = null,
     editors: ?*const EditorNode = null,
 };

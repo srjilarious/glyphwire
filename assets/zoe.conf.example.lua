@@ -53,7 +53,9 @@ config = {
     -- github-dark, github-light, catppuccin-mocha, catppuccin-macchiato,
     -- catppuccin-frappe, catppuccin-latte, tokyo-night, solarized-dark,
     -- solarized-light, darcula, cobalt2, dracula, nord, gruvbox-dark,
-    -- monokai. `:theme <name>` switches live; gw-grep follows this too.
+    -- monokai. `:theme <name>` switches live, `:theme config` comes back
+    -- here and `:theme window` follows the window's; gw-grep follows
+    -- this too.
     --
     -- Or a table: a built-in to start from plus the colors to change.
     theme = {

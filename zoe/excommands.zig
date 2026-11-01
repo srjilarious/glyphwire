@@ -77,6 +77,8 @@ pub const commands = [_]ExCommand{
     .{ .name = "wsopen!", .label = "Open Workspace Discarding Changes", .prefill = "wsopen! " },
     .{ .name = "themes", .label = "", .action = .selectTheme },
     .{ .name = "theme", .label = "Change Theme by Name", .prefill = "theme " },
+    .{ .name = "theme window", .label = "Follow the Window's Theme" },
+    .{ .name = "theme config", .label = "Use zoe.conf.lua's Theme" },
     .{ .name = "syntax", .label = "", .action = .selectSyntax },
     .{ .name = "setsyntax", .label = "Change Syntax Language by Name", .prefill = "setsyntax " },
     .{ .name = "setsyntax", .label = "Detect Syntax Language from File Name" },

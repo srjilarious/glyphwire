@@ -288,7 +288,9 @@
 --     -- host/theme.template.lua for the built-ins, the table keys and
 --     -- every role -- and it may name a theme theme.lua defines.
 --     -- `:theme <name>` switches at runtime, `:theme window` goes back to
---     -- the window's, and `:theme` alone names the current one.
+--     -- the window's, `:theme config` back to this one, and `:theme`
+--     -- alone names the current one and where it comes from. `window`
+--     -- and `config` are reserved: name your own themes something else.
 --     -- `:themes` lists them all, previewing each as the cursor moves.
 --     theme = nil,
 --

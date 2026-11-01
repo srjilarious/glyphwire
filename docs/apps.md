@@ -134,7 +134,7 @@ A modal text editor: vim's grammar with VS Code's keys alongside it.
   Task Journal VS Code extension. A new entry carries forward the last
   one's unfinished tasks and its tracking section, and a monthly backlog
   does the same from the month before.
-- Draws in the window's theme, or its own, switched live with `:theme` or picked from `:themes`.
+- Draws in the window's theme, or its own, switched live with `:theme` or picked from `:themes`; `:theme window` and `:theme config` go back to the window's or `zoe.conf.lua`'s theme.
 
 ## gmux
 

@@ -1006,10 +1006,12 @@ pub const Ui = struct {
     theme_picker: palette_mod.Popup,
     /// The picker's rows, by palette id. Owned; empty while it's closed.
     theme_choices: []themepicker.Choice = &.{},
-    /// What was showing when the picker opened, and whether it was this
-    /// editor's own or the window's: Escape puts it back.
+    /// What was showing when the picker opened, and where it came from:
+    /// Escape puts it back.
     theme_before: themes.Stored = undefined,
-    theme_before_own: bool = false,
+    theme_before_source: themepicker.Source = .window,
+    /// The row the picker opened on, which is already showing.
+    theme_start: ?u32 = null,
     /// The choice the picker last applied; null until it applies one.
     theme_previewed: ?u32 = null,
 
@@ -1201,11 +1203,11 @@ pub const Ui = struct {
     /// whatever `:theme` switched to (see the colour note at the top of
     /// this file).
     th: themes.Stored,
-    /// Whether `th` is this context's own theme (`zoe.conf.lua`'s, a
-    /// workspace's, or `:theme <name>`) rather than the window's it
-    /// follows. Only an own theme is written by `:wssave`: one that
-    /// follows the window should go on following it when reopened.
-    theme_own: bool,
+    /// Where `th` comes from: the window's theme it follows,
+    /// `zoe.conf.lua`'s, or one picked by name (a workspace's, `:theme
+    /// <name>`, the picker). `:wssave` writes only what reopening
+    /// wouldn't choose by itself (`workspaceSnapshot`).
+    theme_source: themepicker.Source,
     /// The `.zoe-workspace` this session was opened from or last saved
     /// to, absolute and owned: where a bare `:wssave` writes.
     ws_file: ?[]u8 = null,
@@ -1284,8 +1286,9 @@ pub const Ui = struct {
         // A workspace's theme wins over `zoe.conf.lua`'s; one that doesn't
         // resolve falls back to the usual choice, and says so once the
         // first buffer exists to carry the message.
-        const ws_theme: ?themes.Theme = if (start.theme) |name| cfg_owned.?.findTheme(name) else null;
-        const own_theme = ws_theme orelse cfg_owned.?.ownTheme();
+        const ws_choice: ?ThemeChoice = if (start.theme) |name| resolveThemeChoice(&cfg_owned.?, name) else null;
+        const theme_choice = ws_choice orelse resolveThemeChoice(&cfg_owned.?, null).?;
+        const own_theme = theme_choice.theme;
 
         var keymaps = try actions.Keymaps.initDefaults(alloc, actions.defaults);
         errdefer keymaps.deinit(alloc);
@@ -1423,7 +1426,7 @@ pub const Ui = struct {
             .environ = environ,
             .prof = .init(io, environ.get("ZOE_PROFILE")),
             .th = th,
-            .theme_own = own_theme != null,
+            .theme_source = theme_choice.source,
         };
         errdefer self.tree.deinit();
         errdefer self.layout.deinit();
@@ -1505,7 +1508,7 @@ pub const Ui = struct {
         // Untitled buffers left behind by the last session over these
         // folders (or this workspace file).
         self.restoreUntitled();
-        if (start.theme != null and ws_theme == null) {
+        if (start.theme != null and ws_choice == null) {
             self.buf.ed.setStatus("E185: Cannot find color scheme '{s}' (workspace theme ignored)", .{start.theme.?});
         }
         // Last, so a command can't be bound before the window it acts on
@@ -4325,7 +4328,14 @@ pub const Ui = struct {
         for (self.tree.roots.items, folders) |r, *f| f.* = .{ .path = r.path, .name = r.name };
         return .{
             .folders = folders,
-            .theme = if (self.theme_own) self.th.name() else null,
+            .theme = switch (self.theme_source) {
+                .named => self.th.name(),
+                // Reopening follows `zoe.conf.lua` by itself.
+                .config => null,
+                // Reopening would take `zoe.conf.lua`'s theme if it sets
+                // one, so following the window has to be written down.
+                .window => if (self.configSetsTheme()) "window" else null,
+            },
             .editors = try self.snapshotNode(arena, self.layout.root),
         };
     }
@@ -4603,27 +4613,15 @@ pub const Ui = struct {
         try self.applyRatios(s.second, ss.second);
     }
 
-    /// A workspace's theme by name, or -- when it names none -- the choice
-    /// zoe makes at startup: `zoe.conf.lua`'s own theme, else the window's.
-    /// False when `name` doesn't resolve, in which case the usual choice
-    /// applies instead.
+    /// A workspace's theme (a theme's name, `window` or `config`), or --
+    /// when it names none -- the choice zoe makes at startup:
+    /// `zoe.conf.lua`'s own theme, else the window's. False when `name`
+    /// doesn't resolve, in which case the usual choice applies instead.
     pub fn applyWorkspaceTheme(self: *Ui, name: ?[]const u8) bool {
-        var found = true;
-        const want: ?themes.Theme = blk: {
-            if (name) |n| {
-                const t = if (self.hl_config) |*cfg| cfg.findTheme(n) else themes.resolve(n, &.{});
-                if (t) |theme| break :blk theme;
-                found = false;
-            }
-            break :blk if (self.hl_config) |*cfg| cfg.ownTheme() else null;
-        };
-        if (want) |t| {
-            self.applyTheme(t) catch return found;
-            self.theme_own = true;
-        } else {
-            self.followWindowTheme() catch return found;
-            self.theme_own = false;
-        }
+        const cfg: ?*langconf.Config = if (self.hl_config) |*c| c else null;
+        const named: ?ThemeChoice = if (name) |n| resolveThemeChoice(cfg, n) else null;
+        const found = name == null or named != null;
+        self.setThemeChoice(named orelse resolveThemeChoice(cfg, null).?) catch {};
         return found;
     }
 
@@ -5726,27 +5724,72 @@ pub const Ui = struct {
     /// `:theme` reports the current theme; `:theme <name>` switches this
     /// editor to a built-in or one of `zoe.conf.lua`'s or `theme.lua`'s
     /// `themes`; `:theme window` goes back to following the window's.
+    /// `:theme <name>` switches to a theme by name; `:theme window`
+    /// follows the window's theme again and `:theme config` goes back to
+    /// `zoe.conf.lua`'s (the window's when it sets none), either undoing
+    /// a workspace's or an earlier `:theme`'s choice for this run.
+    /// `:theme` alone says what is showing and where it comes from.
     pub fn themeCommand(self: *Ui, arg: ?[]const u8) void {
         self.status_dirty = true;
-        const name = arg orelse {
-            self.buf.ed.setStatus("theme: {s}", .{self.th.name()});
+        const name = arg orelse return self.themeStatus();
+        const cfg: ?*langconf.Config = if (self.hl_config) |*c| c else null;
+        const choice = resolveThemeChoice(cfg, name) orelse {
+            self.buf.ed.setStatus("E185: Cannot find color scheme '{s}'", .{name});
             return;
         };
-        const switched = if (std.mem.eql(u8, name, "window"))
-            self.followWindowTheme()
-        else blk: {
-            const t = (if (self.hl_config) |*cfg| cfg.findTheme(name) else themes.resolve(name, &.{})) orelse {
-                self.buf.ed.setStatus("E185: Cannot find color scheme '{s}'", .{name});
-                return;
-            };
-            break :blk self.applyTheme(t);
-        };
-        switched catch |err| {
+        self.setThemeChoice(choice) catch |err| {
             self.buf.ed.setStatus("E: theme switch failed ({t})", .{err});
             return;
         };
-        self.theme_own = !std.mem.eql(u8, name, "window");
-        self.buf.ed.setStatus("theme: {s}", .{self.th.name()});
+        if (themepicker.Source.of(name) == .config and choice.source == .window) {
+            self.buf.ed.setStatus("theme: window ({s}; zoe.conf.lua sets no theme)", .{self.th.name()});
+        } else self.themeStatus();
+    }
+
+    /// `theme: nord`, or for a theme followed rather than picked by
+    /// name, where from: `theme: window (nord)`.
+    fn themeStatus(self: *Ui) void {
+        switch (self.theme_source) {
+            .named => self.buf.ed.setStatus("theme: {s}", .{self.th.name()}),
+            .window, .config => |src| self.buf.ed.setStatus("theme: {t} ({s})", .{ src, self.th.name() }),
+        }
+    }
+
+    /// What a theme choice resolves to: the theme to set as this
+    /// context's own, or null to follow the window's.
+    const ThemeChoice = struct {
+        theme: ?themes.Theme,
+        source: themepicker.Source,
+    };
+
+    /// `name` as `:theme` and a workspace's `theme` read it: `window`,
+    /// `config`, or a theme's name (null when no theme has it). A null
+    /// `name` is zoe's startup choice, which `config` is too:
+    /// `zoe.conf.lua`'s theme when it sets one, else the window's.
+    fn resolveThemeChoice(cfg: ?*langconf.Config, name: ?[]const u8) ?ThemeChoice {
+        const source: themepicker.Source = if (name) |n| .of(n) else .config;
+        switch (source) {
+            .window => return .{ .theme = null, .source = .window },
+            .config => {
+                const own = if (cfg) |c| c.ownTheme() else null;
+                return if (own) |t| .{ .theme = t, .source = .config } else .{ .theme = null, .source = .window };
+            },
+            .named => {
+                const t = (if (cfg) |c| c.findTheme(name.?) else themes.resolve(name.?, &.{})) orelse return null;
+                return .{ .theme = t, .source = .named };
+            },
+        }
+    }
+
+    fn setThemeChoice(self: *Ui, choice: ThemeChoice) !void {
+        if (choice.theme) |t| try self.applyTheme(t) else try self.followWindowTheme();
+        self.theme_source = choice.source;
+    }
+
+    /// Whether `zoe.conf.lua` sets a `theme` of its own.
+    fn configSetsTheme(self: *Ui) bool {
+        const cfg = if (self.hl_config) |*c| c else return false;
+        return cfg.themes.name != null;
     }
 
     // ── Theme picker ────────────────────────────────────────────────────
@@ -5766,17 +5809,19 @@ pub const Ui = struct {
 
         const shared: []const themes.Custom = if (self.hl_config) |*cfg| cfg.shared_themes.customs else &.{};
         const own: []const themes.Custom = if (self.hl_config) |*cfg| cfg.themes.customs else &.{};
-        const list = try themepicker.choices(self.alloc, shared, own);
+        const config_theme = if (self.hl_config) |*cfg| cfg.ownTheme() else null;
+        const list = try themepicker.choices(self.alloc, shared, own, config_theme);
         errdefer self.alloc.free(list);
         try self.theme_picker.open(try themepicker.paletteList(self.alloc, list));
         self.theme_choices = list;
         self.theme_before = self.th;
-        self.theme_before_own = self.theme_own;
+        self.theme_before_source = self.theme_source;
         self.theme_previewed = null;
 
         // The cursor on the current theme. The popup hasn't been placed
         // yet, so the rows it will show are estimated from the window.
-        const current = themepicker.indexOf(list, self.th.name()) orelse return;
+        const current = themepicker.current(list, self.theme_source, self.th.name()) orelse return;
+        self.theme_start = @intCast(current);
         const l = &self.theme_picker.list.?;
         for (0..l.matchCount()) |row| {
             if (l.matchAt(row).?.id != current) continue;
@@ -5813,23 +5858,22 @@ pub const Ui = struct {
             .accept => {
                 self.previewTheme();
                 self.theme_picker.close();
-                // Picking the theme already showing changes nothing, so
-                // one that follows the window keeps following it.
-                if (self.theme_previewed != null) self.theme_own = true;
+                // Picking the row already showing changes nothing.
+                if (self.theme_previewed) |id| self.theme_source = self.theme_choices[id].source;
                 self.endThemePicker();
-                self.buf.ed.setStatus("theme: {s}", .{self.th.name()});
+                self.themeStatus();
             },
             .closed => {
                 if (self.theme_previewed != null) {
                     var before = self.theme_before;
-                    const restored = if (self.theme_before_own) blk: {
+                    const restored = if (self.theme_before_source != .window) blk: {
                         var t = before.theme;
                         t.name = before.name();
                         t.panel_style = before.panelStyle();
                         break :blk self.applyTheme(t);
                     } else self.followWindowTheme();
                     restored catch |err| self.buf.ed.setStatus("E: theme switch failed ({t})", .{err});
-                    self.theme_own = self.theme_before_own;
+                    self.theme_source = self.theme_before_source;
                 }
                 self.endThemePicker();
             },
@@ -5842,9 +5886,10 @@ pub const Ui = struct {
         const id = self.theme_picker.selected() orelse return;
         if (self.theme_previewed == id) return;
         const choice = &self.theme_choices[id];
-        if (self.theme_previewed == null and std.mem.eql(u8, choice.name, self.th.name())) return;
+        if (self.theme_previewed == null and self.theme_start == id) return;
         self.theme_previewed = id;
-        self.applyTheme(choice.theme) catch |err| {
+        const applied = if (choice.theme) |t| self.applyTheme(t) else self.followWindowTheme();
+        applied catch |err| {
             self.buf.ed.setStatus("E: theme switch failed ({t})", .{err});
         };
     }
@@ -5852,6 +5897,7 @@ pub const Ui = struct {
     fn endThemePicker(self: *Ui) void {
         if (self.theme_choices.len > 0) self.alloc.free(self.theme_choices);
         self.theme_choices = &.{};
+        self.theme_start = null;
         self.theme_previewed = null;
     }
 

@@ -7665,10 +7665,14 @@ const themepicker = zoe.themepicker;
 const theme_mod = @import("applib").theme;
 
 pub fn themePickerListsBuiltInsInOrderTest(_: std.Io, alloc: std.mem.Allocator) !void {
-    const list = try themepicker.choices(alloc, &.{}, &.{});
+    const list = try themepicker.choices(alloc, &.{}, &.{}, null);
     defer alloc.free(list);
-    try testz.expectEqual(list.len, theme_mod.builtins.len);
-    for (list, theme_mod.builtins) |c, s| {
+    // The `window` row first, and no `config` row without a config theme.
+    try testz.expectEqual(list.len, theme_mod.builtins.len + 1);
+    try testz.expectEqualStr(list[0].name, "window");
+    try testz.expectTrue(list[0].source == .window and list[0].theme == null);
+    try testz.expectTrue(themepicker.indexOf(list, "config") == null);
+    for (list[1..], theme_mod.builtins) |c, s| {
         try testz.expectEqualStr(c.name, s.name);
         try testz.expectTrue(c.origin == .built_in);
     }
@@ -7688,25 +7692,26 @@ pub fn themePickerConfigThemesTakeOverByNameTest(_: std.Io, alloc: std.mem.Alloc
         .{ .name = "mine", .base = "dracula" },
         .{ .name = "zoe-only", .base = "mine" },
     };
-    const list = try themepicker.choices(alloc, &shared, &own);
+    const list = try themepicker.choices(alloc, &shared, &own, null);
     defer alloc.free(list);
 
-    try testz.expectEqual(list.len, theme_mod.builtins.len + 2);
+    // The `window` row, the built-ins, `mine` and `zoe-only`.
+    try testz.expectEqual(list.len, theme_mod.builtins.len + 3);
     try testz.expectTrue(themepicker.indexOf(list, "lost") == null);
 
     // A shadowed built-in keeps its place under the config's origin.
     const nord = themepicker.indexOf(list, "nord").?;
-    try testz.expectEqualStr(theme_mod.builtins[nord].name, "nord");
+    try testz.expectEqualStr(theme_mod.builtins[nord - 1].name, "nord");
     try testz.expectTrue(list[nord].origin == .shared);
 
     // `zoe.conf.lua`'s over `theme.lua`'s, at `theme.lua`'s place.
     const mine = themepicker.indexOf(list, "mine").?;
-    try testz.expectEqual(mine, theme_mod.builtins.len);
+    try testz.expectEqual(mine, theme_mod.builtins.len + 1);
     try testz.expectTrue(list[mine].origin == .own);
-    try testz.expectTrue(list[mine].theme.dark);
+    try testz.expectTrue(list[mine].theme.?.dark);
     var buf: [64]u8 = undefined;
     try testz.expectEqualStr(themepicker.detail(&buf, &list[mine]), "dark, zoe.conf.lua");
-    try testz.expectEqual(themepicker.indexOf(list, "zoe-only").?, theme_mod.builtins.len + 1);
+    try testz.expectEqual(themepicker.indexOf(list, "zoe-only").?, theme_mod.builtins.len + 2);
 
     // The detail column is matched, so a config's name finds its themes.
     var pl = try themepicker.paletteList(alloc, list);
@@ -7714,6 +7719,39 @@ pub fn themePickerConfigThemesTakeOverByNameTest(_: std.Io, alloc: std.mem.Alloc
     _ = try pl.query.insert(alloc, "zoe.conf");
     try pl.refilter();
     try testz.expectEqual(pl.matchCount(), 2);
+}
+
+pub fn themePickerWindowAndConfigRowsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    // A custom named `config` (the table form of `config.theme`) or
+    // `window` is not a row of its own: those names are reserved.
+    const own = [_]theme_mod.Custom{
+        .{ .name = "config", .base = "dracula" },
+        .{ .name = "window", .base = "nord" },
+    };
+    const conf_theme = theme_mod.resolve("nord", &.{}).?;
+    const list = try themepicker.choices(alloc, &.{}, &own, conf_theme);
+    defer alloc.free(list);
+
+    try testz.expectEqual(list.len, theme_mod.builtins.len + 2);
+    try testz.expectEqualStr(list[0].name, "window");
+    try testz.expectEqualStr(list[1].name, "config");
+    try testz.expectTrue(list[1].source == .config);
+    try testz.expectEqualStr(list[1].theme.?.name, "nord");
+
+    var buf: [64]u8 = undefined;
+    try testz.expectEqualStr(themepicker.detail(&buf, &list[0]), "follow the window's theme");
+    try testz.expectEqualStr(themepicker.detail(&buf, &list[1]), "dark, zoe.conf.lua: nord");
+
+    // The cursor starts on the row the theme showing comes from, even
+    // when a named row shows the same theme.
+    try testz.expectEqual(themepicker.current(list, .window, "nord").?, 0);
+    try testz.expectEqual(themepicker.current(list, .config, "nord").?, 1);
+    try testz.expectEqualStr(list[themepicker.current(list, .named, "nord").?].name, "nord");
+    try testz.expectTrue(list[themepicker.current(list, .named, "nord").?].source == .named);
+
+    try testz.expectTrue(themepicker.Source.of("window") == .window);
+    try testz.expectTrue(themepicker.Source.of("config") == .config);
+    try testz.expectTrue(themepicker.Source.of("nord") == .named);
 }
 
 // ─── timers / popups ──────────────────────────────────────────────────

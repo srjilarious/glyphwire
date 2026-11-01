@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.30.0. Every key is in the
+This page covers `zoe` 0.31.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -138,6 +138,14 @@ writes everything (folders, the split layout, every group's tabs, the
 focus and the theme) to a `.zoe-workspace`, and `:wsopen file` switches
 to one. A workspace you opened is saved again when you quit.
 
+A workspace keeps a theme picked by name. To drop it without editing the
+file, run `:theme window` to follow the window's theme, or `:theme config`
+to go back to `zoe.conf.lua`'s. Both are also the first rows of `:themes`
+and are listed in the palette ("Follow the Window's Theme", "Use
+zoe.conf.lua's Theme"). The next save leaves the theme out of the
+workspace file. `:theme` alone shows the current theme and where it
+comes from.
+
 ## Unsaved changes and hot exit
 
 Every modified buffer is copied to `$XDG_STATE_HOME/glyphwire/zoe/backups`
@@ -187,7 +195,7 @@ config = {
     shell_position = "bottom",   -- "top", "left", "right", "float"
     backups = true,
     file_watch = "poll",         -- "inotify", "off"
-    theme = "tokyo-night",       -- zoe's own theme; absent follows the window
+    theme = "tokyo-night",       -- zoe's own theme (`:theme config`); absent follows the window
 }
 ```
 
