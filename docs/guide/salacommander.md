@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.13.0.
+This page covers `salacommander` 0.14.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -48,12 +48,22 @@ use the other pane's directory as the destination.
 | Alt+Up | Up to the parent directory |
 | Alt+Left / Alt+Right | Back / forward through the directories this pane has shown |
 | Alt+Down | Pick from that history |
-| Alt+D | Edit the path in place |
+| Alt+D | Edit the path in place (see below) |
 | Tab | Switch to the other pane |
 | Alt+O | Show this directory in the other pane too |
 | Ctrl+U | Swap the panes, tabs and all |
 | Ctrl+T, Ctrl+W | New tab on this directory, close the tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+
+**Typing a path.** Alt+D (or a click on the path) turns it into a field,
+and Enter goes there. As you type, a dimmed hint shows how the path
+could continue, as in gw-shell: a directory either pane has visited, or
+else the first folder on disk that matches. Right or End takes the hint.
+Tab completes the last part of the path from the folders on disk; when
+several match, it fills in what they share and opens a list under the
+field. Tab, Shift+Tab, Up and Down move through the list, Enter puts the
+choice in the field (a second Enter goes there), and Escape closes the
+list. Only folders are offered.
 
 ## Marking and file operations
 
@@ -101,7 +111,9 @@ the key bar, that covers everything salacommander can do.
 **Ctrl+\`** drops a `gw-shell` over the window. It follows the active
 pane: change directory or switch sides and the panel's shell is already
 there by its next prompt. Ctrl+\` again hides it with its history and
-half-typed line intact; `exit` in it closes it.
+half-typed line intact; `exit` in it closes it. While it has the
+keyboard, the key bar shows "Focus: terminal" and the key that brings
+you back to the files, and holding a modifier doesn't change it.
 
 ## salacommander.conf.lua
 

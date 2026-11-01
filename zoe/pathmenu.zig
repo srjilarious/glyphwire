@@ -22,7 +22,6 @@
 
 const std = @import("std");
 const pathcomplete = @import("applib").pathcomplete;
-const ListCursor = @import("applib").listcursor.ListCursor;
 
 /// The commands whose argument is a path, and whether only directories
 /// make sense for it.
@@ -94,69 +93,8 @@ pub fn target(line: []const u8, caret: usize) ?Target {
     };
 }
 
-/// The directories among `matches`, for a `:cd`. Consumes `matches` (the
-/// files' names are freed with it) and returns a new slice the caller
-/// frees with `pathcomplete.freeMatches`.
-pub fn keepDirs(alloc: std.mem.Allocator, matches: []pathcomplete.Match) ![]pathcomplete.Match {
-    var dirs: std.ArrayList(pathcomplete.Match) = .empty;
-    errdefer dirs.deinit(alloc);
-    for (matches) |m| {
-        if (m.is_dir) try dirs.append(alloc, m);
-    }
-    const out = try dirs.toOwnedSlice(alloc);
-    for (matches) |m| {
-        if (!m.is_dir) alloc.free(m.name);
-    }
-    alloc.free(matches);
-    return out;
-}
-
-/// The text a pick puts in place of the segment: the name, plus `/` for a
-/// directory so the next Tab goes straight into it. Caller owns it.
-pub fn insertion(alloc: std.mem.Allocator, m: pathcomplete.Match) ![]u8 {
-    return std.mem.concat(alloc, u8, &.{ m.name, if (m.is_dir) "/" else "" });
-}
-
-/// The open popup: the candidates and which one is picked.
-pub const Menu = struct {
-    alloc: std.mem.Allocator,
-    /// Sorted by name. Owned.
-    matches: []pathcomplete.Match,
-    /// Where on the `:` line the segment being completed starts.
-    seg_start: usize,
-    /// The pick and the first match shown, for a list longer than the
-    /// popup.
-    list: ListCursor = .{},
-
-    /// Takes ownership of `matches`.
-    pub fn init(alloc: std.mem.Allocator, matches: []pathcomplete.Match, seg_start: usize) Menu {
-        return .{ .alloc = alloc, .matches = matches, .seg_start = seg_start };
-    }
-
-    pub fn deinit(self: *Menu) void {
-        pathcomplete.freeMatches(self.alloc, self.matches);
-    }
-
-    pub fn count(self: *const Menu) usize {
-        return self.matches.len;
-    }
-
-    pub fn current(self: *const Menu) ?pathcomplete.Match {
-        if (self.list.selected >= self.matches.len) return null;
-        return self.matches[self.list.selected];
-    }
-
-    /// The match `row` places down from the top of the visible window.
-    pub fn visible(self: *const Menu, row: usize) ?pathcomplete.Match {
-        const idx = self.list.top + row;
-        if (idx >= self.matches.len) return null;
-        return self.matches[idx];
-    }
-
-    /// Moves the pick, wrapping at both ends, and keeps it within `rows`.
-    pub fn move(self: *Menu, delta: i64, rows: usize) void {
-        if (self.matches.len == 0) return;
-        self.list.step(@intCast(delta), self.matches.len, .wrap);
-        self.list.follow(rows);
-    }
-};
+/// The list helpers and the popup's list are `applib/pathcomplete`'s,
+/// shared with salacommander's path field.
+pub const keepDirs = pathcomplete.keepDirs;
+pub const insertion = pathcomplete.insertion;
+pub const Menu = pathcomplete.Menu;

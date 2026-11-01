@@ -2556,3 +2556,83 @@ pub fn sessionParseRefusesOtherShapesTest(_: std.Io, alloc: std.mem.Allocator) !
     defer ok.deinit();
     try testz.expectEqual(ok.session().sides[1].tabs.len, 1);
 }
+
+// ─── pathfield: the Alt+D field's hint and Tab target ────────────────────
+
+const pathfield = sala.pathfield;
+const pathcomplete = @import("applib").pathcomplete;
+
+pub fn pathFieldTargetIsTheLastSegmentTest(_: std.Io, _: std.mem.Allocator) !void {
+    const t = pathfield.target("/usr/lo", 7);
+    try testz.expectEqual(t.seg_start, 5);
+    try testz.expectEqualStr(t.dir, "/usr/");
+    try testz.expectEqualStr(t.prefix, "lo");
+
+    // A bare name is completed in the pane's own directory; leading
+    // blanks are skipped, as Enter trims them.
+    const bare = pathfield.target("  src", 5);
+    try testz.expectEqual(bare.seg_start, 2);
+    try testz.expectEqualStr(bare.dir, "");
+    try testz.expectEqualStr(bare.prefix, "src");
+
+    // Only what is before the caret counts.
+    const mid = pathfield.target("~/code/glyph", 6);
+    try testz.expectEqualStr(mid.dir, "~/");
+    try testz.expectEqualStr(mid.prefix, "code");
+}
+
+pub fn pathFieldHistoryTailMatchesAsTypedTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [256]u8 = undefined;
+    const home = "/home/u";
+    try testz.expectEqualStr(pathfield.historyTail("/home/u/co", "/home/u/code/gw", home, &buf).?, "de/gw");
+    // In its `~` form when that is how the field starts.
+    try testz.expectEqualStr(pathfield.historyTail("~/co", "/home/u/code/gw", home, &buf).?, "de/gw");
+    // `/home/u2` is not under `~` (`/home/u`).
+    try testz.expectTrue(pathfield.historyTail("~/", "/home/u2/x", home, &buf) == null);
+    // Nothing to add, no match, nothing typed, or no home to expand.
+    try testz.expectTrue(pathfield.historyTail("/home/u/code", "/home/u/code", home, &buf) == null);
+    try testz.expectTrue(pathfield.historyTail("/tmp", "/home/u/code", home, &buf) == null);
+    try testz.expectTrue(pathfield.historyTail("", "/home/u/code", home, &buf) == null);
+    try testz.expectTrue(pathfield.historyTail("~/co", "/home/u/code", null, &buf) == null);
+}
+
+pub fn pathFieldDiskTailTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const names = [_][]u8{ @constCast("code"), @constCast("code-old"), @constCast("docs") };
+    const matches = [_]pathcomplete.Match{
+        .{ .name = names[1], .is_dir = true },
+        .{ .name = names[2], .is_dir = true },
+    };
+    const tail = (try pathfield.diskTail(alloc, "co", &matches)).?;
+    defer alloc.free(tail);
+    try testz.expectEqualStr(tail, "de-old/");
+
+    // An exact name is already a directory: no guess past it.
+    const exact = [_]pathcomplete.Match{
+        .{ .name = names[0], .is_dir = true },
+        .{ .name = names[1], .is_dir = true },
+    };
+    try testz.expectTrue((try pathfield.diskTail(alloc, "code", &exact)) == null);
+    // An empty segment would match everything.
+    try testz.expectTrue((try pathfield.diskTail(alloc, "", &matches)) == null);
+}
+
+pub fn pathCompleteKeepDirsAndMenuTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const all = try alloc.alloc(pathcomplete.Match, 3);
+    all[0] = .{ .name = try alloc.dupe(u8, "a"), .is_dir = true };
+    all[1] = .{ .name = try alloc.dupe(u8, "b.txt"), .is_dir = false };
+    all[2] = .{ .name = try alloc.dupe(u8, "c"), .is_dir = true };
+    const dirs = try pathcomplete.keepDirs(alloc, all);
+    var menu = pathcomplete.Menu.init(alloc, dirs, 4);
+    defer menu.deinit();
+    try testz.expectEqual(menu.count(), 2);
+    try testz.expectEqualStr(menu.current().?.name, "a");
+    menu.move(1, 10);
+    try testz.expectEqualStr(menu.current().?.name, "c");
+    // Wraps at the end.
+    menu.move(1, 10);
+    try testz.expectEqualStr(menu.current().?.name, "a");
+
+    const ins = try pathcomplete.insertion(alloc, menu.current().?);
+    defer alloc.free(ins);
+    try testz.expectEqualStr(ins, "a/");
+}

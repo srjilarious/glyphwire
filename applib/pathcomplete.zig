@@ -1,15 +1,17 @@
 // Copyright (c) 2026 Jeff DeWall
 // SPDX-License-Identifier: MPL-2.0
 
-//! Filename completion for a typed line: gw-shell's Tab and zoe's `:`
-//! line. The string helpers are pure; `scanDir` is the one directory
-//! read, kept here so both agree on which entries a prefix matches (a
-//! dotfile only once the prefix starts with `.`). What a caller does with
-//! the matches -- the shell's picker and inline hint, zoe's popup -- and
-//! the edits to its own line stay with the caller.
+//! Filename completion for a typed line: gw-shell's Tab, zoe's `:`
+//! line and salacommander's Alt+D path field. The string helpers are
+//! pure; `scanDir` is the one directory read, kept here so all of them
+//! agree on which entries a prefix matches (a dotfile only once the
+//! prefix starts with `.`). `Menu` is the dropdown's list -- the
+//! candidates and the pick -- shared by zoe and salacommander; drawing it
+//! and the edits to the caller's own line stay with the caller.
 
 const std = @import("std");
 const wordsplit = @import("wordsplit.zig");
+const ListCursor = @import("listcursor").ListCursor;
 
 /// One directory entry that matched a completion prefix.
 pub const Match = struct {
@@ -140,3 +142,73 @@ pub fn candidateSuffix(alloc: std.mem.Allocator, prefix: []const u8, name: []con
     out[rest.len] = if (is_dir) '/' else ' ';
     return out;
 }
+
+/// The directories among `matches`, for a field that only goes to one
+/// (zoe's `:cd`, salacommander's path field). Consumes `matches` (the
+/// files' names are freed with it) and returns a new slice the caller
+/// frees with `freeMatches`.
+pub fn keepDirs(alloc: std.mem.Allocator, matches: []Match) ![]Match {
+    var dirs: std.ArrayList(Match) = .empty;
+    errdefer dirs.deinit(alloc);
+    for (matches) |m| {
+        if (m.is_dir) try dirs.append(alloc, m);
+    }
+    const out = try dirs.toOwnedSlice(alloc);
+    for (matches) |m| {
+        if (!m.is_dir) alloc.free(m.name);
+    }
+    alloc.free(matches);
+    return out;
+}
+
+/// The text a pick puts in place of the segment: the name, plus `/` for a
+/// directory so the next Tab goes straight into it. Unescaped, unlike
+/// `candidateSuffix`: the fields that use it take a path as-is, spaces
+/// and all. Caller owns it.
+pub fn insertion(alloc: std.mem.Allocator, m: Match) ![]u8 {
+    return std.mem.concat(alloc, u8, &.{ m.name, if (m.is_dir) "/" else "" });
+}
+
+/// An open completion dropdown: the candidates and which one is picked.
+pub const Menu = struct {
+    alloc: std.mem.Allocator,
+    /// Sorted by name. Owned.
+    matches: []Match,
+    /// Where on the caller's line the segment being completed starts.
+    seg_start: usize,
+    /// The pick and the first match shown, for a list longer than the
+    /// popup.
+    list: ListCursor = .{},
+
+    /// Takes ownership of `matches`.
+    pub fn init(alloc: std.mem.Allocator, matches: []Match, seg_start: usize) Menu {
+        return .{ .alloc = alloc, .matches = matches, .seg_start = seg_start };
+    }
+
+    pub fn deinit(self: *Menu) void {
+        freeMatches(self.alloc, self.matches);
+    }
+
+    pub fn count(self: *const Menu) usize {
+        return self.matches.len;
+    }
+
+    pub fn current(self: *const Menu) ?Match {
+        if (self.list.selected >= self.matches.len) return null;
+        return self.matches[self.list.selected];
+    }
+
+    /// The match `row` places down from the top of the visible window.
+    pub fn visible(self: *const Menu, row: usize) ?Match {
+        const idx = self.list.top + row;
+        if (idx >= self.matches.len) return null;
+        return self.matches[idx];
+    }
+
+    /// Moves the pick, wrapping at both ends, and keeps it within `rows`.
+    pub fn move(self: *Menu, delta: i64, rows: usize) void {
+        if (self.matches.len == 0) return;
+        self.list.step(@intCast(delta), self.matches.len, .wrap);
+        self.list.follow(rows);
+    }
+};

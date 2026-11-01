@@ -91,6 +91,8 @@ const Dialog = dialog_mod.Dialog;
 const Button = dialog_mod.Button;
 const LineEdit = dialog_mod.LineEdit;
 const lineedit = @import("applib").lineedit;
+const pathcomplete = @import("applib").pathcomplete;
+const pathfield = @import("pathfield.zig");
 const tabstrip = @import("applib").tabstrip;
 const Color = glyphwire.Color;
 const Batch = glyphwire.Client.Batch;
@@ -147,6 +149,15 @@ const fg_bar_key = role(.keybar_key);
 const fg_bar_label = role(.keybar_label);
 const fg_message = role(.message);
 const fg_dialog = role(.dialog_fg);
+/// The Alt+D field's dim hint: gw-shell's autosuggestion colour.
+const fg_hint = role(.suggestion);
+// The Alt+D field's Tab dropdown, in zoe's `:` line path menu colours.
+const bg_menu = role(.popup_bg);
+const bg_menu_selected = role(.popup_selected_bg);
+const fg_menu = role(.popup_label);
+const fg_menu_dir = role(.popup_kind);
+const path_menu_max_rows = 10;
+const path_menu_max_cols = 48;
 
 // The F3 finder popup (`applib/finderpopup.zig`, zoe's Ctrl+P): the
 // panes' text colours, directories in their blue, and wider than zoe's --
@@ -207,6 +218,18 @@ const PathEdit = struct {
     /// caret on a path wider than the pane -- so a click in the row can
     /// be turned back into an offset in the text.
     view_start: usize = 0,
+    /// The dim text after the caret that Right or End takes, while the
+    /// caret is at the end and no dropdown is open (`pathfield.zig`).
+    /// Owned.
+    hint: ?[]u8 = null,
+    /// Tab's dropdown under the field, while one is open.
+    menu: ?pathcomplete.Menu = null,
+
+    fn deinit(self: *PathEdit, alloc: std.mem.Allocator) void {
+        self.line.deinit(alloc);
+        if (self.hint) |h| alloc.free(h);
+        if (self.menu) |*m| m.deinit();
+    }
 };
 
 /// F2: the entry under the cursor being renamed where it's listed.
@@ -366,6 +389,12 @@ pub const Ui = struct {
     strip_layers: [2]glyphwire.LayerHandle,
     bar_layer: glyphwire.LayerHandle,
     dialog_layer: glyphwire.LayerHandle,
+    /// The Alt+D field's Tab dropdown, hung under the field.
+    path_menu_layer: glyphwire.LayerHandle,
+    /// Redrawn (or hidden) on the next `flush`.
+    path_menu_dirty: bool = false,
+    /// Whether `path_menu_layer` is up, so hiding it again sends nothing.
+    path_menu_shown: bool = false,
     /// Ctrl+`: a `gw-shell` drawing into a layer docked along an edge or
     /// floating in the middle. It takes every keystroke but Ctrl+` while it's open, and follows the
     /// active pane's directory. See `applib/shellpanel.zig`.
@@ -586,6 +615,8 @@ pub const Ui = struct {
         errdefer palette.deinit();
         var history_popup = try palette_mod.Popup.init(alloc, client, fullscreen.panelFramed(history_style, &self.th));
         errdefer history_popup.deinit();
+        // The path field's dropdown, over the panes like the popups.
+        const path_menu_layer = try client.createLayer(10, 1, 0);
         // The drag card rides over the panes; sized and filled per drag.
         const drag_layer = try client.createLayer(10, 1, 0);
         // Created last so it composites over everything else, the panel
@@ -625,6 +656,9 @@ pub const Ui = struct {
         // question and hides with it.
         try client.setLayerShadow(dialog_layer, glyphwire.Shadow.dialog);
         try client.setLayerVisible(dialog_layer, false);
+        try client.setLayerBackground(path_menu_layer, bg_menu);
+        try client.setLayerShadow(path_menu_layer, glyphwire.Shadow.dialog);
+        try client.setLayerVisible(path_menu_layer, false);
         try client.setLayerBackground(drag_layer, bg_dialog);
         try client.setLayerShadow(drag_layer, glyphwire.Shadow.dialog);
         try client.setLayerVisible(drag_layer, false);
@@ -643,6 +677,7 @@ pub const Ui = struct {
             .strip_layers = .{ left_strip, right_strip },
             .bar_layer = bar_layer,
             .dialog_layer = dialog_layer,
+            .path_menu_layer = path_menu_layer,
             .drag_layer = drag_layer,
             .finder = finder,
             .palette = palette,
@@ -829,6 +864,7 @@ pub const Ui = struct {
             } else if (self.path_edit) |*e| {
                 _ = try e.line.insert(self.alloc, t.text);
                 self.markDirty(e.pane, .full);
+                try self.pathFieldChanged();
             } else if (self.name_edit) |*e| {
                 _ = try e.line.insert(self.alloc, t.text);
                 self.markDirty(e.pane, .full);
@@ -901,12 +937,19 @@ pub const Ui = struct {
         return self.noteMods(m);
     }
 
-    /// Sets `held`, redrawing the bar if that changes what it shows.
+    /// Sets `held`, redrawing the bar if that changes what it shows --
+    /// which it doesn't while the terminal has the keyboard: the bar
+    /// says so instead of listing this program's chords (`renderBar`).
     fn noteMods(self: *Ui, m: glyphwire.Mods) bool {
         if (std.meta.eql(m, self.held)) return false;
         self.held = m;
-        self.bar_dirty = true;
+        if (!self.terminalHasKeys()) self.bar_dirty = true;
         return true;
+    }
+
+    /// Whether the Ctrl+` panel is up with the keyboard.
+    fn terminalHasKeys(self: *const Ui) bool {
+        return self.shell.isOpen() and self.shell.isFocused();
     }
 
     fn handleKey(self: *Ui, k: glyphwire.KeyEvent) !void {
@@ -1324,6 +1367,7 @@ pub const Ui = struct {
             try self.setMessage("can't start gw-shell: {t}", .{err});
             return;
         };
+        self.bar_dirty = true;
     }
 
     fn activate(self: *Ui, i: usize) !void {
@@ -1782,12 +1826,14 @@ pub const Ui = struct {
         const p = &self.panes[self.active];
         self.path_edit = .{ .pane = self.active, .line = try LineEdit.init(self.alloc, p.path) };
         self.markDirty(self.active, .full);
+        try self.refreshPathHint();
     }
 
     /// Closes the field and puts the title back, keeping nothing typed.
     fn endPathEdit(self: *Ui) void {
         if (self.path_edit) |*e| {
-            e.line.deinit(self.alloc);
+            if (e.menu != null) self.path_menu_dirty = true;
+            e.deinit(self.alloc);
             self.markDirty(e.pane, .full);
         }
         self.path_edit = null;
@@ -1811,12 +1857,41 @@ pub const Ui = struct {
     /// An Alt or Super chord is the exception the field itself declines
     /// (`.ignored`), so Alt+D on the *other* pane still moves the field
     /// there rather than being swallowed.
+    ///
+    /// Completion's keys come first (`pathfield.zig`): Right or End at
+    /// the end takes the dim hint, Tab completes, and while Tab's
+    /// dropdown is open Tab / Shift+Tab / Up / Down move its pick, Enter
+    /// puts the pick in the field (without going there, so Tab can go on
+    /// into it) and Escape closes only the dropdown.
     fn pathEditKey(self: *Ui, k: glyphwire.KeyEvent) !void {
         const e = if (self.path_edit) |*pe| pe else return;
+        const plain = !k.mods.ctrl and !k.mods.alt and !k.mods.super;
+        if (e.menu) |*m| {
+            const rows = self.pathMenuRows();
+            switch (k.key) {
+                .tab, .down, .up => {
+                    m.move(if (k.key == .up or (k.key == .tab and k.mods.shift)) -1 else 1, rows);
+                    self.path_menu_dirty = true;
+                    return;
+                },
+                .enter, .kp_enter => return self.acceptPathPick(),
+                .escape => return self.closePathMenu(),
+                else => {},
+            }
+        } else if (k.key == .tab and plain) {
+            return self.completePathField();
+        } else if ((k.key == .right or k.key == .end) and plain and !k.mods.shift) {
+            if (e.hint) |h| {
+                if (e.line.caret == e.line.text().len) {
+                    const len = e.line.text().len;
+                    return self.replaceFieldText(len, len, h);
+                }
+            }
+        }
         switch (e.line.handleKey(k.key, k.mods)) {
             .moved, .edited => {
                 self.markDirty(e.pane, .full);
-                return;
+                return self.pathFieldChanged();
             },
             .cancel => return self.endPathEdit(),
             .ignored => {
@@ -1844,6 +1919,202 @@ pub const Ui = struct {
                 self.bar_dirty = true;
             },
         }
+    }
+
+    // ── Path field completion (`pathfield.zig`) ─────────────────────────
+
+    /// After the field's text or caret changed: a new hint, and an open
+    /// dropdown re-listed against what the caret is now on.
+    fn pathFieldChanged(self: *Ui) !void {
+        try self.syncPathMenu();
+        try self.refreshPathHint();
+    }
+
+    /// Recomputes the dim hint: none unless the caret is at the end and
+    /// no dropdown is open.
+    fn refreshPathHint(self: *Ui) !void {
+        const e = if (self.path_edit) |*pe| pe else return;
+        if (e.hint) |h| self.alloc.free(h);
+        e.hint = null;
+        const text = e.line.text();
+        if (e.menu != null or e.line.caret != text.len) return;
+        e.hint = try self.pathHint(e.pane, text);
+    }
+
+    /// The hint for `text` in pane `i`'s field: a directory either pane
+    /// has been to that extends it (this pane's first), skipping any
+    /// that have since gone, else the first directory on disk that
+    /// completes its last segment. Caller owns it.
+    fn pathHint(self: *Ui, i: usize, text: []const u8) !?[]u8 {
+        const typed = text[std.mem.indexOfNone(u8, text, " ") orelse text.len ..];
+        var buf: [std.Io.Dir.max_path_bytes + 2]u8 = undefined;
+        for ([2]usize{ i, 1 - i }) |side| {
+            for (self.panes[side].history.recent.items) |dir| {
+                const tail = pathfield.historyTail(typed, dir, self.home, &buf) orelse continue;
+                if (!self.dirExists(dir)) continue;
+                return try self.alloc.dupe(u8, tail);
+            }
+        }
+        const t = pathfield.target(text, text.len);
+        const matches = try self.scanFieldDirs(i, t);
+        defer pathcomplete.freeMatches(self.alloc, matches);
+        return pathfield.diskTail(self.alloc, t.prefix, matches);
+    }
+
+    fn dirExists(self: *Ui, path: []const u8) bool {
+        var d = std.Io.Dir.cwd().openDir(self.io, path, .{}) catch return false;
+        d.close(self.io);
+        return true;
+    }
+
+    /// The directories `t` can complete to, read from its directory part
+    /// resolved the way Enter would resolve it (`~`, relative to pane
+    /// `i`). Caller owns the result (`pathcomplete.freeMatches`).
+    fn scanFieldDirs(self: *Ui, i: usize, t: pathfield.Target) ![]pathcomplete.Match {
+        const base = self.panes[i].path;
+        const dir = if (t.dir.len == 0) try self.alloc.dupe(u8, base) else try self.resolveTyped(base, t.dir);
+        defer self.alloc.free(dir);
+        return pathcomplete.keepDirs(self.alloc, try pathcomplete.scanDir(self.alloc, self.io, dir, t.prefix));
+    }
+
+    /// Tab with no dropdown open. One match is filled in outright, with
+    /// its `/`; several fill in what they share and open the dropdown.
+    /// Nothing happens with no match.
+    fn completePathField(self: *Ui) !void {
+        const e = if (self.path_edit) |*pe| pe else return;
+        const caret = e.line.caret;
+        const t = pathfield.target(e.line.text(), caret);
+        const matches = try self.scanFieldDirs(e.pane, t);
+        if (matches.len == 0) return pathcomplete.freeMatches(self.alloc, matches);
+        if (matches.len == 1) {
+            defer pathcomplete.freeMatches(self.alloc, matches);
+            const ins = try pathcomplete.insertion(self.alloc, matches[0]);
+            defer self.alloc.free(ins);
+            return self.replaceFieldText(t.seg_start, caret, ins);
+        }
+
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(self.alloc);
+        for (matches) |m| try names.append(self.alloc, m.name);
+        const lcp = pathcomplete.commonPrefixLen(names.items);
+        // The dropdown owns `matches` from here on, so the shared part
+        // is copied out before the field's text changes.
+        const shared: ?[]u8 = if (lcp > t.prefix.len) try self.alloc.dupe(u8, matches[0].name[0..lcp]) else null;
+        defer if (shared) |x| self.alloc.free(x);
+        self.closePathMenu();
+        e.menu = pathcomplete.Menu.init(self.alloc, matches, t.seg_start);
+        self.path_menu_dirty = true;
+        if (shared) |x| try self.replaceFieldText(t.seg_start, caret, x) else try self.refreshPathHint();
+    }
+
+    /// Enter in the dropdown: the pick replaces the segment, and the
+    /// dropdown closes. The field stays open, so a second Enter goes
+    /// there and a Tab lists inside it.
+    fn acceptPathPick(self: *Ui) !void {
+        const e = if (self.path_edit) |*pe| pe else return;
+        const m = e.menu orelse return;
+        const pick = m.current() orelse return self.closePathMenu();
+        const ins = try pathcomplete.insertion(self.alloc, pick);
+        defer self.alloc.free(ins);
+        const start = m.seg_start;
+        self.closePathMenu();
+        try self.replaceFieldText(start, e.line.caret, ins);
+    }
+
+    /// After the field changed under an open dropdown: re-list against
+    /// what the caret is now on, closing it once nothing matches.
+    fn syncPathMenu(self: *Ui) !void {
+        const e = if (self.path_edit) |*pe| pe else return;
+        if (e.menu == null) return;
+        const t = pathfield.target(e.line.text(), e.line.caret);
+        const matches = try self.scanFieldDirs(e.pane, t);
+        self.closePathMenu();
+        if (matches.len == 0) return pathcomplete.freeMatches(self.alloc, matches);
+        e.menu = pathcomplete.Menu.init(self.alloc, matches, t.seg_start);
+        self.path_menu_dirty = true;
+    }
+
+    fn closePathMenu(self: *Ui) void {
+        const e = if (self.path_edit) |*pe| pe else return;
+        if (e.menu) |*m| {
+            m.deinit();
+            e.menu = null;
+            self.path_menu_dirty = true;
+        }
+    }
+
+    /// Replaces bytes `[start, end)` of the field with `text`, leaving
+    /// the caret just after it, and brings the hint up to date.
+    fn replaceFieldText(self: *Ui, start: usize, end: usize, text: []const u8) !void {
+        const e = if (self.path_edit) |*pe| pe else return;
+        const line = e.line.text();
+        const joined = try std.mem.concat(self.alloc, u8, &.{ line[0..start], text, line[end..] });
+        defer self.alloc.free(joined);
+        try e.line.setText(self.alloc, joined);
+        _ = e.line.moveTo(start + text.len);
+        self.markDirty(e.pane, .full);
+        try self.refreshPathHint();
+    }
+
+    /// Rows the dropdown shows: as many matches as fit between the
+    /// field and the pane's footer, up to `path_menu_max_rows`.
+    fn pathMenuRows(self: *const Ui) usize {
+        const e = if (self.path_edit) |*pe| pe else return 0;
+        const m = if (e.menu) |*mm| mm else return 0;
+        const avail = self.paneHeight() -| (self.titleRow(e.pane) + 2);
+        return @min(@min(m.count(), path_menu_max_rows), avail);
+    }
+
+    /// Draws the dropdown, or hides it: one directory per row with its
+    /// `/`, hung from the field's row with its names lined up under the
+    /// segment they would replace.
+    fn renderPathMenu(self: *Ui) !void {
+        self.path_menu_dirty = false;
+        const layer = self.path_menu_layer;
+        const rows = self.pathMenuRows();
+        const e = if (self.path_edit) |*pe| pe else return self.hidePathMenu();
+        const m = if (e.menu) |*mm| mm else return self.hidePathMenu();
+        const pane_w = self.paneWidth(e.pane);
+        if (rows == 0 or pane_w < 8) return self.hidePathMenu();
+        m.list.follow(rows);
+
+        var want: usize = 12;
+        for (0..rows) |r| {
+            const it = m.visible(r) orelse break;
+            want = @max(want, 1 + glyphwire.stringWidth(it.name) + 2);
+        }
+        const cols = @min(@min(want, path_menu_max_cols), pane_w);
+        // The field starts one cell in and is drawn from `view_start`;
+        // the names start one cell into the dropdown.
+        const text = e.line.text();
+        const seg_col = 1 + if (m.seg_start > e.view_start) lineedit.cellWidth(text[e.view_start..m.seg_start]) else 0;
+        const col = self.paneCol(e.pane) + @min(seg_col -| 1, pane_w - cols);
+        const row = self.pane_bounds[e.pane].row + self.titleRow(e.pane) + 1;
+
+        var b = self.client.batch();
+        defer b.deinit();
+        try b.setLayerSize(layer, cols, rows);
+        try b.setLayerCellPosition(layer, row, col);
+        try b.clear(.{ .layer = layer, .bg = bg_menu });
+        for (0..rows) |r| {
+            const it = m.visible(r) orelse break;
+            const bg = if (m.list.top + r == m.list.selected) bg_menu_selected else bg_menu;
+            try b.writeSpans(&.{
+                .{ .text = " " },
+                .{ .text = it.name, .fg = fg_menu_dir },
+                .{ .text = "/", .fg = fg_menu_dir },
+            }, .{ .layer = layer, .row = r, .col = 0, .fg = fg_menu, .bg = bg, .max_cols = cols, .pad = true, .selectable = false });
+        }
+        try b.setLayerVisible(layer, true);
+        var sent = try b.send();
+        sent.deinit();
+        self.path_menu_shown = true;
+    }
+
+    fn hidePathMenu(self: *Ui) !void {
+        if (!self.path_menu_shown) return;
+        self.path_menu_shown = false;
+        try self.client.setLayerVisible(self.path_menu_layer, false);
     }
 
     // ── Renaming in place ───────────────────────────────────────────────
@@ -3226,6 +3497,7 @@ pub const Ui = struct {
             }
         }
         if (self.bar_dirty) try self.renderBar();
+        if (self.path_menu_dirty) try self.renderPathMenu();
         if (self.finder.dirty) try self.renderFinder();
         if (self.palette.dirty) try self.renderPalette();
         if (self.history_popup.dirty) try self.renderHistory();
@@ -3391,7 +3663,9 @@ pub const Ui = struct {
             const row = self.titleRow(i);
             try b.clear(.{ .layer = layer, .row = row, .rows = 1, .bg = bg });
             if (self.pathEditFor(i)) |e| {
-                e.view_start = try writeField(&b, layer, &e.line, row, 1, w -| 2);
+                e.view_start = try writeField(&b, layer, &e.line, e.hint, row, 1, w -| 2);
+                // It hangs from the field, which may have scrolled.
+                if (e.menu != null) self.path_menu_dirty = true;
             } else {
                 var pbuf: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
                 const shown = self.displayPath(&pbuf, p.path, w -| 2);
@@ -3419,7 +3693,7 @@ pub const Ui = struct {
         // The F2 field over its row's name, before the icons for the
         // same reason the rows are.
         if (self.nameEditFor(i)) |e| {
-            if (e.row >= p.list.top and e.row < end) _ = try writeField(&b, layer, &e.line, self.listTop(i) + (e.row - p.list.top) * rh, cols.name_col, cols.name_w);
+            if (e.row >= p.list.top and e.row < end) _ = try writeField(&b, layer, &e.line, null, self.listTop(i) + (e.row - p.list.top) * rh, cols.name_col, cols.name_w);
         }
         const icon_px = self.iconPx(p.view);
         for (p.list.top..end) |row| {
@@ -3617,7 +3891,9 @@ pub const Ui = struct {
         defer b.deinit();
         try b.clear(.{ .layer = layer, .bg = bg_bar });
 
-        if (!std.meta.eql(self.held, glyphwire.Mods{})) {
+        if (self.terminalHasKeys()) {
+            try self.writeTerminalBar(&b);
+        } else if (!std.meta.eql(self.held, glyphwire.Mods{})) {
             try self.writeModifiedBar(&b);
         } else if (self.message) |m| {
             try b.writeText(m, .{ .layer = layer, .row = 0, .col = 1, .fg = fg_message, .bg = bg_bar, .max_cols = self.win.cols -| 2 });
@@ -3640,6 +3916,26 @@ pub const Ui = struct {
         }
         var sent = try b.send();
         sent.deinit();
+    }
+
+    /// `renderBar` while the Ctrl+` panel has the keyboard: none of this
+    /// program's chords reach it then (every key is the shell's but the
+    /// one that closes the panel), so the bar says where the keys go and
+    /// names that one way back, whatever it is bound to. Held modifiers
+    /// don't change it (`noteMods`).
+    fn writeTerminalBar(self: *Ui, b: *Batch) !void {
+        const layer = self.bar_layer;
+        const focus = " Focus: terminal ";
+        try b.writeText(focus, .{ .layer = layer, .row = 0, .col = 0, .fg = fg_bar_label, .bg = bg_bar_label });
+        var col: usize = focus.len + 2;
+        const chord = self.keymap.chordFor(.toggleShell) orelse return;
+        var kbuf: [48]u8 = undefined;
+        const key = chord.format(&kbuf);
+        const label = " Files ";
+        if (col + key.len + label.len > self.win.cols) return;
+        try b.writeText(key, .{ .layer = layer, .row = 0, .col = col, .fg = fg_bar_key, .bg = bg_bar });
+        col += key.len;
+        try b.writeText(label, .{ .layer = layer, .row = 0, .col = col, .fg = fg_bar_label, .bg = bg_bar_label });
     }
 
     /// `renderBar` with modifiers held: `Ctrl+` (whatever is down), then
@@ -3918,12 +4214,25 @@ pub const offsetAtCol = lineedit.offsetAtCol;
 /// Draws a one-row text field at (`row`, `col`), `width` cells wide,
 /// scrolled so the caret stays in it: the text on the input background
 /// and the caret as the character under it (or a blank past the end) in
-/// reverse, as a dialog's field draws it. Returns the byte the text was
-/// drawn from, which a click in the field needs to find its offset.
-fn writeField(b: *Batch, layer: glyphwire.LayerHandle, in: *const LineEdit, row: usize, col: usize, width: usize) !usize {
+/// reverse, as a dialog's field draws it. A `hint` (only ever given with
+/// the caret at the end) follows the text dimmed, the caret over its
+/// first character, as gw-shell draws its autosuggestion. Returns the
+/// byte the text was drawn from, which a click in the field needs to
+/// find its offset.
+fn writeField(b: *Batch, layer: glyphwire.LayerHandle, in: *const LineEdit, hint: ?[]const u8, row: usize, col: usize, width: usize) !usize {
     const view = fieldView(in.text(), in.caret, width);
     try b.writeText(in.text()[view.start..], .{ .layer = layer, .row = row, .col = col, .fg = fg_dialog, .bg = bg_input, .max_cols = width, .pad = true });
-    const under = if (in.caret < in.text().len) in.text()[in.caret..nextCodepoint(in.text(), in.caret)] else " ";
+    const at_end = in.caret == in.text().len;
+    const shown_hint: []const u8 = if (at_end) hint orelse "" else "";
+    if (shown_hint.len > 0) {
+        try b.writeText(shown_hint, .{ .layer = layer, .row = row, .col = col + view.caret_col, .fg = fg_hint, .bg = bg_input, .max_cols = width -| view.caret_col });
+    }
+    const under = if (!at_end)
+        in.text()[in.caret..nextCodepoint(in.text(), in.caret)]
+    else if (shown_hint.len > 0)
+        shown_hint[0..nextCodepoint(shown_hint, 0)]
+    else
+        " ";
     try b.writeText(under, .{ .layer = layer, .row = row, .col = col + view.caret_col, .fg = bg_input, .bg = fg_dialog });
     return view.start;
 }

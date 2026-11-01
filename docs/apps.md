@@ -180,10 +180,12 @@ A two-pane file manager in the Norton / Midnight Commander tradition.
   copy. On Wayland, Alt+drag carries a file or the marked set into another
   program.
 - Alt+Left/Right walk the directories a pane has shown; Alt+Down lists
-  them.
+  them. Alt+D edits the path with a dim hint (visited directories, then
+  disk) and Tab completion with a dropdown, directories only.
 - Tabs per pane (Ctrl+T, Ctrl+Tab, Ctrl+W), a Ctrl+` shell panel that
   follows the active pane, and a key bar that shows what each F-key does
-  under the held modifier. Every key is a rebindable action.
+  under the held modifier (or "Focus: terminal" while the panel has the
+  keyboard). Every key is a rebindable action.
 - Quitting remembers every tab and its history; the next launch reopens
   them (`restore_session = false` turns it off). The directory it's
   started in, or given, is then shown in the tab already open on it, or
