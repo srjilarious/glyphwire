@@ -100,7 +100,7 @@
 --     -- Lines a PageDown / PageUp (or Ctrl-D / Ctrl-U in normal mode)
 --     -- moves the cursor. A number >= 1 replaces the default; anything
 --     -- else is ignored.
---     page_lines = 10,
+--     page_lines = 35,
 --
 --     -- Rows a PageDown / PageUp moves the cursor in the file tree.
 --     -- Left out (or zero), a page is the sidebar's own height less one
@@ -161,7 +161,7 @@
 --     -- space, a faint arrow on the first cell of each tab. The rest of
 --     -- a tab's run stays blank, so four spaces and one tab still read
 --     -- differently. `:set whitespace=on|off` changes it live.
---     show_whitespace = false,
+--     show_whitespace = true,
 --
 --     -- Soft-wrap lines wider than the pane onto the rows below,
 --     -- breaking after a space where one fits. While it is on, j/k and
@@ -361,9 +361,12 @@
 --     -- Built in:
 --     --   task_journal   a todo list and dated journal in Markdown files,
 --     --                  ported from the Task Journal VS Code extension.
---     --                  Its options are listed at the top of
+--     --                  On by default: name it only to give it options,
+--     --                  or set it to false to turn it off. Its options
+--     --                  are listed at the top of
 --     --                  zoe/extensions/task_journal.lua.
 --     extensions = {
 --         -- task_journal = { tags = { "MGMT", "BUG" } },
+--         -- task_journal = false,
 --     },
 -- }

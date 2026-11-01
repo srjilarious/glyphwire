@@ -44,8 +44,8 @@
 -- and want the speed back anyway? `GW_PROVISION_CPU=native
 -- provision_remote ...` (or a specific `-Dcpu` value, e.g. `x86_64_v3`).
 --
--- Afterwards, run the host with the printed command, e.g.:
---   glyphwire --ssh myuser@myhost --remote-command ~/.local/share/glyphwire/bin/gw-agent
+-- Afterwards `glyphwire --ssh myuser@myhost`, or `gwssh myuser@myhost`
+-- from a shell, finds the agent there on its own.
 
 local dest = arg[1]
 if not dest or dest == "" then
@@ -154,29 +154,14 @@ for _, entry in ipairs(config_templates) do
   push_config_if_missing(entry[1], "~/.config/glyphwire/" .. entry[2], entry[2])
 end
 
--- Both forms need the `--remote-command`: the binaries land in
--- ~/.local/share/glyphwire/bin, which is not on the minimal PATH a
--- non-login `ssh -T` session gets, so a bare `gw-agent` is not findable
--- over there.
---
--- The remote `$HOME` is asked for rather than assumed, so the printed
--- commands are absolute and can be pasted anywhere. `~` would survive
--- into `--remote-command` (nothing in the builtin dispatch path expands
--- it) but *not* into `export GLYPHWIRE_REMOTE_COMMAND=~/...`, which the
--- shell expands against the *local* home -- silently wrong whenever the
--- two accounts differ.
-local agent = "~/.local/share/glyphwire/bin/gw-agent"
-local home = remote_run("printf %s \"$HOME\"")
-if home.ok and home.out ~= "" then
-  agent = home.out:gsub("%s+$", "") .. "/.local/share/glyphwire/bin/gw-agent"
-end
-
+-- No `--remote-command` needed: when none is given, the host runs the
+-- agent at ~/.local/share/glyphwire/bin/gw-agent if the remote box has
+-- one, which is exactly where this put it (host/remote.zig's
+-- `default_remote_command`).
 local ssh_tail = ssh_opts_str ~= "" and (" -- " .. ssh_opts_str) or ""
 print("provision_remote: done. For a whole window:")
-print("  glyphwire --ssh " .. dest .. " --remote-command " .. agent .. ssh_tail)
+print("  glyphwire --ssh " .. dest .. ssh_tail)
 print("From a shell in any pane, for just that pane:")
-print("  gwssh --remote-command " .. agent .. " " .. dest .. ssh_tail)
-print("Or set it once, so plain `gwssh " .. dest .. "` works:")
-print("  export GLYPHWIRE_REMOTE_COMMAND=" .. agent)
+print("  gwssh " .. dest .. ssh_tail)
 
 return 0

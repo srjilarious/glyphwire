@@ -2,7 +2,8 @@
 -- vim-wiki. A port of the Task Journal VS Code extension; both read and
 -- write the same files, so one journal can be kept from either editor.
 --
--- Turn it on in zoe.conf.lua, every option shown at its default:
+-- On by default. Set options in zoe.conf.lua (every one shown at its
+-- default here), or `task_journal = false` to turn it off:
 --
 --   config = {
 --       extensions = {

@@ -341,7 +341,7 @@ pub const Editor = struct {
     /// viewport to measure, so this is a fixed count -- overridable from
     /// `zoe.conf.lua`'s `page_lines`, which the host writes here after
     /// `init`.
-    page_lines: usize = 10,
+    page_lines: usize = 35,
 
     /// The buffer-pane line-number gutter -- see `LineNumbers`. Set from
     /// `zoe.conf.lua`'s `line_numbers` after `init`, changed live by
@@ -358,11 +358,11 @@ pub const Editor = struct {
     /// `zoe.conf`'s `expand_tab`, `:set expandtab=…`.
     expand_tab: bool = true,
     /// Whether the buffer pane marks whitespace -- a faint dot on each
-    /// space, a faint arrow on each tab. Off by default. `zoe.conf`'s
+    /// space, a faint arrow on each tab. On by default. `zoe.conf`'s
     /// `show_whitespace`, `:set whitespace=…`. Like `line_numbers` this
     /// is pure display -- the core only carries it so `:set` has
     /// somewhere to put it.
-    show_whitespace: bool = false,
+    show_whitespace: bool = true,
     /// Soft-wrap lines wider than the buffer pane onto the rows below
     /// (`zoe/wrap.zig`). Off by default. `zoe.conf`'s `wrap`,
     /// `:set wrap=…`. Pushed to every open buffer like the others.

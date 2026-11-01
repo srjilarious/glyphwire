@@ -8,8 +8,9 @@ editor. A command shows up in the command palette (Ctrl+Shift+P), and
 
 ## Turning one on
 
-Extensions are opt-in. `zoe.conf.lua` names each one, with an options
-table:
+Extensions are opt-in, apart from the bundled `task_journal`, which is
+on by default (`task_journal = false` turns it off). `zoe.conf.lua`
+names each one, with an options table:
 
 ```lua
 config = {

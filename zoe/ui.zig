@@ -4881,7 +4881,8 @@ pub const Ui = struct {
     /// statusline so a typo isn't silent.
     fn startExtensions(self: *Ui) void {
         const cfg = if (self.hl_config) |*c| c else return;
-        const source = cfg.source orelse return;
+        // No zoe.conf.lua still loads the default-on extensions.
+        const source = cfg.source orelse "";
         const rt = ext.Runtime.init(self.alloc, self.io, self.environ.get("HOME"), .{
             .ctx = self,
             .vtable = &ext_host,
@@ -4891,7 +4892,7 @@ pub const Ui = struct {
         };
         const dir = ext.userDir(self.alloc, self.environ);
         defer if (dir) |d| self.alloc.free(d);
-        rt.load(source, dir);
+        rt.load(source, dir, &ext.default_on);
         rt.resolveKeys(cfg.command_keys, cfg.keys);
         for (rt.problems.items) |p| std.log.warn("zoe: {s}", .{p});
         if (rt.problems.items.len > 0) {

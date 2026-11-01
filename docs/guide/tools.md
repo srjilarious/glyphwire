@@ -110,6 +110,7 @@ draws in your window exactly like a local one, images included. It
 never reads the protocol, only forwards bytes.
 
 You don't run it yourself. It does need to be installed on the remote
-machine: the release packages install it, and
+machine: the release packages install it, and `provision_remote` puts
+one in `~/.local/share/glyphwire/bin`, which is tried first.
 `glyphwire --ssh host --remote-command /path/to/gw-agent` points at a
 copy elsewhere.

@@ -10,6 +10,9 @@
 //!         keys = { normal = { ["ctrl+alt+t"] = "taskToggle" } },
 //!     }
 //!
+//! The bundled ones in `default_on` load without being named; naming one
+//! only gives it options, and `name = false` turns it off.
+//!
 //! An extension `<name>` is `<config dir>/zoe/extensions/<name>.lua` when
 //! that exists, else the copy built into zoe (`bundled`). It runs once at
 //! startup, with its options as `...`, and registers its commands through
@@ -41,6 +44,20 @@ const Lua = ziglua.Lua;
 pub const bundled = [_]struct { name: []const u8, source: [:0]const u8 }{
     .{ .name = "task_journal", .source = @embedFile("extensions/task_journal.lua") },
 };
+
+/// Bundled extensions zoe loads without being asked: `config.extensions`
+/// only has to name one to give it options, or set it to `false` to turn
+/// it off. task_journal is here because its commands and chords do nothing
+/// until one is used -- its journal directory is only made by the first
+/// command that writes there.
+pub const default_on = [_][]const u8{"task_journal"};
+
+fn containsName(names: []const []const u8, name: []const u8) bool {
+    for (names) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
 
 /// The most of an extension file zoe reads, the same cap `luaconf` puts
 /// on a config.
@@ -184,20 +201,29 @@ pub const Runtime = struct {
     }
 
     /// Runs the config `source` and loads every extension its
-    /// `config.extensions` names, from `user_dir` (null: none) or
-    /// `bundled`. A config that fails part-way still loads whatever
+    /// `config.extensions` names, plus each of `default_on` the config
+    /// doesn't turn off with `name = false`, from `user_dir` (null: none)
+    /// or `bundled`. A config that fails part-way still loads whatever
     /// `config.extensions` it had set; zoe's config parse has already
-    /// reported the error.
-    pub fn load(self: *Runtime, source: [:0]const u8, user_dir: ?[]const u8) void {
+    /// reported the error. zoe passes `default_on` (below); tests pass
+    /// their own list, usually empty, so a bundled extension doesn't
+    /// load into every one of them.
+    pub fn load(self: *Runtime, source: [:0]const u8, user_dir: ?[]const u8, defaults: []const []const u8) void {
         const lua = self.lua;
         const top = lua.getTop();
         defer lua.setTop(top);
 
         if (self.call(source, "=zoe.conf.lua")) |msg| self.alloc.free(msg);
-        if ((lua.getGlobal("config") catch return) != .table) return;
-        if (lua.getField(-1, "extensions") != .table) {
-            if (lua.typeOf(-1) != .nil) self.problem("config.extensions is not a table; ignored", .{});
-            return;
+        // `loadOne` reads each extension's options out of the table at the
+        // top of the stack, so with no `config.extensions` an empty one
+        // stands in for it and the defaults load with no options.
+        // ziglua's `getGlobal` reports a nil global as an error, after
+        // pushing it; no `config` at all is just a config with no list.
+        const config_is_table = if (lua.getGlobal("config")) |t| t == .table else |_| false;
+        const has_list = config_is_table and lua.getField(-1, "extensions") == .table;
+        if (!has_list) {
+            if (config_is_table and lua.typeOf(-1) != .nil) self.problem("config.extensions is not a table; ignored", .{});
+            lua.newTable();
         }
 
         // Both shapes: `{ "a", "b" }` (no options) and `{ a = {...} }`.
@@ -213,22 +239,34 @@ pub const Runtime = struct {
             for (off.items) |n| self.alloc.free(n);
             off.deinit(self.alloc);
         }
-        lua.pushNil();
-        while (lua.next(-2)) {
-            defer lua.pop(1);
-            const name_index: i32 = switch (lua.typeOf(-2)) {
-                .number => -1,
-                .string => -2,
-                else => continue,
-            };
-            if (lua.typeOf(name_index) != .string) {
-                self.problem("config.extensions: an entry that is not a name; ignored", .{});
-                continue;
+        if (has_list) {
+            lua.pushNil();
+            while (lua.next(-2)) {
+                defer lua.pop(1);
+                const name_index: i32 = switch (lua.typeOf(-2)) {
+                    .number => -1,
+                    .string => -2,
+                    else => continue,
+                };
+                if (lua.typeOf(name_index) != .string) {
+                    self.problem("config.extensions: an entry that is not a name; ignored", .{});
+                    continue;
+                }
+                const turned_off = name_index == -2 and lua.typeOf(-1) == .boolean and !lua.toBoolean(-1);
+                const name = self.alloc.dupe(u8, lua.toString(name_index) catch continue) catch return;
+                (if (turned_off) &off else &names).append(self.alloc, name) catch {
+                    self.alloc.free(name);
+                    return;
+                };
             }
-            const turned_off = name_index == -2 and lua.typeOf(-1) == .boolean and !lua.toBoolean(-1);
-            const name = self.alloc.dupe(u8, lua.toString(name_index) catch continue) catch return;
-            (if (turned_off) &off else &names).append(self.alloc, name) catch {
-                self.alloc.free(name);
+        }
+        // A default the config named (to give it options) is in `names`
+        // already, and one it set to `false` is in `off`.
+        for (defaults) |name| {
+            if (containsName(names.items, name) or containsName(off.items, name)) continue;
+            const owned = self.alloc.dupe(u8, name) catch return;
+            names.append(self.alloc, owned) catch {
+                self.alloc.free(owned);
                 return;
             };
         }

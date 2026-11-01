@@ -1274,11 +1274,13 @@ so no token travels), and the agent still parses no protocol. Omitting them (wha
 context. `GLYPHWIRE_REMOTE` is also what a remote shell's prompt reads for
 `{remote}` / `{remote_dest}`.
 
-The agent has to be findable **on the remote box's `PATH`**, and a
-non-login `ssh -T` session has a minimal one — a work tree's
-`zig-out/bin` is not on it. Override the command per connection with
-`gwssh --remote-command <path>`, or once with `$GLYPHWIRE_REMOTE_COMMAND`
-in the shell that runs `gwssh`. When it is missing, `ssh` passes the
+By default the host runs the agent `provision_remote` installs,
+`~/.local/share/glyphwire/bin/gw-agent`, when the remote box has it, and
+otherwise `gw-agent` from the remote `PATH` (a non-login `ssh -T` session
+has a minimal one, which is why the provisioned path is tried first).
+Anywhere else, such as a work tree's `zig-out/bin`, override the command
+per connection with `gwssh --remote-command <path>`, or once with
+`$GLYPHWIRE_REMOTE_COMMAND` in the shell that runs `gwssh`. When it is missing, `ssh` passes the
 remote shell's 127 through and `gw-shell` says so in the pane rather than
 leaving it in the host's log.
 

@@ -1009,7 +1009,9 @@ pub const StartRemoteParams = struct {
     dest: []const u8,
     /// Extra arguments inserted before `dest` on the `ssh` command line.
     ssh_args: []const []const u8 = &.{},
-    /// The agent command run on the far side; null means `gw-agent`.
+    /// The agent command run on the far side; null means the host's
+    /// default: the provisioned ~/.local/share/glyphwire/bin/gw-agent when
+    /// it exists there, else `gw-agent` on the remote `PATH`.
     remote_command: ?[]const u8 = null,
 };
 

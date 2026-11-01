@@ -378,14 +378,14 @@ pub fn doGwssh(self: *Prompt, args: []const []const u8) !u8 {
 }
 
 /// The far-side agent command: `--remote-command` if given, else
-/// `$GLYPHWIRE_REMOTE_COMMAND`, else null (the host's own `gw-agent`
-/// default).
+/// `$GLYPHWIRE_REMOTE_COMMAND`, else null (the host's default: the
+/// provisioned `gw-agent` if the remote box has one, else `gw-agent` on
+/// its `PATH`; see `host/remote.zig`'s `default_remote_command`).
 ///
-/// The variable exists because the default only works when `gw-agent`
-/// is on the remote box's `PATH` -- and a non-login `ssh -T` session
-/// has a minimal one, which misses a work tree's `zig-out/bin`
-/// entirely. Setting it once beats retyping `--remote-command` on
-/// every connection.
+/// The variable exists for an agent the default can't find -- a work
+/// tree's `zig-out/bin`, which a non-login `ssh -T` session's minimal
+/// `PATH` never holds. Setting it once beats retyping
+/// `--remote-command` on every connection.
 pub fn remoteAgentCommand(self: *Prompt, spec: remotecmd.Spec) ?[]const u8 {
     if (spec.remote_command) |cmd| return cmd;
     const from_env = self.env.get("GLYPHWIRE_REMOTE_COMMAND") orelse return null;
@@ -407,12 +407,18 @@ pub fn remoteAgentCommand(self: *Prompt, spec: remotecmd.Spec) ?[]const u8 {
 /// 127.
 pub fn reportRemoteFailure(self: *Prompt, spec: remotecmd.Spec, status: u8) !void {
     var buf: [512]u8 = undefined;
-    const msg = if (status == 127)
+    const msg = if (status == 127) (if (self.remoteAgentCommand(spec)) |cmd|
         std.fmt.bufPrint(
             &buf,
             "gwssh: {s}: no '{s}' there. provision_remote installs it at {s}; pass that with --remote-command, or set GLYPHWIRE_REMOTE_COMMAND.",
-            .{ spec.dest, self.remoteAgentCommand(spec) orelse "gw-agent", provisioned_agent_path },
+            .{ spec.dest, cmd, provisioned_agent_path },
         ) catch "gwssh: the remote agent was not found"
+    else
+        std.fmt.bufPrint(
+            &buf,
+            "gwssh: {s}: no gw-agent there, neither at {s} nor on its PATH. provision_remote installs one; or pass --remote-command, or set GLYPHWIRE_REMOTE_COMMAND.",
+            .{ spec.dest, provisioned_agent_path },
+        ) catch "gwssh: the remote agent was not found")
     else
         std.fmt.bufPrint(&buf, "gwssh: {s}: could not connect (ssh exited {d})", .{ spec.dest, status }) catch
             "gwssh: could not connect";

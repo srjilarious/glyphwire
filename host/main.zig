@@ -289,13 +289,15 @@ pub fn main(init: std.process.Init) !void {
     //                                taller/wider than the default 120x50)
     //   --ssh <dest>                 run the shell on <dest> over ssh (see host/remote.zig)
     //                                instead of spawning a local gw-shell
-    //   --remote-command <cmd>       the agent command run on the far side (default: gw-agent)
+    //   --remote-command <cmd>       the agent command run on the far side (default: the
+    //                                provisioned ~/.local/share/glyphwire/bin/gw-agent if
+    //                                there, else gw-agent on PATH; see remote.zig)
     //   --                           everything after this is passed straight to ssh
     //                                (before the destination), e.g. -p 2222 / -J jump
     var screenshot_path: ?[]const u8 = null;
     var screenshot_delay_ms: f64 = 2500;
     var ssh_dest: ?[]const u8 = null;
-    var remote_command: []const u8 = "gw-agent";
+    var remote_command: []const u8 = remote_mod.default_remote_command;
     var ssh_extra: std.ArrayList([]const u8) = .empty;
     var forwarded: std.ArrayList([]const u8) = .empty;
     {

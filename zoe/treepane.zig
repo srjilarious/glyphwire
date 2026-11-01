@@ -140,7 +140,7 @@ pub fn treeKey(self: *Ui, ev: glyphwire.KeyEvent) !void {
 /// read from.
 ///
 /// The *default* is deliberately not the buffer pane's rule. That one
-/// moves a flat `page_lines` (default 10) whatever the pane's height,
+/// moves a flat `page_lines` (default 35) whatever the pane's height,
 /// because a jump in a file is a jump through text and the window it
 /// happens to be seen through is incidental. A jump in a listing is a
 /// jump through what is on screen, so the screen sets it -- which

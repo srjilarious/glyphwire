@@ -57,12 +57,31 @@ fn spawnDetached(comptime func: anytype, args: anytype) void {
     }
 }
 
+/// The far-side command when none is given: the `gw-agent` that
+/// `provision_remote` installs under ~/.local/share/glyphwire/bin if that
+/// one is there, otherwise whichever `gw-agent` is on the remote `PATH`
+/// (a system package's /usr/bin one, say).
+///
+/// Plain `gw-agent` alone is not enough because a non-login `ssh -T`
+/// session gets a minimal `PATH`, which never holds the provisioned
+/// directory. The test runs on the far side, so it goes in as a script:
+/// `ssh` joins its command arguments with spaces and hands the line to
+/// the remote login shell, which may be bash, zsh or fish. Single quotes
+/// mean the same in all three, and `sh -c` then runs the script in a
+/// POSIX shell whatever the login shell is. The arguments the host adds
+/// (`--stdio --pane N ...`) land in `"$@"`, with `gw-agent` as `$0`.
+/// When neither agent exists, `exec` fails with 127, the status
+/// `gwssh` already explains.
+pub const default_remote_command =
+    "sh -c 'a=\"$HOME/.local/share/glyphwire/bin/gw-agent\"; [ -x \"$a\" ] || a=gw-agent; exec \"$a\" \"$@\"' gw-agent";
+
 pub const Options = struct {
     /// The `ssh` destination, e.g. `user@host` or a `~/.ssh/config` alias.
     dest: []const u8,
-    /// The command run on the far side. `gw-agent` by default; overridable
-    /// with `--remote-command` for a box that installs it elsewhere.
-    remote_command: []const u8 = "gw-agent",
+    /// The command run on the far side. `default_remote_command` unless
+    /// overridden with `--remote-command` for a box that installs it
+    /// somewhere else.
+    remote_command: []const u8 = default_remote_command,
     /// Extra arguments inserted before `dest` in the `ssh` invocation
     /// (everything after `--` on the `glyphwire --ssh` command line).
     ssh_args: []const []const u8 = &.{},
@@ -498,7 +517,7 @@ pub const Remotes = struct {
         const grant = self.server.session.contextGrant(context) orelse return error.UnknownContext;
         const remote = try Remote.create(self.alloc, self.io, self.server, null, self.environ, .{
             .dest = dest,
-            .remote_command = remote_command orelse "gw-agent",
+            .remote_command = remote_command orelse default_remote_command,
             .ssh_args = ssh_args,
             .agent_path = self.agent_path,
             .host_sock = self.host_sock,

@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.29.0. Every key is in the
+This page covers `zoe` 0.30.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -180,10 +180,10 @@ config = {
     tab_width = 4,
     expand_tab = true,
     wrap = false,
-    show_whitespace = false,
+    show_whitespace = true,
     auto_indent = true,
     auto_close = true,
-    page_lines = 10,
+    page_lines = 35,
     shell_position = "bottom",   -- "top", "left", "right", "float"
     backups = true,
     file_watch = "poll",         -- "inotify", "off"
@@ -257,11 +257,12 @@ config = {
 
 Extensions are Lua scripts that add commands to the palette and the key
 tables. zoe ships one, `task_journal`, a Markdown todo list and dated
-journal compatible with VS Code's Task Journal extension. Turn it on by
-name:
+journal compatible with VS Code's Task Journal extension. It is on by
+default; name it to give it options, or set it to `false` to turn it off:
 
 ```lua
 config = { extensions = { task_journal = { tags = { "MGMT", "BUG" } } } }
+config = { extensions = { task_journal = false } }
 ```
 
 Your own go in `~/.config/glyphwire/zoe/extensions/<name>.lua`.

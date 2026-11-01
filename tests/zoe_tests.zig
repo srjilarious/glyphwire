@@ -619,17 +619,17 @@ fn numberedLines(alloc: std.mem.Allocator, n: usize) ![]u8 {
 }
 
 pub fn editorPageDownAndUpMoveByPageLinesTest(_: std.Io, alloc: std.mem.Allocator) !void {
-    const text = try numberedLines(alloc, 40);
+    const text = try numberedLines(alloc, 100);
     defer alloc.free(text);
     var ed = try Editor.initFromText(alloc, text, null);
     defer ed.deinit();
-    // Default page is 10 lines.
+    // Default page is 35 lines.
     _ = try keys.feed(&ed, "<page_down>");
-    try testz.expectEqual(ed.pos().line, 10);
+    try testz.expectEqual(ed.pos().line, 35);
     _ = try keys.feed(&ed, "<page_down>");
-    try testz.expectEqual(ed.pos().line, 20);
+    try testz.expectEqual(ed.pos().line, 70);
     _ = try keys.feed(&ed, "<page_up>");
-    try testz.expectEqual(ed.pos().line, 10);
+    try testz.expectEqual(ed.pos().line, 35);
     // Clamped at the ends, never wrapping.
     _ = try keys.feed(&ed, "<page_up>");
     _ = try keys.feed(&ed, "<page_up>");
@@ -653,7 +653,7 @@ pub fn editorCtrlDAndCtrlUPageInNormalModeTest(_: std.Io, alloc: std.mem.Allocat
     defer ed.deinit();
     // Ctrl carries no character, so these arrive as named keys.
     _ = try ed.feedKey(.d, .{ .ctrl = true });
-    try testz.expectEqual(ed.pos().line, 10);
+    try testz.expectEqual(ed.pos().line, 35);
     _ = try ed.feedKey(.u, .{ .ctrl = true });
     try testz.expectEqual(ed.pos().line, 0);
     // Plain `d` (via the text stream) is still the delete operator.
@@ -1300,15 +1300,17 @@ pub fn commandLineSetRejectsUnknownOptionAndValueTest(_: std.Io, alloc: std.mem.
 pub fn commandLineSetTabOptionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var ed = try Editor.initFromText(alloc, "x", null);
     defer ed.deinit();
-    // The defaults: a 4-cell expanding Tab, no space dots.
+    // The defaults: a 4-cell expanding Tab, space dots shown.
     try testz.expectEqual(ed.tab_width, 4);
     try testz.expectTrue(ed.expand_tab);
-    try testz.expectTrue(!ed.show_whitespace);
+    try testz.expectTrue(ed.show_whitespace);
 
     _ = try keys.feed(&ed, ":set tabwidth=8<cr>");
     try testz.expectEqual(ed.tab_width, 8);
     _ = try keys.feed(&ed, ":set expandtab=off<cr>");
     try testz.expectTrue(!ed.expand_tab);
+    _ = try keys.feed(&ed, ":set whitespace=off<cr>");
+    try testz.expectTrue(!ed.show_whitespace);
     _ = try keys.feed(&ed, ":set whitespace=on<cr>");
     try testz.expectTrue(ed.show_whitespace);
 

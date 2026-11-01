@@ -114,10 +114,15 @@ const Scratch = struct {
 };
 
 /// A runtime over `fake`, with `config` (a `zoe.conf.lua`) loaded and
-/// extensions found in `user_dir`.
+/// extensions found in `user_dir`. No extension is on by default here,
+/// so each test loads only what its config names.
 fn start(io: std.Io, alloc: std.mem.Allocator, fake: *Fake, config: [:0]const u8, user_dir: ?[]const u8) !*ext.Runtime {
+    return startWithDefaults(io, alloc, fake, config, user_dir, &.{});
+}
+
+fn startWithDefaults(io: std.Io, alloc: std.mem.Allocator, fake: *Fake, config: [:0]const u8, user_dir: ?[]const u8, defaults: []const []const u8) !*ext.Runtime {
     const rt = try ext.Runtime.init(alloc, io, null, fake.host());
-    rt.load(config, user_dir);
+    rt.load(config, user_dir, defaults);
     return rt;
 }
 
@@ -227,6 +232,46 @@ pub fn extensionListShapesBothLoadTest(io: std.Io, alloc: std.mem.Allocator) !vo
     try expectNoProblems(rt);
     try testz.expectEqual(rt.commands.items.len, @as(usize, 2));
     try testz.expectTrue(rt.find("cmdC") == null);
+}
+
+pub fn defaultOnExtensionLoadsUnlessTurnedOffTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "defaults");
+    defer s.deinit();
+    // Its one command is named after the `who` option, so a test can see
+    // whether the config's options reached it.
+    try s.file("dflt.lua", "local o = ... zoe.command(o.who or \"plain\", function() end)");
+    try s.file("other.lua", "zoe.command(\"cmdOther\", function() end)");
+    var fake = try Fake.init(io, alloc, "");
+    defer fake.deinit();
+    const defaults = [_][]const u8{"dflt"};
+
+    // No config at all, and a config with no `extensions` key: it loads.
+    for ([_][:0]const u8{ "", "config = { page_lines = 3 }" }) |config| {
+        const rt = try startWithDefaults(io, alloc, &fake, config, s.path, &defaults);
+        defer rt.deinit();
+        try expectNoProblems(rt);
+        try testz.expectTrue(rt.find("plain") != null);
+        try testz.expectTrue(enabledEntry(rt, "dflt").?.state == .loaded);
+    }
+
+    // Listing others leaves it on; naming it gives it options, once.
+    {
+        const rt = try startWithDefaults(io, alloc, &fake, "config = { extensions = { \"other\", dflt = { who = \"named\" } } }", s.path, &defaults);
+        defer rt.deinit();
+        try expectNoProblems(rt);
+        try testz.expectEqual(rt.commands.items.len, @as(usize, 2));
+        try testz.expectTrue(rt.find("named") != null);
+        try testz.expectTrue(rt.find("cmdOther") != null);
+    }
+
+    // `false` turns it off, and the list says so.
+    {
+        const rt = try startWithDefaults(io, alloc, &fake, "config = { extensions = { dflt = false } }", s.path, &defaults);
+        defer rt.deinit();
+        try expectNoProblems(rt);
+        try testz.expectEqual(rt.commands.items.len, @as(usize, 0));
+        try testz.expectTrue(enabledEntry(rt, "dflt").?.state == .off);
+    }
 }
 
 pub fn userExtensionShadowsTheBundledOneTest(io: std.Io, alloc: std.mem.Allocator) !void {

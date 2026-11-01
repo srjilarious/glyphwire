@@ -123,9 +123,9 @@ pub const Config = struct {
     /// Default true; set `false` as an escape hatch.
     injections: bool = true,
     /// `config.page_lines` -- lines a PageDown / PageUp (or Ctrl-D /
-    /// Ctrl-U) moves the cursor. Default 10; a non-positive or
+    /// Ctrl-U) moves the cursor. Default 35; a non-positive or
     /// non-number value is ignored.
-    page_lines: usize = 10,
+    page_lines: usize = 35,
     /// `config.tree_page_lines` -- rows a PageDown / PageUp moves the
     /// cursor in the file tree. Zero, the default, means "a viewport
     /// less one row of overlap", which is the rule a listing wants: a
@@ -172,8 +172,8 @@ pub const Config = struct {
     expand_tab: bool = true,
     /// `config.show_whitespace` -- mark whitespace in the buffer pane:
     /// a faint middle dot on each space, a faint arrow on each tab.
-    /// Default false; `:set whitespace=…` overrides.
-    show_whitespace: bool = false,
+    /// Default true; `:set whitespace=…` overrides.
+    show_whitespace: bool = true,
     /// `config.wrap` -- soft-wrap long lines in the buffer pane. Default
     /// false; `:set wrap=…` overrides.
     wrap: bool = false,

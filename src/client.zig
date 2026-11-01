@@ -1150,7 +1150,8 @@ pub const Client = struct {
     /// subscribed to `"remote"`, not on this connection.
     ///
     /// `ssh_args` are inserted before `dest` on the `ssh` command line;
-    /// `remote_command` overrides the far-side agent (`gw-agent`).
+    /// `remote_command` overrides the far-side agent (null: the host's
+    /// default, the provisioned `gw-agent` or else one on the remote PATH).
     pub fn startRemote(
         self: *Client,
         dest: []const u8,
