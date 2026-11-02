@@ -331,7 +331,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.15.0";
+pub const protocol_version = "0.16.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -1338,11 +1338,11 @@ pub const DrawIconParams = struct {
 //
 // See table.zig's header for the object model. Every message here
 // (`create_table`/`destroy_table`/`table_set_rows`/`table_set_sort`/
-// `table_set_style`/`table_get_state`) takes a required `table` handle
-// (except `create_table`, which returns one) alongside the usual optional
-// `layer` -- a table's handle alone doesn't say which layer it's on
-// (unlike a layer handle, which is globally meaningful), since it's
-// stored in that layer's own `tables` map.
+// `table_set_style`/`table_get_state`) takes a required `table` handle,
+// except `create_table`, which takes the optional `layer` to draw on and
+// returns one. The handle alone is enough: it's unique across the
+// context, and the context remembers which layer the table is on
+// (`core.Context.table_index`).
 
 pub const CreateTableParams = struct {
     layer: ?core.LayerHandle = null,
@@ -1355,18 +1355,15 @@ pub const CreateTableParams = struct {
 pub const CreateTableResult = struct { handle: core.TableHandle };
 
 pub const DestroyTableParams = struct {
-    layer: ?core.LayerHandle = null,
     table: core.TableHandle,
 };
 
 pub const TableSetRowsParams = struct {
-    layer: ?core.LayerHandle = null,
     table: core.TableHandle,
     rows: []const []const TableCell,
 };
 
 pub const TableSetSortParams = struct {
-    layer: ?core.LayerHandle = null,
     table: core.TableHandle,
     column: ?usize = null,
     /// "none" (default), "ascending", or "descending".
@@ -1374,22 +1371,19 @@ pub const TableSetSortParams = struct {
 };
 
 pub const TableSetStyleParams = struct {
-    layer: ?core.LayerHandle = null,
     table: core.TableHandle,
     style: TableStyle,
 };
 
 pub const TableGetStateParams = struct {
-    layer: ?core.LayerHandle = null,
     table: core.TableHandle,
 };
 
 // ─── Outline messages ────────────────────────────────────────────────────
 //
 // See outline.zig's header for the object model. Same handle
-// convention tables use: every message carries the optional `layer`
-// alongside a required `outline`, because an outline lives in that
-// layer's own `outlines` map rather than being globally addressable.
+// convention tables use: `create_outline` takes the optional `layer`,
+// and every other message names the outline by its handle alone.
 
 pub const CreateOutlineParams = struct {
     layer: ?core.LayerHandle = null,
@@ -1405,18 +1399,15 @@ pub const CreateOutlineParams = struct {
 pub const CreateOutlineResult = struct { handle: core.OutlineHandle };
 
 pub const DestroyOutlineParams = struct {
-    layer: ?core.LayerHandle = null,
     outline: core.OutlineHandle,
 };
 
 pub const OutlineSetNodesParams = struct {
-    layer: ?core.LayerHandle = null,
     outline: core.OutlineHandle,
     nodes: []const OutlineNode,
 };
 
 pub const OutlineSetCollapsedParams = struct {
-    layer: ?core.LayerHandle = null,
     outline: core.OutlineHandle,
     node: usize,
     /// Omitted means toggle -- the host's own marker click and a client
@@ -1425,7 +1416,6 @@ pub const OutlineSetCollapsedParams = struct {
 };
 
 pub const OutlineSetAllCollapsedParams = struct {
-    layer: ?core.LayerHandle = null,
     outline: core.OutlineHandle,
     collapsed: bool,
     /// Only nodes at this depth; omitted means every depth.
@@ -1433,21 +1423,19 @@ pub const OutlineSetAllCollapsedParams = struct {
 };
 
 pub const OutlineSetStyleParams = struct {
-    layer: ?core.LayerHandle = null,
     outline: core.OutlineHandle,
     style: OutlineStyle,
 };
 
 pub const OutlineGetStateParams = struct {
-    layer: ?core.LayerHandle = null,
     outline: core.OutlineHandle,
 };
 
 // ─── Rect ────────────────────────────────────────────────────────────────
 //
 // See rect.zig's header for the object model. `create_rect` returns
-// a handle; `update_rect`/`destroy_rect` take a required `rect` handle
-// alongside the usual optional `layer`, same shape the Table messages use.
+// a handle; `update_rect`/`destroy_rect` take the `rect` handle alone,
+// same shape the Table messages use.
 
 pub const CreateRectParams = struct {
     layer: ?core.LayerHandle = null,
@@ -1465,7 +1453,6 @@ pub const CreateRectResult = struct { handle: core.RectHandle };
 /// Every field but `rect` is optional and `null` (not a default value)
 /// means "leave unchanged" -- see `core.RectUpdate`'s doc comment.
 pub const UpdateRectParams = struct {
-    layer: ?core.LayerHandle = null,
     rect: core.RectHandle,
     x: ?u32 = null,
     y: ?u32 = null,
@@ -1477,7 +1464,6 @@ pub const UpdateRectParams = struct {
 };
 
 pub const DestroyRectParams = struct {
-    layer: ?core.LayerHandle = null,
     rect: core.RectHandle,
 };
 
@@ -1517,7 +1503,6 @@ pub const CreateNinePatchResult = struct { handle: core.NinePatchHandle };
 
 /// `null` means "leave unchanged" -- see `core.NinePatchUpdate`.
 pub const UpdateNinePatchParams = struct {
-    layer: ?core.LayerHandle = null,
     nine_patch: core.NinePatchHandle,
     row: ?usize = null,
     col: ?usize = null,
@@ -1527,7 +1512,6 @@ pub const UpdateNinePatchParams = struct {
 };
 
 pub const DestroyNinePatchParams = struct {
-    layer: ?core.LayerHandle = null,
     nine_patch: core.NinePatchHandle,
 };
 

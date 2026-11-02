@@ -3356,8 +3356,7 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.DestroyTableParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        self.ctx.destroyTable(self.surfaceOr(p.layer), p.table) catch |err| switch (err) {
-            error.UnknownLayer => return DispatchError.UnknownLayer,
+        self.ctx.destroyTable(p.table) catch |err| switch (err) {
             error.UnknownTable => return DispatchError.UnknownTable,
             else => return err,
         };
@@ -3398,8 +3397,7 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.DestroyOutlineParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        self.ctx.destroyOutline(self.surfaceOr(p.layer), p.outline) catch |err| switch (err) {
-            error.UnknownLayer => return DispatchError.UnknownLayer,
+        self.ctx.destroyOutline(p.outline) catch |err| switch (err) {
             error.UnknownOutline => return DispatchError.UnknownOutline,
             else => return err,
         };
@@ -3450,8 +3448,9 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.OutlineSetNodesParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const outline = layer.outlines.getPtr(p.outline) orelse return DispatchError.UnknownOutline;
+        const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
+        const layer = ref.layer;
+        const outline = ref.object;
 
         const nodes = try self.buildOutlineNodes(p.nodes);
         outline.setNodes(nodes);
@@ -3466,14 +3465,15 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.OutlineSetCollapsedParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const outline = layer.outlines.getPtr(p.outline) orelse return DispatchError.UnknownOutline;
+        const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
+        const layer = ref.layer;
+        const outline = ref.object;
 
         outline.setNodeCollapsed(layer, self.ctx, p.node, p.collapsed) catch |err| switch (err) {
             error.OutlineNodeOutOfRange => return DispatchError.OutlineNodeOutOfRange,
             else => return err,
         };
-        return self.outlineViewFollow(alloc, p.layer, layer, outline, p.node);
+        return outlineViewFollow(alloc, ref.layer_handle, layer, outline, p.node);
     }
 
     /// Scrolls the layer's view back to the toggled node if it landed off
@@ -3481,19 +3481,20 @@ pub const Dispatcher = struct {
     /// subscriber (glyphwire-shell tracks this) stays in step -- the same
     /// notification `scroll_view` itself emits. `focus` is the node that
     /// was toggled, or null for a whole-list change with no one node to
-    /// point at. No move, no broadcast. See
-    /// `core.Outline.desiredViewScroll`.
+    /// point at. No move, no broadcast. `layer_handle` is the layer the
+    /// outline is on; the root goes out as a null `layer`, the way every
+    /// root `scroll` does. See `core.Outline.desiredViewScroll`.
     fn outlineViewFollow(
-        self: *Dispatcher,
         alloc: std.mem.Allocator,
-        named_layer: ?core.LayerHandle,
+        layer_handle: core.LayerHandle,
         layer: *core.Layer,
         outline: *core.Outline,
         focus: ?usize,
     ) !HandleResult {
         const want = outline.desiredViewScroll(layer, focus) orelse return .{};
         const now = layer.scrollView(want, null);
-        const body = try rpc.scrollNotification(alloc, self.surfaceOr(named_layer), now, layer.history_len);
+        const wire_layer: ?core.LayerHandle = if (layer_handle == core.root_layer_handle) null else layer_handle;
+        const body = try rpc.scrollNotification(alloc, wire_layer, now, layer.history_len);
         return .{ .broadcast = .{ .event = .scroll, .body = body } };
     }
 
@@ -3504,19 +3505,21 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.OutlineSetAllCollapsedParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const outline = layer.outlines.getPtr(p.outline) orelse return DispatchError.UnknownOutline;
+        const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
+        const layer = ref.layer;
+        const outline = ref.object;
 
         try outline.setAllCollapsed(layer, self.ctx, p.collapsed, p.depth);
-        return self.outlineViewFollow(alloc, p.layer, layer, outline, null);
+        return outlineViewFollow(alloc, ref.layer_handle, layer, outline, null);
     }
 
     fn handleOutlineSetStyle(self: *Dispatcher, alloc: std.mem.Allocator, params_value: codec.Params) !void {
         const parsed = try codec.parseParams(protocol.OutlineSetStyleParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const outline = layer.outlines.getPtr(p.outline) orelse return DispatchError.UnknownOutline;
+        const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
+        const layer = ref.layer;
+        const outline = ref.object;
 
         const style = try resolveOutlineStyle(self.ctx.alloc, p.style);
         outline.setStyle(style);
@@ -3531,8 +3534,7 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.OutlineGetStateParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const outline = layer.outlines.getPtr(p.outline) orelse return DispatchError.UnknownOutline;
+        const outline = (self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline).object;
 
         const nodes = try alloc.alloc(protocol.OutlineNodeState, outline.nodes.len);
         defer alloc.free(nodes);
@@ -3591,7 +3593,7 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.UpdateRectParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        self.ctx.updateRect(self.surfaceOr(p.layer), p.rect, .{
+        self.ctx.updateRect(p.rect, .{
             .x = p.x,
             .y = p.y,
             .w = p.w,
@@ -3600,7 +3602,6 @@ pub const Dispatcher = struct {
             .line_width = p.line_width,
             .filled = p.filled,
         }) catch |err| switch (err) {
-            error.UnknownLayer => return DispatchError.UnknownLayer,
             error.UnknownRect => return DispatchError.UnknownRect,
         };
     }
@@ -3609,8 +3610,7 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.DestroyRectParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        self.ctx.destroyRect(self.surfaceOr(p.layer), p.rect) catch |err| switch (err) {
-            error.UnknownLayer => return DispatchError.UnknownLayer,
+        self.ctx.destroyRect(p.rect) catch |err| switch (err) {
             error.UnknownRect => return DispatchError.UnknownRect,
         };
     }
@@ -3681,14 +3681,13 @@ pub const Dispatcher = struct {
             self.ctx.ninePatchStyle(name) orelse return DispatchError.UnknownNinePatchStyle
         else
             null;
-        self.ctx.updateNinePatch(self.surfaceOr(p.layer), p.nine_patch, .{
+        self.ctx.updateNinePatch(p.nine_patch, .{
             .style = style,
             .row = p.row,
             .col = p.col,
             .rows = p.rows,
             .cols = p.cols,
         }) catch |err| switch (err) {
-            error.UnknownLayer => return DispatchError.UnknownLayer,
             error.UnknownNinePatch => return DispatchError.UnknownNinePatch,
         };
     }
@@ -3697,8 +3696,7 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.DestroyNinePatchParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        self.ctx.destroyNinePatch(self.surfaceOr(p.layer), p.nine_patch) catch |err| switch (err) {
-            error.UnknownLayer => return DispatchError.UnknownLayer,
+        self.ctx.destroyNinePatch(p.nine_patch) catch |err| switch (err) {
             error.UnknownNinePatch => return DispatchError.UnknownNinePatch,
         };
     }
@@ -3809,8 +3807,9 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.TableSetRowsParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const table = layer.tables.getPtr(p.table) orelse return DispatchError.UnknownTable;
+        const ref = self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable;
+        const layer = ref.layer;
+        const table = ref.object;
 
         const rows = try self.buildTableRows(self.ctx.alloc, p.rows);
         table.setRows(rows) catch |err| switch (err) {
@@ -3828,8 +3827,9 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.TableSetSortParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const table = layer.tables.getPtr(p.table) orelse return DispatchError.UnknownTable;
+        const ref = self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable;
+        const layer = ref.layer;
+        const table = ref.object;
 
         const dir = try parseTableOption(core.SortDirection, p.direction, .none);
         table.setSort(p.column, dir);
@@ -3848,8 +3848,9 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.TableSetStyleParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const table = layer.tables.getPtr(p.table) orelse return DispatchError.UnknownTable;
+        const ref = self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable;
+        const layer = ref.layer;
+        const table = ref.object;
 
         const style = try resolveTableStyle(self.ctx.alloc, p.style);
         table.setStyle(style);
@@ -3867,8 +3868,7 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.TableGetStateParams, alloc, params_value);
         defer parsed.deinit();
         const p = parsed.value;
-        const layer = try self.resolveLayer(p.layer);
-        const table = layer.tables.getPtr(p.table) orelse return DispatchError.UnknownTable;
+        const table = (self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable).object;
 
         const columns = try alloc.alloc(protocol.ColumnState, table.columns.len);
         defer alloc.free(columns);
@@ -4025,7 +4025,7 @@ pub const Dispatcher = struct {
 
         if (layer.outlineNodeAt(p.row, p.col, p.view_offset, .activate)) |hit| {
             try hit.outline.setNodeCollapsed(layer, self.ctx, hit.node, null);
-            var result = try self.outlineViewFollow(alloc, p.layer, layer, hit.outline, hit.node);
+            var result = try outlineViewFollow(alloc, self.surfaceOr(p.layer) orelse core.root_layer_handle, layer, hit.outline, hit.node);
             errdefer if (result.broadcast) |b| alloc.free(b.body);
 
             // Where the node landed after the reflow and any view follow:

@@ -481,7 +481,7 @@ pub const Ui = struct {
 
     /// Frees what the last render created server-side: tables, metadata.
     fn clearRendered(self: *Ui) void {
-        for (self.tables.items) |t| self.client.destroyTable(self.page_layer, t) catch {};
+        for (self.tables.items) |t| self.client.destroyTable(t) catch {};
         self.tables.clearRetainingCapacity();
         for (self.metas.items) |m| self.client.destroyMetadata(m) catch {};
         self.metas.clearRetainingCapacity();
@@ -669,7 +669,7 @@ pub const Ui = struct {
                 out.* = .{ .spans = spans, .fg = fg_body };
             }
         }
-        try c.tableSetRows(self.page_layer, handle, rows);
+        try c.tableSetRows(handle, rows);
     }
 
     fn renderStatus(self: *Ui) !void {

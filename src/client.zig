@@ -1499,15 +1499,12 @@ pub const Client = struct {
         }
     };
 
-    /// `outline_get_state(layer?, outline)` -- a request. Reads back each
+    /// `outline_get_state(outline)` -- a request. Reads back each
     /// node's depth and collapse state plus the painted extent, not the
     /// rendered cells (already readable through the layer's `getCells`).
     /// Call `deinit` on the result.
-    pub fn outlineGetState(self: *Client, layer: ?core.LayerHandle, outline: core.OutlineHandle) !OutlineState {
-        var parsed = try self.request(protocol.OutlineStateResult, "outline_get_state", .{
-            .layer = layer,
-            .outline = outline,
-        });
+    pub fn outlineGetState(self: *Client, outline: core.OutlineHandle) !OutlineState {
+        var parsed = try self.request(protocol.OutlineStateResult, "outline_get_state", .{ .outline = outline });
         defer parsed.deinit();
         const r = parsed.value.result;
         const nodes = try self.alloc.alloc(OutlineNodeState, r.nodes.len);
@@ -1550,13 +1547,13 @@ pub const Client = struct {
         revision: u64,
     };
 
-    /// `table_get_state(layer?, table)` -- a request. Reads back a
+    /// `table_get_state(table)` -- a request. Reads back a
     /// table's row count, sort state, `row_height`, painted extent, and
     /// revision -- not its rendered cells, already readable through the
     /// owning layer's normal `getCells` (a table paints into ordinary
     /// cells).
-    pub fn tableGetState(self: *Client, layer: ?core.LayerHandle, table: core.TableHandle) !TableState {
-        var parsed = try self.request(protocol.TableStateResult, "table_get_state", .{ .layer = layer, .table = table });
+    pub fn tableGetState(self: *Client, table: core.TableHandle) !TableState {
+        var parsed = try self.request(protocol.TableStateResult, "table_get_state", .{ .table = table });
         defer parsed.deinit();
         const r = parsed.value.result;
         return .{

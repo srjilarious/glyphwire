@@ -1005,7 +1005,7 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, large: 
         rows[i] = row;
     }
 
-    try client.tableSetRows(null, table, rows);
+    try client.tableSetRows(table, rows);
 
     // No default sort: the listing opens in `sortEntries` (name) order
     // and no header shows an arrow until the user clicks one. A header
@@ -1015,7 +1015,7 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, large: 
     // `sortEntries` exactly; the fixed permission columns aren't
     // `sortable`.
 
-    const state = try client.tableGetState(null, table);
+    const state = try client.tableGetState(table);
     // `painted.row + painted.rows` is the row just past the table's whole
     // footprint. In `large` mode each body row block is `row_height` cells
     // tall with its text on the *middle* line (`core.Table.writeBodyRow`'s

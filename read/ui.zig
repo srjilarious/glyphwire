@@ -1243,7 +1243,7 @@ pub const Ui = struct {
 
         var b = self.client.batch();
         defer b.deinit();
-        for (self.hint_rects.items) |h| try b.destroyRect(self.page_layer, h);
+        for (self.hint_rects.items) |h| try b.destroyRect(h);
         self.hint_rects.clearRetainingCapacity();
 
         var slots: std.ArrayList(glyphwire.Client.Batch.Slot) = .empty;
@@ -3834,7 +3834,7 @@ pub const Ui = struct {
 
         if (self.crop_rects) |handles| {
             for (shapes, handles) |s, h| {
-                try b.updateRect(layer, h, .{ .x = s.r.x, .y = s.r.y, .w = s.r.w, .h = s.r.h });
+                try b.updateRect(h, .{ .x = s.r.x, .y = s.r.y, .w = s.r.w, .h = s.r.h });
             }
             var results = try b.send();
             results.deinit();
@@ -3863,7 +3863,7 @@ pub const Ui = struct {
     fn destroyCropRects(self: *Ui, b: *glyphwire.Client.Batch) !void {
         const handles = self.crop_rects orelse return;
         self.crop_rects = null;
-        for (handles) |h| try b.destroyRect(self.page_layer, h);
+        for (handles) |h| try b.destroyRect(h);
         var results = try b.send();
         results.deinit();
     }

@@ -44,11 +44,11 @@ const setCellWide = cell_paint.setCellWide;
 const tableMakeRoom = cell_paint.tableMakeRoom;
 
 /// Server-generated handle for a table created via `create_table`.
-/// Allocated from `Context.next_table_handle`, a single counter shared
-/// across every layer -- same numbering convention `LayerHandle`/
-/// `ImageHandle`/`MetadataHandle` already use -- even though the `Table`
-/// value itself is stored on whichever `Layer` it was created on, not on
-/// `Context` directly.
+/// Allocated from `Context.table_index`, a single counter shared across
+/// every layer -- same numbering convention `LayerHandle`/`ImageHandle`/
+/// `MetadataHandle` already use -- so the handle alone names the table,
+/// even though the `Table` value itself is stored on whichever `Layer` it
+/// was created on, not on `Context` directly.
 pub const TableHandle = enum(u32) { _ };
 
 pub const TableError = error{

@@ -753,8 +753,8 @@ pub fn clientCreateUpdateDestroyRectRoundTripTest(io: std.Io, alloc: std.mem.All
     });
     try testz.expectEqual(@intFromEnum(handle), 1);
 
-    try client.updateRect(null, handle, .{ .x = 15 });
-    try client.destroyRect(null, handle);
+    try client.updateRect(handle, .{ .x = 15 });
+    try client.destroyRect(handle);
 
     // Nothing above should have severed the connection -- a plain
     // notification still lands afterward.
@@ -898,8 +898,8 @@ pub fn clientBatchCreatesUpdatesAndDestroysRectsTest(io: std.Io, alloc: std.mem.
 
     var b2 = client.batch();
     defer b2.deinit();
-    try b2.updateRect(null, a, .{ .x = 11 });
-    try b2.destroyRect(null, b_handle);
+    try b2.updateRect(a, .{ .x = 11 });
+    try b2.destroyRect(b_handle);
     var results2 = try b2.send();
     results2.deinit();
 

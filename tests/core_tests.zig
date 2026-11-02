@@ -1594,16 +1594,88 @@ pub fn contextNinePatchLifecycleTest(io: std.Io, alloc: std.mem.Allocator) !void
     try testz.expectEqual(layer.nine_patches.get(h).?.cols, 4);
 
     // A move leaves the size and style alone.
-    try ctx.updateNinePatch(null, h, .{ .row = 5 });
+    try ctx.updateNinePatch(h, .{ .row = 5 });
     const moved = layer.nine_patches.get(h).?;
     try testz.expectEqual(moved.row, 5);
     try testz.expectEqual(moved.rows, 3);
     try testz.expectEqual(@intFromEnum(moved.style.image), 7);
 
-    try ctx.destroyNinePatch(null, h);
+    try ctx.destroyNinePatch(h);
     try testz.expectEqual(layer.nine_patches.count(), 0);
-    try testz.expectError(ctx.destroyNinePatch(null, h), glyphwire.NinePatchError.UnknownNinePatch);
-    try testz.expectError(ctx.updateNinePatch(null, h, .{}), glyphwire.NinePatchError.UnknownNinePatch);
+    try testz.expectError(ctx.destroyNinePatch(h), glyphwire.NinePatchError.UnknownNinePatch);
+    try testz.expectError(ctx.updateNinePatch(h, .{}), glyphwire.NinePatchError.UnknownNinePatch);
+}
+
+/// A layer object's handle is unique across the context, so the
+/// per-object calls take it alone: a rect on a created layer is found,
+/// updated and destroyed without naming the layer, and its handle never
+/// collides with one on the root.
+pub fn contextObjectsAreAddressedByHandleAloneTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 20, 10, 0);
+    defer ctx.deinit();
+
+    const lh = try ctx.createLayer(null, null, 0);
+    const on_root = try ctx.createRect(null, .{ .x = 0, .y = 0, .w = 1, .h = 1, .color = .{ .r = 1, .g = 1, .b = 1 } });
+    const on_layer = try ctx.createRect(lh, .{ .x = 0, .y = 0, .w = 1, .h = 1, .color = .{ .r = 1, .g = 1, .b = 1 } });
+    try testz.expectTrue(on_root != on_layer);
+
+    const ref = ctx.findRect(on_layer).?;
+    try testz.expectEqual(ref.layer_handle, lh);
+    try testz.expectTrue(ref.layer == ctx.layerPtr(lh).?);
+    try testz.expectEqual(ctx.findRect(on_root).?.layer_handle, glyphwire.root_layer_handle);
+
+    try ctx.updateRect(on_layer, .{ .x = 7 });
+    try testz.expectEqual(ctx.layerPtr(lh).?.rects.get(on_layer).?.x, 7);
+    try testz.expectEqual(ctx.root.rects.get(on_root).?.x, 0);
+
+    try ctx.destroyRect(on_layer);
+    try testz.expectTrue(ctx.findRect(on_layer) == null);
+    try testz.expectEqual(ctx.layerPtr(lh).?.rects.count(), 0);
+    try testz.expectEqual(ctx.root.rects.count(), 1);
+}
+
+/// Destroying a layer frees its objects, and their handles stop
+/// resolving: the index forgets them rather than pointing at a layer
+/// that's gone.
+pub fn contextDestroyLayerReleasesObjectHandlesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 20, 10, 0);
+    defer ctx.deinit();
+
+    try ctx.registerNinePatchStyle("dialog", testNinePatchStyle());
+    const lh = try ctx.createLayer(null, null, 0);
+    const rect = try ctx.createRect(lh, .{ .x = 0, .y = 0, .w = 1, .h = 1, .color = .{ .r = 1, .g = 1, .b = 1 } });
+    const np = try ctx.createNinePatch(lh, .{ .style = ctx.ninePatchStyle("dialog").?, .row = 0, .col = 0, .rows = 2, .cols = 2 });
+
+    try ctx.destroyLayer(lh);
+    try testz.expectTrue(ctx.rect_index.layerOf(rect) == null);
+    try testz.expectTrue(ctx.nine_patch_index.layerOf(np) == null);
+    try testz.expectError(ctx.updateRect(rect, .{}), glyphwire.RectError.UnknownRect);
+    try testz.expectError(ctx.destroyNinePatch(np), glyphwire.NinePatchError.UnknownNinePatch);
+
+    // Handles aren't reused: the next rect gets a fresh number.
+    const next = try ctx.createRect(null, .{ .x = 0, .y = 0, .w = 1, .h = 1, .color = .{ .r = 1, .g = 1, .b = 1 } });
+    try testz.expectTrue(next != rect);
+}
+
+/// `ObjectMap` keeps insertion order across a removal from the middle,
+/// which is what the table and outline hit-tests rely on.
+pub fn objectMapKeepsOrderAcrossRemoveTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var m: glyphwire.ObjectMap(glyphwire.RectHandle, u8) = .{};
+    defer m.deinit(alloc);
+
+    try m.put(alloc, @enumFromInt(1), 10);
+    try m.put(alloc, @enumFromInt(2), 20);
+    try m.put(alloc, @enumFromInt(3), 30);
+    try testz.expectEqual(m.fetchRemove(@enumFromInt(2)).?, 20);
+    try testz.expectTrue(m.fetchRemove(@enumFromInt(2)) == null);
+
+    try testz.expectEqual(m.count(), 2);
+    try testz.expectEqual(m.handles().len, 2);
+    try testz.expectEqual(@intFromEnum(m.handles()[0]), 1);
+    try testz.expectEqual(@intFromEnum(m.handles()[1]), 3);
 }
 
 pub fn ninePatchImageIsProtectedLikeAnIconTest(io: std.Io, alloc: std.mem.Allocator) !void {

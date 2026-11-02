@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A collapsible tree of text rows, and the second layer component after
-//! `Table` (`Layer.outlines`, addressed by the `(layer?, outline)` pair the
+//! `Table` (`Layer.outlines`, addressed by its context-unique handle the
 //! same way a table is). Where a table is a fixed block whose height only
 //! its row *set* can change, an outline's height changes whenever a node
 //! toggles -- so it is the one component that reflows the layer around

@@ -285,10 +285,10 @@ pub fn outlineDestroyBlanksWhatItPaintedTest(io: std.Io, alloc: std.mem.Allocato
     try outline.render(&ctx.root, &ctx);
     try expectRow(alloc, &ctx.root, 0, "\u{25BE} file.zig");
 
-    try ctx.destroyOutline(null, h);
+    try ctx.destroyOutline(h);
     try expectRow(alloc, &ctx.root, 0, "");
     try expectRow(alloc, &ctx.root, 1, "");
-    try testz.expectTrue(ctx.destroyOutline(null, h) == error.UnknownOutline);
+    try testz.expectTrue(ctx.destroyOutline(h) == error.UnknownOutline);
 }
 
 pub fn outlineNodeRunsKeepTheirOwnColoursTest(io: std.Io, alloc: std.mem.Allocator) !void {
@@ -382,7 +382,7 @@ pub fn outlineOverTheWirePaintsAndTogglesTest(io: std.Io, alloc: std.mem.Allocat
     defer client.deinit();
 
     const outline = try client.createOutline(null, 0, 0, null, .{});
-    try client.outlineSetNodes(null, outline, &wire_nodes);
+    try client.outlineSetNodes(outline, &wire_nodes);
 
     {
         var snap = try client.getCells(.{});
@@ -398,9 +398,9 @@ pub fn outlineOverTheWirePaintsAndTogglesTest(io: std.Io, alloc: std.mem.Allocat
 
     // Expanding node 1 reveals its two context rows, pushing the outline
     // up into scrollback rather than down over whatever follows it.
-    try client.outlineSetCollapsed(null, outline, 1, false);
+    try client.outlineSetCollapsed(outline, 1, false);
 
-    var state = try client.outlineGetState(null, outline);
+    var state = try client.outlineGetState(outline);
     defer state.deinit(alloc);
     try testz.expectEqual(state.node_count, 6);
     try testz.expectEqual(state.visible_rows, 5);
@@ -427,24 +427,24 @@ pub fn outlineSetAllCollapsedOverTheWireTest(io: std.Io, alloc: std.mem.Allocato
     defer client.deinit();
 
     const outline = try client.createOutline(null, 0, 0, null, .{});
-    try client.outlineSetNodes(null, outline, &wire_nodes);
+    try client.outlineSetNodes(outline, &wire_nodes);
 
     // Open everything, then close just the hits, then everything.
-    try client.outlineSetAllCollapsed(null, outline, false, null);
+    try client.outlineSetAllCollapsed(outline, false, null);
     {
-        var state = try client.outlineGetState(null, outline);
+        var state = try client.outlineGetState(outline);
         defer state.deinit(alloc);
         try testz.expectEqual(state.visible_rows, 6);
     }
-    try client.outlineSetAllCollapsed(null, outline, true, 1);
+    try client.outlineSetAllCollapsed(outline, true, 1);
     {
-        var state = try client.outlineGetState(null, outline);
+        var state = try client.outlineGetState(outline);
         defer state.deinit(alloc);
         try testz.expectEqual(state.visible_rows, 3);
     }
-    try client.outlineSetAllCollapsed(null, outline, true, null);
+    try client.outlineSetAllCollapsed(outline, true, null);
     {
-        var state = try client.outlineGetState(null, outline);
+        var state = try client.outlineGetState(outline);
         defer state.deinit(alloc);
         try testz.expectEqual(state.visible_rows, 1);
     }
@@ -467,7 +467,7 @@ pub fn outlineRunColoursSurviveTheWireTest(io: std.Io, alloc: std.mem.Allocator)
     defer client.deinit();
 
     const outline = try client.createOutline(null, 0, 0, null, .{});
-    try client.outlineSetNodes(null, outline, &.{
+    try client.outlineSetNodes(outline, &.{
         .{ .depth = 0, .runs = &.{
             .{ .text = "12 ", .fg = .{ .r = 90, .g = 90, .b = 90 } },
             .{ .text = "init", .fg = .{ .r = 255, .g = 200, .b = 0 } },
@@ -502,13 +502,13 @@ pub fn outlineUnknownHandleAndBadNodeAreReportedTest(io: std.Io, alloc: std.mem.
 
     try client.subscribe(&.{.@"error"});
     const outline = try client.createOutline(null, 0, 0, null, .{});
-    try client.outlineSetNodes(null, outline, &wire_nodes);
+    try client.outlineSetNodes(outline, &wire_nodes);
 
     // Both are notifications, so they are logged into the error ring
     // rather than severing the connection -- see the protocol's error
     // model. The session stays usable afterwards.
-    try client.outlineSetCollapsed(null, @enumFromInt(9999), 0, true);
-    try client.outlineSetCollapsed(null, outline, 99, true);
+    try client.outlineSetCollapsed(@enumFromInt(9999), 0, true);
+    try client.outlineSetCollapsed(outline, 99, true);
 
     var report = try client.getErrors();
     defer report.deinit();
@@ -734,7 +734,7 @@ pub fn outlineSetCollapsedOverTheWireFollowsTheNodeTest(io: std.Io, alloc: std.m
     defer client.deinit();
 
     const outline = try client.createOutline(null, 0, 0, null, .{});
-    try client.outlineSetNodes(null, outline, &.{
+    try client.outlineSetNodes(outline, &.{
         .{ .depth = 0, .runs = &.{.{ .text = "file.zig" }}, .collapsible = true },
         .{ .depth = 1, .runs = &.{.{ .text = "hit" }}, .collapsible = true, .collapsed = true },
         .{ .depth = 2, .runs = &.{.{ .text = "c1" }} },
@@ -751,8 +751,8 @@ pub fn outlineSetCollapsedOverTheWireFollowsTheNodeTest(io: std.Io, alloc: std.m
     // toggle still gets the node it opened back. `outline_set_collapsed`
     // is a notification, so follow it with a request to make sure the
     // server has run it before reading the context back.
-    try client.outlineSetCollapsed(null, outline, 1, false);
-    var state = try client.outlineGetState(null, outline);
+    try client.outlineSetCollapsed(outline, 1, false);
+    var state = try client.outlineGetState(outline);
     defer state.deinit(alloc);
     try testz.expectEqual(state.visible_rows, 9);
     try testz.expectTrue(ctx.root.view_scroll > 0);

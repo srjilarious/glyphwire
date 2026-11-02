@@ -1110,6 +1110,11 @@ pub const tab_width: usize = 8;
 /// A layer's cell grid: `layer.zig`.
 pub const Layer = @import("layer.zig").Layer;
 
+/// Per-layer object storage and the context-wide handle index that
+/// addresses it: `object_map.zig`.
+pub const ObjectMap = @import("object_map.zig").ObjectMap;
+pub const HandleIndex = @import("object_map.zig").HandleIndex;
+
 // ─── Rect ────────────────────────────────────────────────────────────────
 //
 // A pixel-space overlay box on a layer (`Layer.rects`). See `rect.zig`.

@@ -18,6 +18,7 @@ const ConnId = core.ConnId;
 const DragPayload = core.DragPayload;
 const DragSpec = core.DragSpec;
 const DropTarget = core.DropTarget;
+const HandleIndex = core.HandleIndex;
 const ImageEntry = core.ImageEntry;
 const ImageFormat = core.ImageFormat;
 const ImageHandle = core.ImageHandle;
@@ -273,18 +274,18 @@ pub const Context = struct {
     /// with different metrics should overwrite these right after `init`.
     cell_px_w: u32 = 12,
     cell_px_h: u32 = 12,
-    /// Shared across every layer's `tables` map -- see `TableHandle`'s
-    /// doc comment.
-    next_table_handle: u32 = 1,
-    /// Shared across every layer's `rects` map, same reasoning as
-    /// `next_table_handle`.
-    next_rect_handle: u32 = 1,
-    /// Shared across every layer's `nine_patches` map, same reasoning as
-    /// `next_table_handle`.
-    next_nine_patch_handle: u32 = 1,
-    /// Shared across every layer's `outlines` map, same reasoning as
-    /// `next_table_handle`.
-    next_outline_handle: u32 = 1,
+    /// Where every table in this context lives: the counter its handle
+    /// came from and the layer whose `tables` holds it. One per context,
+    /// not per layer, so a table handle is unique across the context and
+    /// `destroy_table` / `table_*` find the table from the handle alone
+    /// (`findTable`). See `object_map.zig`.
+    table_index: HandleIndex(TableHandle) = .{},
+    /// Same as `table_index`, for `Layer.rects`.
+    rect_index: HandleIndex(RectHandle) = .{},
+    /// Same as `table_index`, for `Layer.nine_patches`.
+    nine_patch_index: HandleIndex(NinePatchHandle) = .{},
+    /// Same as `table_index`, for `Layer.outlines`.
+    outline_index: HandleIndex(OutlineHandle) = .{},
     /// The drag a client asked to start with `start_drag`, waiting for
     /// glyphwire-host to pick it up (`takeDragRequest`) on its main
     /// thread, where the OS drag has to begin. A newer request replaces
@@ -399,6 +400,10 @@ pub const Context = struct {
         while (layer_it.next()) |l| l.deinit();
         self.layers.deinit();
         self.layer_order.deinit(self.alloc);
+        self.table_index.deinit(self.alloc);
+        self.rect_index.deinit(self.alloc);
+        self.nine_patch_index.deinit(self.alloc);
+        self.outline_index.deinit(self.alloc);
         self.split_tree.deinit(self.alloc);
         var it = self.images.valueIterator();
         while (it.next()) |entry| self.alloc.free(entry.bytes);
@@ -579,6 +584,7 @@ pub const Context = struct {
     /// no wire path that destroys the root.
     pub fn destroyLayer(self: *Context, handle: LayerHandle) LayerError!void {
         var removed = self.layers.fetchRemove(handle) orelse return LayerError.UnknownLayer;
+        self.releaseLayerObjects(&removed.value);
         removed.value.deinit();
         for (self.layer_order.items, 0..) |h, i| {
             if (h == handle) {
@@ -590,6 +596,17 @@ pub const Context = struct {
         // the dangling handle so a reused number can't later resolve to an
         // unrelated layer.
         if (self.caret_layer == handle) self.caret_layer = null;
+    }
+
+    /// Drops every object on `layer` from the context's handle indexes,
+    /// for a layer about to be freed along with its objects. Without it
+    /// the indexes would keep an entry per object forever, each pointing
+    /// at a layer handle that no longer resolves.
+    fn releaseLayerObjects(self: *Context, layer: *const Layer) void {
+        for (layer.tables.handles()) |h| self.table_index.release(h);
+        for (layer.rects.handles()) |h| self.rect_index.release(h);
+        for (layer.nine_patches.handles()) |h| self.nine_patch_index.release(h);
+        for (layer.outlines.handles()) |h| self.outline_index.release(h);
     }
 
     /// Records `conn` as an owner of `handle` (see `ConnId`). Called by
@@ -1002,55 +1019,88 @@ pub const Context = struct {
         return self.layers.getPtr(h);
     }
 
-    /// `create_table`: builds a `Table` (taking ownership of `columns`/
-    /// `style`, see `Table.init`) and stores it on the resolved layer's
-    /// `tables` map, allocating a fresh handle from `next_table_handle`.
-    /// Doesn't paint anything yet -- a freshly created table has no rows,
-    /// so there's nothing to render until `table_set_rows`. `row`/`col`
-    /// are the resolved anchor (cursor-defaulted by the caller,
-    /// `handleCreateTable`, same convention `resolveAnchor` already gives
-    /// `draw_icon`), not optional here.
-    pub fn createTable(self: *Context, layer_handle: ?LayerHandle, row: usize, col: usize, columns: []TableColumn, style: TableStyle) !TableHandle {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
+    /// A layer object found from its handle alone: the object, the layer
+    /// it's on, and that layer's handle (`root_layer_handle` for the
+    /// root), which a handler needs to report a change to the layer.
+    pub fn ObjectRef(comptime T: type) type {
+        return struct { layer_handle: LayerHandle, layer: *Layer, object: *T };
+    }
 
-        const handle: TableHandle = @enumFromInt(self.next_table_handle);
-        try layer.tables.put(handle, Table.init(self.alloc, row, col, columns, style));
-        errdefer _ = layer.tables.remove(handle);
-        try layer.table_order.append(self.alloc, handle);
-        self.next_table_handle += 1;
+    /// The table `handle` names, wherever in this context it is, or null
+    /// for an unknown or destroyed handle.
+    pub fn findTable(self: *Context, handle: TableHandle) ?ObjectRef(Table) {
+        const lh = self.table_index.layerOf(handle) orelse return null;
+        const layer = self.layerPtr(lh) orelse return null;
+        const table = layer.tables.getPtr(handle) orelse return null;
+        return .{ .layer_handle = lh, .layer = layer, .object = table };
+    }
+
+    /// `findTable` for outlines.
+    pub fn findOutline(self: *Context, handle: OutlineHandle) ?ObjectRef(Outline) {
+        const lh = self.outline_index.layerOf(handle) orelse return null;
+        const layer = self.layerPtr(lh) orelse return null;
+        const outline = layer.outlines.getPtr(handle) orelse return null;
+        return .{ .layer_handle = lh, .layer = layer, .object = outline };
+    }
+
+    /// `findTable` for rects.
+    pub fn findRect(self: *Context, handle: RectHandle) ?ObjectRef(Rect) {
+        const lh = self.rect_index.layerOf(handle) orelse return null;
+        const layer = self.layerPtr(lh) orelse return null;
+        const rect = layer.rects.getPtr(handle) orelse return null;
+        return .{ .layer_handle = lh, .layer = layer, .object = rect };
+    }
+
+    /// `findTable` for nine-patches.
+    pub fn findNinePatch(self: *Context, handle: NinePatchHandle) ?ObjectRef(NinePatch) {
+        const lh = self.nine_patch_index.layerOf(handle) orelse return null;
+        const layer = self.layerPtr(lh) orelse return null;
+        const np = layer.nine_patches.getPtr(handle) orelse return null;
+        return .{ .layer_handle = lh, .layer = layer, .object = np };
+    }
+
+    /// `create_table`: builds a `Table` (taking ownership of `columns`/
+    /// `style`, see `Table.init`) and stores it on the resolved layer,
+    /// under a fresh handle from `table_index`. Doesn't paint anything
+    /// yet -- a freshly created table has no rows, so there's nothing to
+    /// render until `table_set_rows`. `row`/`col` are the resolved anchor
+    /// (cursor-defaulted by the caller, `handleCreateTable`, same
+    /// convention `resolveAnchor` already gives `draw_icon`), not
+    /// optional here.
+    pub fn createTable(self: *Context, layer_handle: ?LayerHandle, row: usize, col: usize, columns: []TableColumn, style: TableStyle) !TableHandle {
+        const lh = layer_handle orelse root_layer_handle;
+        const layer = self.layerPtr(lh) orelse return LayerError.UnknownLayer;
+
+        const handle = try self.table_index.claim(self.alloc, lh);
+        errdefer self.table_index.release(handle);
+        try layer.tables.put(self.alloc, handle, Table.init(self.alloc, row, col, columns, style));
         return handle;
     }
 
     /// `destroy_table`: blanks whatever the table last painted (see
-    /// `Table.painted`), frees it, and drops it from its layer's
-    /// compositing order. Errors on an unknown layer or table handle,
-    /// same treatment `destroyLayer` gives an unknown layer handle.
-    pub fn destroyTable(self: *Context, layer_handle: ?LayerHandle, handle: TableHandle) !void {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
-        var removed = layer.tables.fetchRemove(handle) orelse return TableError.UnknownTable;
-        cell_paint.clearExtent(layer, removed.value.painted);
-        removed.value.deinit();
-        for (layer.table_order.items, 0..) |h, i| {
-            if (h == handle) {
-                _ = layer.table_order.orderedRemove(i);
-                break;
-            }
-        }
+    /// `Table.painted`), frees it, and drops it from its layer's paint
+    /// order. Errors on an unknown table handle, same treatment
+    /// `destroyLayer` gives an unknown layer handle.
+    pub fn destroyTable(self: *Context, handle: TableHandle) !void {
+        const ref = self.findTable(handle) orelse return TableError.UnknownTable;
+        var table = ref.layer.tables.fetchRemove(handle).?;
+        self.table_index.release(handle);
+        cell_paint.clearExtent(ref.layer, table.painted);
+        table.deinit();
     }
 
     /// `create_outline`: builds an `Outline` (taking ownership of `style`,
-    /// see `Outline.init`) on the resolved layer, allocating a fresh
-    /// handle from `next_outline_handle`. Paints nothing yet -- a fresh
-    /// outline has no nodes, so there is nothing to draw until
-    /// `outline_set_nodes`, exactly as for a table and its rows.
+    /// see `Outline.init`) on the resolved layer, under a fresh handle
+    /// from `outline_index`. Paints nothing yet -- a fresh outline has no
+    /// nodes, so there is nothing to draw until `outline_set_nodes`,
+    /// exactly as for a table and its rows.
     pub fn createOutline(self: *Context, layer_handle: ?LayerHandle, row: usize, col: usize, width: usize, style: OutlineStyle) !OutlineHandle {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
+        const lh = layer_handle orelse root_layer_handle;
+        const layer = self.layerPtr(lh) orelse return LayerError.UnknownLayer;
 
-        const handle: OutlineHandle = @enumFromInt(self.next_outline_handle);
-        try layer.outlines.put(handle, Outline.init(self.alloc, row, col, width, style));
-        errdefer _ = layer.outlines.remove(handle);
-        try layer.outline_order.append(self.alloc, handle);
-        self.next_outline_handle += 1;
+        const handle = try self.outline_index.claim(self.alloc, lh);
+        errdefer self.outline_index.release(handle);
+        try layer.outlines.put(self.alloc, handle, Outline.init(self.alloc, row, col, width, style));
         return handle;
     }
 
@@ -1059,18 +1109,13 @@ pub const Context = struct {
     /// are left blank rather than closed up -- collapsing them would move
     /// content the caller didn't ask to move, and a client that wants the
     /// space back collapses the outline first.
-    pub fn destroyOutline(self: *Context, layer_handle: ?LayerHandle, handle: OutlineHandle) !void {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
-        var removed = layer.outlines.fetchRemove(handle) orelse return OutlineError.UnknownOutline;
-        cell_paint.clearExtent(layer, removed.value.painted);
-        removed.value.deinit();
-        for (layer.outline_order.items, 0..) |h, i| {
-            if (h == handle) {
-                _ = layer.outline_order.orderedRemove(i);
-                break;
-            }
-        }
-        layer.touchRender();
+    pub fn destroyOutline(self: *Context, handle: OutlineHandle) !void {
+        const ref = self.findOutline(handle) orelse return OutlineError.UnknownOutline;
+        var outline = ref.layer.outlines.fetchRemove(handle).?;
+        self.outline_index.release(handle);
+        cell_paint.clearExtent(ref.layer, outline.painted);
+        outline.deinit();
+        ref.layer.touchRender();
     }
 
     /// Registers `style` under `name` for `create_nine_patch` to resolve.
@@ -1092,13 +1137,15 @@ pub const Context = struct {
     }
 
     /// `create_nine_patch`: adds a nine-patch panel to the resolved layer
-    /// under a fresh handle. Renders immediately, like `createRect`.
+    /// under a fresh handle from `nine_patch_index`. Renders immediately,
+    /// like `createRect`.
     pub fn createNinePatch(self: *Context, layer_handle: ?LayerHandle, patch: NinePatch) !NinePatchHandle {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
+        const lh = layer_handle orelse root_layer_handle;
+        const layer = self.layerPtr(lh) orelse return LayerError.UnknownLayer;
 
-        const handle: NinePatchHandle = @enumFromInt(self.next_nine_patch_handle);
-        try layer.nine_patches.put(handle, patch);
-        self.next_nine_patch_handle += 1;
+        const handle = try self.nine_patch_index.claim(self.alloc, lh);
+        errdefer self.nine_patch_index.release(handle);
+        try layer.nine_patches.put(self.alloc, handle, patch);
         layer.touchRender();
         return handle;
     }
@@ -1106,36 +1153,37 @@ pub const Context = struct {
     /// `update_nine_patch`: merges `patch`'s non-null fields into the
     /// existing nine-patch -- moving or resizing a panel doesn't re-send
     /// its style.
-    pub fn updateNinePatch(self: *Context, layer_handle: ?LayerHandle, handle: NinePatchHandle, patch: NinePatchUpdate) !void {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
-        const np = layer.nine_patches.getPtr(handle) orelse return NinePatchError.UnknownNinePatch;
+    pub fn updateNinePatch(self: *Context, handle: NinePatchHandle, patch: NinePatchUpdate) NinePatchError!void {
+        const ref = self.findNinePatch(handle) orelse return NinePatchError.UnknownNinePatch;
+        const np = ref.object;
         if (patch.style) |v| np.style = v;
         if (patch.row) |v| np.row = v;
         if (patch.col) |v| np.col = v;
         if (patch.rows) |v| np.rows = v;
         if (patch.cols) |v| np.cols = v;
-        layer.touchRender();
+        ref.layer.touchRender();
     }
 
     /// `destroy_nine_patch`: removes the panel and stops it painting.
-    pub fn destroyNinePatch(self: *Context, layer_handle: ?LayerHandle, handle: NinePatchHandle) !void {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
-        _ = layer.nine_patches.fetchRemove(handle) orelse return NinePatchError.UnknownNinePatch;
-        layer.touchRender();
+    pub fn destroyNinePatch(self: *Context, handle: NinePatchHandle) NinePatchError!void {
+        const ref = self.findNinePatch(handle) orelse return NinePatchError.UnknownNinePatch;
+        _ = ref.layer.nine_patches.fetchRemove(handle);
+        self.nine_patch_index.release(handle);
+        ref.layer.touchRender();
     }
 
     /// `create_rect`: adds a new pixel-space overlay rect to the resolved
-    /// layer, allocating a fresh handle from `next_rect_handle` (a single
-    /// counter shared across every layer, exactly like
-    /// `next_table_handle`). Renders immediately -- unlike a freshly
-    /// created table (which has no rows yet), a rect is fully specified
-    /// up front and has nothing further to configure before it paints.
+    /// layer, under a fresh handle from `rect_index`. Renders immediately
+    /// -- unlike a freshly created table (which has no rows yet), a rect
+    /// is fully specified up front and has nothing further to configure
+    /// before it paints.
     pub fn createRect(self: *Context, layer_handle: ?LayerHandle, rect: Rect) !RectHandle {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
+        const lh = layer_handle orelse root_layer_handle;
+        const layer = self.layerPtr(lh) orelse return LayerError.UnknownLayer;
 
-        const handle: RectHandle = @enumFromInt(self.next_rect_handle);
-        try layer.rects.put(handle, rect);
-        self.next_rect_handle += 1;
+        const handle = try self.rect_index.claim(self.alloc, lh);
+        errdefer self.rect_index.release(handle);
+        try layer.rects.put(self.alloc, handle, rect);
         layer.touchRender();
         return handle;
     }
@@ -1143,9 +1191,9 @@ pub const Context = struct {
     /// `update_rect`: merges `patch`'s non-null fields into the existing
     /// rect -- see `RectUpdate`'s doc comment for why this is a merge
     /// rather than a replace.
-    pub fn updateRect(self: *Context, layer_handle: ?LayerHandle, handle: RectHandle, patch: RectUpdate) !void {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
-        const r = layer.rects.getPtr(handle) orelse return RectError.UnknownRect;
+    pub fn updateRect(self: *Context, handle: RectHandle, patch: RectUpdate) RectError!void {
+        const ref = self.findRect(handle) orelse return RectError.UnknownRect;
+        const r = ref.object;
         if (patch.x) |v| r.x = v;
         if (patch.y) |v| r.y = v;
         if (patch.w) |v| r.w = v;
@@ -1153,16 +1201,17 @@ pub const Context = struct {
         if (patch.color) |v| r.color = v;
         if (patch.line_width) |v| r.line_width = v;
         if (patch.filled) |v| r.filled = v;
-        layer.touchRender();
+        ref.layer.touchRender();
     }
 
     /// `destroy_rect`: removes the rect and stops it from painting. Errors
-    /// on an unknown layer or rect handle, same treatment `destroyTable`
-    /// gives an unknown table handle.
-    pub fn destroyRect(self: *Context, layer_handle: ?LayerHandle, handle: RectHandle) !void {
-        const layer = self.layerPtr(layer_handle) orelse return LayerError.UnknownLayer;
-        _ = layer.rects.fetchRemove(handle) orelse return RectError.UnknownRect;
-        layer.touchRender();
+    /// on an unknown rect handle, same treatment `destroyTable` gives an
+    /// unknown table handle.
+    pub fn destroyRect(self: *Context, handle: RectHandle) RectError!void {
+        const ref = self.findRect(handle) orelse return RectError.UnknownRect;
+        _ = ref.layer.rects.fetchRemove(handle);
+        self.rect_index.release(handle);
+        ref.layer.touchRender();
     }
 
     /// `set_drop_target`: replaces the layer's drop-target highlight, or

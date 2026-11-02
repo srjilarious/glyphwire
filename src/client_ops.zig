@@ -668,19 +668,19 @@ pub fn Ops(comptime Self: type) type {
 
         // -- Tables and outlines --
 
-        /// `destroy_table(layer?, table)` -- a notification. Blanks whatever
+        /// `destroy_table(table)` -- a notification. Blanks whatever
         /// the table last painted and frees it server-side.
-        pub fn destroyTable(self: *Self, layer: ?core.LayerHandle, table: core.TableHandle) !void {
-            try self.notify("destroy_table", .{ .layer = layer, .table = table });
+        pub fn destroyTable(self: *Self, table: core.TableHandle) !void {
+            try self.notify("destroy_table", .{ .table = table });
         }
 
-        /// `table_set_rows(layer?, table, rows)` -- a notification. Replaces
+        /// `table_set_rows(table, rows)` -- a notification. Replaces
         /// every row wholesale, re-sorts per the table's current sort state,
         /// and repaints -- see `core.Table.render`. `rows` is a plain matrix
         /// of borrowed values (`[row][col]`); this only needs a small
         /// temporary array to reshape it into wire JSON, freed before
         /// returning.
-        pub fn tableSetRows(self: *Self, layer: ?core.LayerHandle, table: core.TableHandle, rows: []const []const TableCellInput) !void {
+        pub fn tableSetRows(self: *Self, table: core.TableHandle, rows: []const []const TableCellInput) !void {
             const alloc = scratchAlloc(self);
             const wire_rows = try alloc.alloc([]protocol.TableCell, rows.len);
             @memset(wire_rows, &.{});
@@ -706,77 +706,71 @@ pub fn Ops(comptime Self: type) type {
                     };
                 }
             }
-            try self.notify("table_set_rows", .{ .layer = layer, .table = table, .rows = wire_rows });
+            try self.notify("table_set_rows", .{ .table = table, .rows = wire_rows });
         }
 
-        /// `table_set_sort(layer?, table, column?, direction?)` -- a
+        /// `table_set_sort(table, column?, direction?)` -- a
         /// notification. `column: null` or `direction: .none` both mean "back
         /// to insertion order". Repaints immediately -- this is the message a
         /// future sort-aware `glyphwire-shell` click handler would call.
-        pub fn tableSetSort(self: *Self, layer: ?core.LayerHandle, table: core.TableHandle, column: ?usize, direction: core.SortDirection) !void {
+        pub fn tableSetSort(self: *Self, table: core.TableHandle, column: ?usize, direction: core.SortDirection) !void {
             try self.notify("table_set_sort", .{
-                .layer = layer,
                 .table = table,
                 .column = column,
                 .direction = @tagName(direction),
             });
         }
 
-        /// `table_set_style(layer?, table, style)` -- a notification. Replaces
+        /// `table_set_style(table, style)` -- a notification. Replaces
         /// the table's whole style (e.g. toggling `alt_row_bg` on/off) and
         /// repaints.
-        pub fn tableSetStyle(self: *Self, layer: ?core.LayerHandle, table: core.TableHandle, style: TableStyleInput) !void {
-            try self.notify("table_set_style", .{ .layer = layer, .table = table, .style = tableStyleToJson(style) });
+        pub fn tableSetStyle(self: *Self, table: core.TableHandle, style: TableStyleInput) !void {
+            try self.notify("table_set_style", .{ .table = table, .style = tableStyleToJson(style) });
         }
 
-        pub fn destroyOutline(self: *Self, layer: ?core.LayerHandle, outline: core.OutlineHandle) !void {
-            try self.notify("destroy_outline", .{ .layer = layer, .outline = outline });
+        pub fn destroyOutline(self: *Self, outline: core.OutlineHandle) !void {
+            try self.notify("destroy_outline", .{ .outline = outline });
         }
 
-        /// `outline_set_nodes(layer?, outline, nodes)` -- replaces the node
+        /// `outline_set_nodes(outline, nodes)` -- replaces the node
         /// list wholesale and repaints, like `table_set_rows`. Worth
         /// batching: `gw-grep` sends its whole result list in one frame
         /// alongside the metadata handles its nodes are tagged with.
         pub fn outlineSetNodes(
             self: *Self,
-            layer: ?core.LayerHandle,
             outline: core.OutlineHandle,
             nodes: []const OutlineNodeInput,
         ) !void {
             const alloc = scratchAlloc(self);
             const wire_nodes = try outlineNodesToJson(alloc, nodes);
             defer freeOutlineNodesJson(alloc, wire_nodes);
-            try self.notify("outline_set_nodes", .{ .layer = layer, .outline = outline, .nodes = wire_nodes });
+            try self.notify("outline_set_nodes", .{ .outline = outline, .nodes = wire_nodes });
         }
 
-        /// `outline_set_collapsed(layer?, outline, node, collapsed?)`.
+        /// `outline_set_collapsed(outline, node, collapsed?)`.
         /// A null `collapsed` toggles.
         pub fn outlineSetCollapsed(
             self: *Self,
-            layer: ?core.LayerHandle,
             outline: core.OutlineHandle,
             node: usize,
             collapsed: ?bool,
         ) !void {
             try self.notify("outline_set_collapsed", .{
-                .layer = layer,
                 .outline = outline,
                 .node = node,
                 .collapsed = collapsed,
             });
         }
 
-        /// `outline_set_all_collapsed(layer?, outline, collapsed, depth?)` --
+        /// `outline_set_all_collapsed(outline, collapsed, depth?)` --
         /// every collapsible node, or every one at `depth`, in one reflow.
         pub fn outlineSetAllCollapsed(
             self: *Self,
-            layer: ?core.LayerHandle,
             outline: core.OutlineHandle,
             collapsed: bool,
             depth: ?u8,
         ) !void {
             try self.notify("outline_set_all_collapsed", .{
-                .layer = layer,
                 .outline = outline,
                 .collapsed = collapsed,
                 .depth = depth,
@@ -785,12 +779,10 @@ pub fn Ops(comptime Self: type) type {
 
         pub fn outlineSetStyle(
             self: *Self,
-            layer: ?core.LayerHandle,
             outline: core.OutlineHandle,
             style: OutlineStyleInput,
         ) !void {
             try self.notify("outline_set_style", .{
-                .layer = layer,
                 .outline = outline,
                 .style = outlineStyleToJson(style),
             });
@@ -798,17 +790,17 @@ pub fn Ops(comptime Self: type) type {
 
         // -- Rects, nine-patches and metadata --
 
-        /// `update_rect(layer?, rect, ...)` -- a notification. Merges `patch`'s
+        /// `update_rect(rect, ...)` -- a notification. Merges `patch`'s
         /// non-null fields into the existing rect; a field left `null` keeps
         /// its current value -- see `core.RectUpdate`'s doc comment.
-        pub fn updateRect(self: *Self, layer: ?core.LayerHandle, handle: core.RectHandle, patch: core.RectUpdate) !void {
-            try self.notify("update_rect", rectUpdateParams(layer, handle, patch));
+        pub fn updateRect(self: *Self, handle: core.RectHandle, patch: core.RectUpdate) !void {
+            try self.notify("update_rect", rectUpdateParams(handle, patch));
         }
 
-        /// `destroy_rect(layer?, rect)` -- a notification. Removes the rect;
+        /// `destroy_rect(rect)` -- a notification. Removes the rect;
         /// it stops painting immediately.
-        pub fn destroyRect(self: *Self, layer: ?core.LayerHandle, handle: core.RectHandle) !void {
-            try self.notify("destroy_rect", .{ .layer = layer, .rect = handle });
+        pub fn destroyRect(self: *Self, handle: core.RectHandle) !void {
+            try self.notify("destroy_rect", .{ .rect = handle });
         }
 
         /// `set_drop_target(layer?, mode, row?, col?, rows?, cols?)` -- a
@@ -829,16 +821,16 @@ pub fn Ops(comptime Self: type) type {
             try self.notify("start_drag", drag);
         }
 
-        /// `update_nine_patch(layer?, nine_patch, ...)` -- a notification.
+        /// `update_nine_patch(nine_patch, ...)` -- a notification.
         /// Moves, resizes, or restyles a nine-patch; see `NinePatchUpdate`.
-        pub fn updateNinePatch(self: *Self, layer: ?core.LayerHandle, handle: core.NinePatchHandle, patch: NinePatchUpdate) !void {
-            try self.notify("update_nine_patch", ninePatchUpdateParams(layer, handle, patch));
+        pub fn updateNinePatch(self: *Self, handle: core.NinePatchHandle, patch: NinePatchUpdate) !void {
+            try self.notify("update_nine_patch", ninePatchUpdateParams(handle, patch));
         }
 
-        /// `destroy_nine_patch(layer?, nine_patch)` -- a notification. Removes
+        /// `destroy_nine_patch(nine_patch)` -- a notification. Removes
         /// the nine-patch; it stops painting immediately.
-        pub fn destroyNinePatch(self: *Self, layer: ?core.LayerHandle, handle: core.NinePatchHandle) !void {
-            try self.notify("destroy_nine_patch", .{ .layer = layer, .nine_patch = handle });
+        pub fn destroyNinePatch(self: *Self, handle: core.NinePatchHandle) !void {
+            try self.notify("destroy_nine_patch", .{ .nine_patch = handle });
         }
 
         /// `destroy_metadata(id)` -- a notification. Frees `id`'s stored JSON;
@@ -1087,9 +1079,8 @@ fn sortKeyToJson(key: ?SortKeyInput) ?std.json.Value {
 }
 
 /// `update_rect`'s wire params.
-fn rectUpdateParams(layer: ?core.LayerHandle, handle: core.RectHandle, patch: core.RectUpdate) protocol.UpdateRectParams {
+fn rectUpdateParams(handle: core.RectHandle, patch: core.RectUpdate) protocol.UpdateRectParams {
     return .{
-        .layer = layer,
         .rect = handle,
         .x = patch.x,
         .y = patch.y,
@@ -1112,9 +1103,8 @@ fn dropTargetParams(layer: ?core.LayerHandle, target: ?core.DropTarget) protocol
 }
 
 /// `update_nine_patch`'s wire params.
-fn ninePatchUpdateParams(layer: ?core.LayerHandle, handle: core.NinePatchHandle, patch: NinePatchUpdate) protocol.UpdateNinePatchParams {
+fn ninePatchUpdateParams(handle: core.NinePatchHandle, patch: NinePatchUpdate) protocol.UpdateNinePatchParams {
     return .{
-        .layer = layer,
         .nine_patch = handle,
         .row = patch.row,
         .col = patch.col,

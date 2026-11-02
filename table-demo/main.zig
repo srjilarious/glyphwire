@@ -68,7 +68,7 @@ fn run(init: std.process.Init) !void {
         .{ .name = "Kind", .width = 6 },
         .{ .name = "Size", .width = 6, .h_align = .end },
     }, .{ .alt_row_bg = rgb(30, 30, 30), .header_fg = rgb(241, 250, 140) });
-    try client.tableSetRows(null, bordered, bordered_rows);
+    try client.tableSetRows(bordered, bordered_rows);
     // Bordered content width (name 24 + gap 1 + kind 6 + gap 1 + size 6)
     // plus 2 border columns -- hardcoded here (a demo, not a layout
     // engine) rather than asking the server to report it back.
@@ -82,7 +82,7 @@ fn run(init: std.process.Init) !void {
         .{ .name = "Name", .width = 24 },
         .{ .name = "Kind", .width = 6 },
     }, .{ .borders = false, .alt_row_bg = rgb(30, 30, 30) });
-    try client.tableSetRows(null, ruled, ruled_rows);
+    try client.tableSetRows(ruled, ruled_rows);
     const bare_col = ruled_col + 31 + 4;
 
     try client.setCursor(2, bare_col, .{});
@@ -93,7 +93,7 @@ fn run(init: std.process.Init) !void {
         .{ .name = "Name", .width = 24 },
         .{ .name = "Kind", .width = 6 },
     }, .{ .borders = false, .header_separator = false });
-    try client.tableSetRows(null, bare, bare_rows);
+    try client.tableSetRows(bare, bare_rows);
 
     try client.setCursor(2 + entries.len + 4, 0, .{});
 

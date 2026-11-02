@@ -1253,6 +1253,39 @@ pub fn destroyRectRemovesItAndDoubleDestroyErrorsTest(io: std.Io, alloc: std.mem
     try testz.expectError(d.handle(alloc, destroy_message), dispatch.DispatchError.UnknownRect);
 }
 
+/// `update_rect` / `destroy_rect` find a rect on a created layer from
+/// the handle alone. A `layer` an older client still sends is ignored,
+/// even one naming a different layer.
+pub fn rectOnLayerAddressedByHandleAloneTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 20, 10, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+
+    freeResult(alloc, try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_layer","params":{}}
+    ));
+    freeResult(alloc, try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_rect","params":{"layer":1,"x":0,"y":0,"w":5,"h":5,"color":{"r":1,"g":1,"b":1,"a":255}}}
+    ));
+
+    freeResult(alloc, try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"update_rect","params":{"rect":1,"x":9}}
+    ));
+    const layer = ctx.layerPtr(@enumFromInt(1)).?;
+    try testz.expectEqual(layer.rects.get(@enumFromInt(1)).?.x, 9);
+
+    freeResult(alloc, try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"update_rect","params":{"layer":0,"rect":1,"y":4}}
+    ));
+    try testz.expectEqual(layer.rects.get(@enumFromInt(1)).?.y, 4);
+
+    freeResult(alloc, try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"destroy_rect","params":{"rect":1}}
+    ));
+    try testz.expectEqual(layer.rects.count(), 0);
+}
+
 pub fn updateRectUnknownHandleErrorsTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var ctx = try glyphwire.Context.init(alloc, 20, 10, 0);
@@ -5230,7 +5263,7 @@ pub fn activateAtSortsASortableHeaderTest(io: std.Io, alloc: std.mem.Allocator) 
     freeResult(alloc, try d.handle(alloc,
         \\{"jsonrpc":"2.0","id":1,"method":"create_table","params":{"row":0,"col":0,"columns":[{"name":"Name","width":4},{"name":"Num","width":4,"sortable":true}],"style":{"borders":false,"header_separator":false}}}
     ));
-    const handle = ctx.root.table_order.items[0];
+    const handle = ctx.root.tables.handles()[0];
     const set_rows = try std.fmt.allocPrint(alloc,
         \\{{"jsonrpc":"2.0","method":"table_set_rows","params":{{"table":{d},"rows":[[{{"display":"c"}},{{"display":"3"}}],[{{"display":"a"}},{{"display":"1"}}]]}}}}
     , .{handle});
@@ -5278,7 +5311,7 @@ pub fn activateAtTogglesOutlineNodesTest(io: std.Io, alloc: std.mem.Allocator) !
     freeResult(alloc, try d.handle(alloc,
         \\{"jsonrpc":"2.0","id":2,"method":"create_outline","params":{"row":0,"col":0}}
     ));
-    const handle = ctx.root.outline_order.items[0];
+    const handle = ctx.root.outlines.handles()[0];
     const set_nodes = try std.fmt.allocPrint(alloc,
         \\{{"jsonrpc":"2.0","method":"outline_set_nodes","params":{{"outline":{d},"nodes":[
         \\{{"depth":0,"runs":[{{"text":"file"}}],"collapsible":true}},
@@ -5909,7 +5942,7 @@ fn tableWithRows(alloc: std.mem.Allocator, d: *dispatch.Dispatcher, ctx: *glyphw
     , .{columns});
     defer alloc.free(create);
     freeResult(alloc, try d.handle(alloc, create));
-    const handle = ctx.root.table_order.items[ctx.root.table_order.items.len - 1];
+    const handle = ctx.root.tables.handles()[ctx.root.tables.handles().len - 1];
     const set_rows = try std.fmt.allocPrint(alloc,
         \\{{"jsonrpc":"2.0","method":"table_set_rows","params":{{"table":{d},"rows":{s}}}}}
     , .{ handle, rows });
@@ -6022,7 +6055,7 @@ pub fn tableCellNeedsExactlyOneOfDisplayAndSpansTest(io: std.Io, alloc: std.mem.
     freeResult(alloc, try d.handle(alloc,
         \\{"jsonrpc":"2.0","id":1,"method":"create_table","params":{"row":0,"col":0,"columns":[{"name":"A","width":3}]}}
     ));
-    const handle = ctx.root.table_order.items[0];
+    const handle = ctx.root.tables.handles()[0];
     for ([_][]const u8{
         \\{"display":"a","spans":[{"text":"a"}]}
         ,

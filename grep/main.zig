@@ -332,9 +332,9 @@ fn draw(
     const layer = try client.getSize();
     const cursor = try client.getCursor(.{});
     const outline = try client.createOutline(null, cursor.row, 0, layer.cols, .{});
-    try client.outlineSetNodes(null, outline, built.nodes);
+    try client.outlineSetNodes(outline, built.nodes);
 
-    var state = try client.outlineGetState(null, outline);
+    var state = try client.outlineGetState(outline);
     defer state.deinit(alloc);
 
     const past = state.painted.row + state.painted.rows;

@@ -299,7 +299,7 @@ pub const Panel = struct {
     /// an unknown style is only reported to a request, and the frame
     /// then falls back to flat.
     pub fn setFrameStyle(self: *Panel, style: []const u8) void {
-        if (self.frame_patch) |p| self.client.destroyNinePatch(self.frame_layer, p) catch {};
+        if (self.frame_patch) |p| self.client.destroyNinePatch(p) catch {};
         self.frame_patch = self.client.createNinePatch(self.frame_layer, 0, 0, 3, 3, style) catch |err| blk: {
             std.log.warn("shell panel: no '{s}' nine-patch ({t}); drawing its frame flat", .{ style, err });
             break :blk null;
@@ -509,7 +509,7 @@ pub const Panel = struct {
     fn placeFrame(self: *Panel, fr: Rect) !void {
         try self.client.setLayerSize(self.frame_layer, fr.cols, fr.rows);
         try self.client.setLayerCellPosition(self.frame_layer, fr.row, fr.col);
-        if (self.frame_patch) |p| try self.client.updateNinePatch(self.frame_layer, p, .{ .rows = fr.rows, .cols = fr.cols });
+        if (self.frame_patch) |p| try self.client.updateNinePatch(p, .{ .rows = fr.rows, .cols = fr.cols });
         try self.client.setLayerVisible(self.frame_layer, true);
     }
 

@@ -88,7 +88,7 @@ pub const Popup = struct {
     pub fn applyTheme(self: *Popup, client: *glyphwire.Client, panel_style: []const u8, frame_changed: bool) !void {
         if (self.look != .panel) return;
         if (frame_changed) {
-            if (self.patch) |np| try client.destroyNinePatch(self.layer, np);
+            if (self.patch) |np| try client.destroyNinePatch(np);
             self.patch = self.createPatch(client, panel_style);
         }
         try client.setLayerBackground(self.layer, if (self.patch == null) role(.popup_bg) else null);
@@ -99,7 +99,7 @@ pub const Popup = struct {
     pub fn place(self: *const Popup, batch: *Batch, r: Rect) !void {
         try batch.setLayerSize(self.layer, r.cols, r.rows);
         try batch.setLayerCellPosition(self.layer, r.row, r.col);
-        if (self.patch) |np| try batch.updateNinePatch(self.layer, np, .{ .rows = r.rows, .cols = r.cols });
+        if (self.patch) |np| try batch.updateNinePatch(np, .{ .rows = r.rows, .cols = r.cols });
     }
 
     pub fn show(self: *const Popup, batch: *Batch) !void {

@@ -270,7 +270,7 @@ pub const Chrome = struct {
         self.style = style;
         if (frame_changed) {
             self.rememberFrameName(style.frame_style);
-            if (self.frame_patch) |p| try self.client.destroyNinePatch(self.frame_layer, p);
+            if (self.frame_patch) |p| try self.client.destroyNinePatch(p);
             self.frame_patch = createFrame(self.client, self.frame_layer, style);
             try self.client.setLayerShadow(self.frame_layer, if (self.frame_patch != null) glyphwire.Shadow.dialog else null);
         }
@@ -322,7 +322,7 @@ pub const Chrome = struct {
         if (frame) |fr| {
             try b.setLayerSize(self.frame_layer, fr.cols, fr.rows);
             try b.setLayerCellPosition(self.frame_layer, fr.row, fr.col);
-            try b.updateNinePatch(self.frame_layer, self.frame_patch.?, .{ .rows = fr.rows, .cols = fr.cols });
+            try b.updateNinePatch(self.frame_patch.?, .{ .rows = fr.rows, .cols = fr.cols });
         }
         try b.setLayerVisible(self.frame_layer, frame != null);
         try b.setLayerVisible(self.header_layer, true);

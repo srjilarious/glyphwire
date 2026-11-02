@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.15.0 — pre-1.0 draft.**
+**Version 0.16.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -393,9 +393,11 @@ valid where a created object is required: `destroy_layer(0)`,
 error. Handles are per-context for layers, tables, rects, outlines,
 splits and metadata; per-session for contexts and panes.
 
-Tables, rects and outlines are allocated from a per-context counter but
-**stored on a layer**, which is why every message naming one carries both
-the optional `layer` and the object's own handle.
+Tables, rects, nine-patches and outlines are **stored on a layer** but
+allocated from a per-context counter, so the object's own handle names it
+across the whole context. Only the `create_*` message takes the optional
+`layer`; every later message names the object by its handle alone, and the
+server finds the layer from it. A `layer` sent anyway is ignored.
 
 ### 4.2 Context
 
@@ -1155,8 +1157,8 @@ than becoming it, so an icon can sit on a coloured panel.
 | Method | Kind | Params | Result |
 |---|---|---|---|
 | `create_nine_patch` | request | `layer?`, `row`, `col`, `rows`, `cols`, `style` | `{handle}` |
-| `update_nine_patch` | notification | `layer?`, `nine_patch`, `row?`, `col?`, `rows?`, `cols?`, `style?` | — |
-| `destroy_nine_patch` | notification | `layer?`, `nine_patch` | — |
+| `update_nine_patch` | notification | `nine_patch`, `row?`, `col?`, `rows?`, `cols?`, `style?` | — |
+| `destroy_nine_patch` | notification | `nine_patch` | — |
 
 A panel background over the `rows` x `cols` cell rect at `row`/`col`
 (section 4.6). `style` names a registered nine-patch: the host loads
@@ -1180,8 +1182,9 @@ The host converts the cell rect to pixels at render time, so a font
 resize keeps the panel on its cells with the corners still at native
 size. `update_nine_patch` merges only the fields sent, like
 `update_rect`. An unknown `style` reports `UnknownNinePatchStyle`, an
-unknown `nine_patch` reports `UnknownNinePatch`, an unresolvable `layer`
-reports `UnknownLayer`. All three are batchable, and destroying the
+unknown `nine_patch` reports `UnknownNinePatch`, and an unresolvable
+`layer` on `create_nine_patch` reports `UnknownLayer`. All three are
+batchable, and destroying the
 layer destroys its nine-patches.
 
 ### 6.8 Metadata
@@ -1215,11 +1218,11 @@ when the id was destroyed but is still referenced.
 | Method | Kind | Params | Result |
 |---|---|---|---|
 | `create_table` | request | `layer?`, `row?`, `col?`, `columns`, `style?` | `{handle}` |
-| `destroy_table` | notification | `layer?`, `table` | — |
-| `table_set_rows` | notification | `layer?`, `table`, `rows` | — |
-| `table_set_sort` | notification | `layer?`, `table`, `column?`, `direction?` | — |
-| `table_set_style` | notification | `layer?`, `table`, `style` | — |
-| `table_get_state` | request | `layer?`, `table` | see below |
+| `destroy_table` | notification | `table` | — |
+| `table_set_rows` | notification | `table`, `rows` | — |
+| `table_set_sort` | notification | `table`, `column?`, `direction?` | — |
+| `table_set_style` | notification | `table`, `style` | — |
+| `table_get_state` | request | `table` | see below |
 
 **Column** — `{name, kind?, sortable?, case_insensitive?, width, min_width?, h_align?, overflow?}`.
 `kind` is `"text"` (default) or `"number"`; `h_align` is `"start"`
@@ -1273,8 +1276,8 @@ layout changes.
 | Method | Kind | Params | Result |
 |---|---|---|---|
 | `create_rect` | request | `layer?`, `x`, `y`, `w`, `h`, `color`, `line_width?` = 1, `filled?` = false | `{handle}` |
-| `update_rect` | notification | `layer?`, `rect`, `x?`, `y?`, `w?`, `h?`, `color?`, `line_width?`, `filled?` | — |
-| `destroy_rect` | notification | `layer?`, `rect` | — |
+| `update_rect` | notification | `rect`, `x?`, `y?`, `w?`, `h?`, `color?`, `line_width?`, `filled?` | — |
+| `destroy_rect` | notification | `rect` | — |
 
 `x`/`y`/`w`/`h` are **pixels in the layer's own content coordinate
 frame**, not cells (section 4.6), so a rect pans with `scroll_offset`.
@@ -1288,8 +1291,8 @@ keeps its current value. This is unlike every other `*_set_*` message in
 this specification, which replace wholesale; moving a rect needs only
 `x`/`y`.
 
-An unresolvable `layer` reports `UnknownLayer`, an unknown `rect`
-reports `UnknownRect`. All three are batchable. There is no read-back
+An unresolvable `layer` on `create_rect` reports `UnknownLayer`, an
+unknown `rect` reports `UnknownRect`. All three are batchable. There is no read-back
 message, and no ownership check — a rect is layer-scoped passive
 presentation data, the same treatment tables get.
 
@@ -1357,12 +1360,12 @@ An empty `uris` reports `EmptyDrag`. Batchable.
 | Method | Kind | Params | Result |
 |---|---|---|---|
 | `create_outline` | request | `layer?`, `row?`, `col?`, `width?`, `style?` | `{handle}` |
-| `destroy_outline` | notification | `layer?`, `outline` | — |
-| `outline_set_nodes` | notification | `layer?`, `outline`, `nodes` | — |
-| `outline_set_collapsed` | notification | `layer?`, `outline`, `node`, `collapsed?` | — |
-| `outline_set_all_collapsed` | notification | `layer?`, `outline`, `collapsed`, `depth?` | — |
-| `outline_set_style` | notification | `layer?`, `outline`, `style` | — |
-| `outline_get_state` | request | `layer?`, `outline` | see below |
+| `destroy_outline` | notification | `outline` | — |
+| `outline_set_nodes` | notification | `outline`, `nodes` | — |
+| `outline_set_collapsed` | notification | `outline`, `node`, `collapsed?` | — |
+| `outline_set_all_collapsed` | notification | `outline`, `collapsed`, `depth?` | — |
+| `outline_set_style` | notification | `outline`, `style` | — |
+| `outline_get_state` | request | `outline` | see below |
 
 `row`/`col` default to the layer's cursor; `width` defaults to the rest
 of the layer's width from `col`.

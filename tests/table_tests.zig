@@ -52,7 +52,7 @@ pub fn createTableAndSetRowsPaintsHeaderAndBodyTest(io: std.Io, alloc: std.mem.A
         .{ .name = "Num", .width = 4 },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{ .{ .display = "alpha" }, .{ .display = "3" } },
         &.{ .{ .display = "bravo" }, .{ .display = "9" } },
     });
@@ -107,7 +107,7 @@ pub fn tableColumnHAlignEndRightAlignsTextTest(io: std.Io, alloc: std.mem.Alloca
         .{ .name = "Size", .width = 6, .h_align = .end },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "9" }},
     });
 
@@ -152,7 +152,7 @@ pub fn tableCellIconFillsLineAtDefaultRowHeightTest(io: std.Io, alloc: std.mem.A
         .{ .name = "", .width = 6 },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "x", .icon = "file" }},
     });
 
@@ -198,12 +198,12 @@ pub fn tableStyleMaxIconPxCapsBodyIconTest(io: std.Io, alloc: std.mem.Allocator)
     const capped = try client.createTable(null, 0, 0, &.{
         .{ .name = "", .width = 8 },
     }, .{ .borders = false, .header_separator = false, .row_height = 3, .max_icon_px = 20 });
-    try client.tableSetRows(null, capped, &.{&.{.{ .display = "x", .icon = "file" }}});
+    try client.tableSetRows(capped, &.{&.{.{ .display = "x", .icon = "file" }}});
 
     const uncapped = try client.createTable(null, 6, 0, &.{
         .{ .name = "", .width = 8 },
     }, .{ .borders = false, .header_separator = false, .row_height = 3 });
-    try client.tableSetRows(null, uncapped, &.{&.{.{ .display = "y", .icon = "file" }}});
+    try client.tableSetRows(uncapped, &.{&.{.{ .display = "y", .icon = "file" }}});
 
     var snapshot = try client.getCells(.{});
     defer snapshot.deinit();
@@ -248,7 +248,7 @@ pub fn tableCellIconFallsBackToFitWithoutCellMetricsTest(io: std.Io, alloc: std.
         .{ .name = "", .width = 6 },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "x", .icon = "file" }},
     });
 
@@ -292,7 +292,7 @@ pub fn tableBodyIconCompositesOverAltRowBgTest(io: std.Io, alloc: std.mem.Alloca
         .{ .name = "Name", .width = 10, .sortable = true },
     }, .{ .borders = false, .header_separator = false, .alt_row_bg = .{ .r = 30, .g = 30, .b = 30, .a = 255 } });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "a", .icon = "file" }},
         &.{.{ .display = "b", .icon = "file" }},
     });
@@ -317,7 +317,7 @@ pub fn tableBodyIconCompositesOverAltRowBgTest(io: std.Io, alloc: std.mem.Alloca
     const large = try client.createTable(null, 10, 0, &.{
         .{ .name = "Name", .width = 12, .sortable = true },
     }, .{ .borders = false, .header_separator = false, .row_height = 3, .alt_row_bg = .{ .r = 30, .g = 30, .b = 30, .a = 255 } });
-    try client.tableSetRows(null, large, &.{
+    try client.tableSetRows(large, &.{
         &.{.{ .display = "a", .icon = "file" }},
         &.{.{ .display = "b", .icon = "file" }},
     });
@@ -362,7 +362,7 @@ pub fn tableSetSortReordersRowsByNumericSortKeyTest(io: std.Io, alloc: std.mem.A
         .{ .name = "Num", .width = 4, .kind = .number, .sortable = true },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{ .{ .display = "c" }, .{ .display = "30", .sort_key = .{ .number = 30 } } },
         &.{ .{ .display = "a" }, .{ .display = "10", .sort_key = .{ .number = 10 } } },
         &.{ .{ .display = "b" }, .{ .display = "20", .sort_key = .{ .number = 20 } } },
@@ -377,7 +377,7 @@ pub fn tableSetSortReordersRowsByNumericSortKeyTest(io: std.Io, alloc: std.mem.A
         try testz.expectEqualStr("b", snapshot.cellAt(3, 0).grapheme);
     }
 
-    try client.tableSetSort(null, table, 1, .ascending);
+    try client.tableSetSort(table, 1, .ascending);
     {
         var snapshot = try client.getCells(.{});
         defer snapshot.deinit();
@@ -386,7 +386,7 @@ pub fn tableSetSortReordersRowsByNumericSortKeyTest(io: std.Io, alloc: std.mem.A
         try testz.expectEqualStr("c", snapshot.cellAt(3, 0).grapheme);
     }
 
-    try client.tableSetSort(null, table, 1, .descending);
+    try client.tableSetSort(table, 1, .descending);
     {
         var snapshot = try client.getCells(.{});
         defer snapshot.deinit();
@@ -420,7 +420,7 @@ pub fn tableSetStyleTogglesAltRowBgTest(io: std.Io, alloc: std.mem.Allocator) !v
         .{ .name = "Name", .width = 4 },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "a" }},
         &.{.{ .display = "b" }},
     });
@@ -432,7 +432,7 @@ pub fn tableSetStyleTogglesAltRowBgTest(io: std.Io, alloc: std.mem.Allocator) !v
         try testz.expectEqual(snapshot.cellAt(2, 0).bg.?.r, 0);
     }
 
-    try client.tableSetStyle(null, table, .{
+    try client.tableSetStyle(table, .{
         .borders = false,
         .header_separator = false,
         .alt_row_bg = .{ .r = 30, .g = 30, .b = 30, .a = 255 },
@@ -467,7 +467,7 @@ pub fn destroyTableBlanksItsRegionTest(io: std.Io, alloc: std.mem.Allocator) !vo
     const table = try client.createTable(null, 0, 0, &.{
         .{ .name = "Name", .width = 4 },
     }, .{ .borders = false, .header_separator = false });
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "a" }},
     });
 
@@ -478,7 +478,7 @@ pub fn destroyTableBlanksItsRegionTest(io: std.Io, alloc: std.mem.Allocator) !vo
         try testz.expectEqualStr("a", snapshot.cellAt(1, 0).grapheme);
     }
 
-    try client.destroyTable(null, table);
+    try client.destroyTable(table);
 
     var snapshot = try client.getCells(.{});
     defer snapshot.deinit();
@@ -529,7 +529,7 @@ pub fn tableNearLayerBottomScrollsToFitInsteadOfClippingTest(io: std.Io, alloc: 
     const table = try client.createTable(null, 3, 0, &.{
         .{ .name = "Name", .width = 4 },
     }, .{ .borders = false, .header_separator = false });
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "a" }},
         &.{.{ .display = "b" }},
     });
@@ -544,7 +544,7 @@ pub fn tableNearLayerBottomScrollsToFitInsteadOfClippingTest(io: std.Io, alloc: 
     try testz.expectEqualStr("a", snapshot.cellAt(3, 0).grapheme);
     try testz.expectEqualStr("b", snapshot.cellAt(4, 0).grapheme);
 
-    const state = try client.tableGetState(null, table);
+    const state = try client.tableGetState(table);
     try testz.expectEqual(state.painted.row, 2);
     try testz.expectEqual(state.painted.rows, 3);
 }
@@ -580,22 +580,22 @@ pub fn tableGetStateReportsPaintedExtentTest(io: std.Io, alloc: std.mem.Allocato
     const bordered = try client.createTable(null, 0, 0, &.{
         .{ .name = "Name", .width = 4 },
     }, .{ .borders = true, .header_separator = true });
-    try client.tableSetRows(null, bordered, &.{
+    try client.tableSetRows(bordered, &.{
         &.{.{ .display = "a" }},
         &.{.{ .display = "b" }},
     });
-    const bordered_state = try client.tableGetState(null, bordered);
+    const bordered_state = try client.tableGetState(bordered);
     try testz.expectEqual(bordered_state.painted.row, 0);
     try testz.expectEqual(bordered_state.painted.rows, 6);
 
     const large = try client.createTable(null, 10, 0, &.{
         .{ .name = "Name", .width = 4 },
     }, .{ .borders = false, .header_separator = false, .row_height = 3 });
-    try client.tableSetRows(null, large, &.{
+    try client.tableSetRows(large, &.{
         &.{.{ .display = "a" }},
         &.{.{ .display = "b" }},
     });
-    const large_state = try client.tableGetState(null, large);
+    const large_state = try client.tableGetState(large);
     try testz.expectEqual(large_state.painted.row, 10);
     try testz.expectEqual(large_state.painted.rows, 7);
 }
@@ -654,11 +654,11 @@ pub fn createTableOnAnotherConnectionDefaultsToFirstConnectionsCursorTest(io: st
     const table = try ls_conn.createTable(null, null, null, &.{
         .{ .name = "Name", .width = 4 },
     }, .{ .borders = false, .header_separator = false });
-    try ls_conn.tableSetRows(null, table, &.{
+    try ls_conn.tableSetRows(table, &.{
         &.{.{ .display = "a" }},
     });
 
-    const state = try ls_conn.tableGetState(null, table);
+    const state = try ls_conn.tableGetState(table);
     try testz.expectEqual(state.painted.row, 5);
     try testz.expectEqual(state.painted.col, 3);
 }
@@ -702,9 +702,9 @@ pub fn tableTallerThanLayerDoesNotCrashTest(io: std.Io, alloc: std.mem.Allocator
         row[0] = .{ .display = "x" };
         row_slices[i] = row;
     }
-    try client.tableSetRows(null, table, &row_slices);
+    try client.tableSetRows(table, &row_slices);
 
-    const state = try client.tableGetState(null, table);
+    const state = try client.tableGetState(table);
     try testz.expectEqual(state.painted.row, 0);
 }
 
@@ -752,9 +752,9 @@ pub fn tableOversizedShowsTailTest(io: std.Io, alloc: std.mem.Allocator) !void {
         row[0] = .{ .display = names[i .. i + 1] };
         row_slices[i] = row;
     }
-    try client.tableSetRows(null, table, &row_slices);
+    try client.tableSetRows(table, &row_slices);
 
-    const state = try client.tableGetState(null, table);
+    const state = try client.tableGetState(table);
     // Anchor scrolled entirely into history; footprint fills the viewport.
     try testz.expectEqual(state.painted.row, 0);
     try testz.expectEqual(state.painted.rows, 6);
@@ -925,7 +925,7 @@ pub fn tableSortedHeaderShowsDirectionArrowTest(io: std.Io, alloc: std.mem.Alloc
         .{ .name = "X", .width = 3 },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{ .{ .display = "b" }, .{ .display = "1" } },
         &.{ .{ .display = "a" }, .{ .display = "2" } },
     });
@@ -939,7 +939,7 @@ pub fn tableSortedHeaderShowsDirectionArrowTest(io: std.Io, alloc: std.mem.Alloc
         try testz.expectEqualStr("b", snap.cellAt(1, 0).grapheme); // insertion order
     }
 
-    try client.tableSetSort(null, table, 0, .ascending);
+    try client.tableSetSort(table, 0, .ascending);
     {
         var snap = try client.getCells(.{});
         defer snap.deinit();
@@ -952,7 +952,7 @@ pub fn tableSortedHeaderShowsDirectionArrowTest(io: std.Io, alloc: std.mem.Alloc
         try testz.expectEqualStr("a", snap.cellAt(1, 0).grapheme); // now sorted
     }
 
-    try client.tableSetSort(null, table, 0, .descending);
+    try client.tableSetSort(table, 0, .descending);
     {
         var snap = try client.getCells(.{});
         defer snap.deinit();
@@ -960,7 +960,7 @@ pub fn tableSortedHeaderShowsDirectionArrowTest(io: std.Io, alloc: std.mem.Alloc
         try testz.expectEqualStr("b", snap.cellAt(1, 0).grapheme);
     }
 
-    try client.tableSetSort(null, table, null, .none);
+    try client.tableSetSort(table, null, .none);
     {
         var snap = try client.getCells(.{});
         defer snap.deinit();
@@ -999,7 +999,7 @@ pub fn tableRepaintAfterScrollKeepsPositionTest(io: std.Io, alloc: std.mem.Alloc
     const table = try client.createTable(null, 0, 0, &.{
         .{ .name = "Name", .width = 6, .sortable = true },
     }, .{ .borders = false, .header_separator = false });
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "c" }},
         &.{.{ .display = "a" }},
         &.{.{ .display = "b" }},
@@ -1027,7 +1027,7 @@ pub fn tableRepaintAfterScrollKeepsPositionTest(io: std.Io, alloc: std.mem.Alloc
     // Sort ascending -> rows become a/b/c. `repaint` places them from the
     // table's pinned position without scrolling further, so live row 0
     // now shows "c" (the third sorted row).
-    try client.tableSetSort(null, table, 0, .ascending);
+    try client.tableSetSort(table, 0, .ascending);
     {
         var snap = try client.getCells(.{});
         defer snap.deinit();
@@ -1081,7 +1081,7 @@ pub fn tableTopLiveFollowsResizeTest(io: std.Io, alloc: std.mem.Allocator) !void
     const table = try client.createTable(null, 0, 0, &.{
         .{ .name = "Name", .width = 6, .sortable = true },
     }, .{ .borders = false, .header_separator = false });
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "c" }},
         &.{.{ .display = "a" }},
         &.{.{ .display = "b" }},
@@ -1099,7 +1099,7 @@ pub fn tableTopLiveFollowsResizeTest(io: std.Io, alloc: std.mem.Allocator) !void
     try srv.reportResize(alloc, 20, 12);
 
     // A re-sort must repaint at the shifted position, not the original.
-    try client.tableSetSort(null, table, 0, .ascending);
+    try client.tableSetSort(table, 0, .ascending);
     {
         var snap = try client.getCells(.{});
         defer snap.deinit();
@@ -1141,14 +1141,14 @@ pub fn tableCaseInsensitiveColumnFoldsWhenSortedTest(io: std.Io, alloc: std.mem.
     // Case-sensitive asc would be "Bat","Zebra","apple","bat"; folded asc
     // is "apple","Bat"/"bat","Zebra" with "Bat" before "bat" (raw-byte
     // tie-break: 'B' < 'b').
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .display = "bat" }},
         &.{.{ .display = "Zebra" }},
         &.{.{ .display = "apple" }},
         &.{.{ .display = "Bat" }},
     });
 
-    try client.tableSetSort(null, table, 0, .ascending);
+    try client.tableSetSort(table, 0, .ascending);
     {
         var snap = try client.getCells(.{});
         defer snap.deinit();
@@ -1191,7 +1191,7 @@ pub fn tableFocusColumnMarksItsBodyCellTest(io: std.Io, alloc: std.mem.Allocator
         .{ .name = "Name", .width = 8, .focus = true },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{ .{ .display = "drwx", .metadata_id = meta_a }, .{ .display = "alpha", .metadata_id = meta_a } },
         &.{ .{ .display = "-rw-", .metadata_id = meta_b }, .{ .display = "bravo", .metadata_id = meta_b } },
     });
@@ -1282,7 +1282,7 @@ pub fn tableCellSpansFromClientColourTheirOwnTextTest(io: std.Io, alloc: std.mem
         .{ .name = "A", .width = 6 },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{.{ .fg = .{ .r = 10, .g = 10, .b = 10 }, .spans = &.{
             .{ .text = "ab", .fg = .{ .r = 250, .g = 0, .b = 0 }, .strikethrough = true },
             .{ .text = "cd" },
@@ -1320,7 +1320,7 @@ pub fn tableWrapColumnGrowsRowTest(io: std.Io, alloc: std.mem.Allocator) !void {
         .{ .name = "Desc", .width = 7, .overflow = .wrap, .sortable = true },
     }, .{ .borders = false, .header_separator = false });
 
-    try client.tableSetRows(null, table, &.{
+    try client.tableSetRows(table, &.{
         &.{ .{ .display = "alphabet" }, .{ .display = "one two three" } },
         &.{ .{ .display = "b" }, .{ .display = "x" } },
     });
@@ -1341,10 +1341,10 @@ pub fn tableWrapColumnGrowsRowTest(io: std.Io, alloc: std.mem.Allocator) !void {
         try testz.expectEqualStr("b", snap.cellAt(3, 0).grapheme);
         try testz.expectEqualStr("x", snap.cellAt(3, 5).grapheme);
     }
-    const state = try client.tableGetState(null, table);
+    const state = try client.tableGetState(table);
     try testz.expectEqual(state.painted.rows, 4);
 
-    try client.tableSetSort(null, table, 1, .descending);
+    try client.tableSetSort(table, 1, .descending);
     {
         var snap = try client.getCells(.{});
         defer snap.deinit();
@@ -1354,6 +1354,6 @@ pub fn tableWrapColumnGrowsRowTest(io: std.Io, alloc: std.mem.Allocator) !void {
         try testz.expectEqualStr("o", snap.cellAt(2, 11).grapheme);
         try testz.expectEqualStr("t", snap.cellAt(3, 5).grapheme);
     }
-    const sorted = try client.tableGetState(null, table);
+    const sorted = try client.tableGetState(table);
     try testz.expectEqual(sorted.painted.rows, 4);
 }

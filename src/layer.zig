@@ -31,6 +31,7 @@ const MetadataSpanDir = core.MetadataSpanDir;
 const MetadataSpanHit = core.MetadataSpanHit;
 const NinePatch = core.NinePatch;
 const NinePatchHandle = core.NinePatchHandle;
+const ObjectMap = core.ObjectMap;
 const Outline = core.Outline;
 const OutlineHandle = core.OutlineHandle;
 const PropertyName = core.PropertyName;
@@ -203,50 +204,38 @@ pub const Layer = struct {
     /// which case `Context.setCellMetrics` re-derives `pos` from it on a
     /// font-size change. A pixel `set_property(position)` clears it.
     pos_cells: ?CellPos = null,
-    /// Tables painted onto this layer (`create_table`), keyed by handle:
-    /// a table is a component of a layer,
-    /// not a parallel object tree like `Context.layers` is. A table's
-    /// handle is still allocated from `Context.next_table_handle` (a
-    /// single counter shared across every layer), but the `Table` value
-    /// itself lives here, on whichever layer it was created on.
-    tables: std.AutoHashMap(TableHandle, Table),
-    /// Creation order of `tables`' entries, for repaint/compositing order
-    /// -- same reasoning `Context.layer_order` already has for
-    /// `Context.layers` (`AutoHashMap` iteration order is unspecified).
-    /// Not consulted by rendering yet (a table paints its own cells once,
-    /// at mutation time, not per frame -- see `Table.render`), but kept
-    /// for a future "which table's border wins where two overlap" rule.
-    table_order: std.ArrayList(TableHandle) = .empty,
-    /// Overlay rects painted onto this layer (`create_rect`), keyed by
-    /// handle -- a component of the layer exactly like `tables`, and
-    /// allocated from the same kind of shared counter
-    /// (`Context.next_rect_handle`). No ordering list: unlike tables,
-    /// rects never repaint cells they might overlap (they're not part of
-    /// the cell grid at all), so there's no "which one wins" question to
-    /// answer.
-    rects: std.AutoHashMap(RectHandle, Rect),
+    /// Tables painted onto this layer (`create_table`): a table is a
+    /// component of a layer, not a parallel object tree like
+    /// `Context.layers` is. Its handle comes from `Context.table_index`,
+    /// which also remembers that it's on this layer, so a wire message
+    /// names the table alone. `tables.handles()` is paint order, the
+    /// order `sortableHeaderAt` walks so the last drawn table takes a
+    /// click where two overlap.
+    tables: ObjectMap(TableHandle, Table) = .{},
+    /// Overlay rects painted onto this layer (`create_rect`) -- a
+    /// component of the layer exactly like `tables`, handles from
+    /// `Context.rect_index`. Rects never repaint cells they might overlap
+    /// (they're not part of the cell grid at all), so nothing reads their
+    /// order.
+    rects: ObjectMap(RectHandle, Rect) = .{},
     /// Where a drag in progress would drop if released over this layer
     /// (`set_drop_target`), or null for none -- the default, and what a
     /// client sets again when the pointer leaves or the button comes up.
     /// One per layer: a drop lands in one place.
     drop_target: ?DropTarget = null,
-    /// Nine-patch panels drawn on this layer (`create_nine_patch`), keyed
-    /// by handle -- a component of the layer like `rects`, with the same
-    /// shared-counter handles (`Context.next_nine_patch_handle`). No
-    /// ordering list either: they're drawn under every cell background,
-    /// and two overlapping panels on one layer isn't something any client
-    /// does.
-    nine_patches: std.AutoHashMap(NinePatchHandle, NinePatch),
-    /// Collapsible outlines painted onto this layer (`create_outline`),
-    /// keyed by handle -- a component of the layer exactly like `tables`,
-    /// from the shared `Context.next_outline_handle` counter. Like a
-    /// table, an outline is placed *by row*, so `scrollOne`/`unscrollOne`/
-    /// `resize`/`reflowAt` all re-pin its `top_live` as content moves.
-    outlines: std.AutoHashMap(OutlineHandle, Outline),
-    /// Paint order of `outlines`' entries -- the order a marker hit-test
-    /// walks, so where two overlap the last drawn takes the click, the
-    /// same rule `table_order` sets up for tables.
-    outline_order: std.ArrayList(OutlineHandle) = .empty,
+    /// Nine-patch panels drawn on this layer (`create_nine_patch`) -- a
+    /// component of the layer like `rects`, handles from
+    /// `Context.nine_patch_index`. They're drawn under every cell
+    /// background, and two overlapping panels on one layer isn't
+    /// something any client does, so nothing reads their order either.
+    nine_patches: ObjectMap(NinePatchHandle, NinePatch) = .{},
+    /// Collapsible outlines painted onto this layer (`create_outline`) --
+    /// a component of the layer exactly like `tables`, handles from
+    /// `Context.outline_index`. Like a table, an outline is placed *by
+    /// row*, so `scrollOne`/`unscrollOne`/`resize`/`reflowAt` all re-pin
+    /// its `top_live` as content moves. `outlines.handles()` is the order
+    /// a marker hit-test walks, same rule as `tables`.
+    outlines: ObjectMap(OutlineHandle, Outline) = .{},
     /// Whether this layer's size should follow the context's base size on
     /// a window resize -- true for the root layer and for any
     /// `create_layer` layer made without an explicit `width`/`height` (so
@@ -328,10 +317,6 @@ pub const Layer = struct {
             .alloc = alloc,
             .width = width,
             .height = height,
-            .tables = std.AutoHashMap(TableHandle, Table).init(alloc),
-            .rects = std.AutoHashMap(RectHandle, Rect).init(alloc),
-            .nine_patches = std.AutoHashMap(NinePatchHandle, NinePatch).init(alloc),
-            .outlines = std.AutoHashMap(OutlineHandle, Outline).init(alloc),
             .owners = std.AutoHashMap(ConnId, void).init(alloc),
             .scrollback_rows = scrollback_rows,
             .buf = buf,
@@ -347,14 +332,12 @@ pub const Layer = struct {
         if (self.vt.clipboard_write) |c| self.alloc.free(c);
         var table_it = self.tables.valueIterator();
         while (table_it.next()) |t| t.deinit();
-        self.tables.deinit();
-        self.table_order.deinit(self.alloc);
-        self.rects.deinit();
-        self.nine_patches.deinit();
+        self.tables.deinit(self.alloc);
+        self.rects.deinit(self.alloc);
+        self.nine_patches.deinit(self.alloc);
         var outline_it = self.outlines.valueIterator();
         while (outline_it.next()) |o| o.deinit();
-        self.outlines.deinit();
-        self.outline_order.deinit(self.alloc);
+        self.outlines.deinit(self.alloc);
         self.sel.highlighted_ids.deinit(self.alloc);
         self.owners.deinit();
         for (self.copy_texts.items) |t| self.alloc.free(t);
@@ -2205,12 +2188,12 @@ pub const Layer = struct {
 
     /// The sortable table header column painted at **screen** cell
     /// `(row, col)` with the view scrolled back `view_scroll` rows, or
-    /// null. Paint order (`table_order`) decides overlaps -- last drawn
+    /// null. Paint order (`tables.handles()`) decides overlaps -- last drawn
     /// wins, as it does on screen. Shared by glyphwire-host's header click
     /// (`host/table_sort.zig`) and the `activate_at` wire op.
     pub fn sortableHeaderAt(self: *Layer, row: usize, col: usize, view_scroll: usize) ?HeaderHit {
         var found: ?HeaderHit = null;
-        for (self.table_order.items) |handle| {
+        for (self.tables.handles()) |handle| {
             const table = self.tables.getPtr(handle) orelse continue;
             const c = table.headerColumnAt(row, col, view_scroll) orelse continue;
             if (!table.columns[c].sortable) continue;
@@ -2230,7 +2213,7 @@ pub const Layer = struct {
     /// Same paint-order rule as `sortableHeaderAt`.
     pub fn outlineNodeAt(self: *Layer, row: usize, col: usize, view_scroll: usize, pick: OutlinePick) ?OutlineHit {
         var found: ?OutlineHit = null;
-        for (self.outline_order.items) |handle| {
+        for (self.outlines.handles()) |handle| {
             const outline = self.outlines.getPtr(handle) orelse continue;
             const node = switch (pick) {
                 .marker => outline.toggleAt(row, col, view_scroll),
