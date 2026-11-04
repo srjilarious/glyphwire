@@ -90,6 +90,89 @@ fn withoutGroup(
     }
 }
 
+/// testz's panic handler, after first killing every process this test
+/// binary spawned (testz's generated root picks up a `panic` declared
+/// here).
+///
+/// Without this a panic in a test that has a child running hangs the
+/// whole run instead of failing it. A panic skips the test's
+/// `defer child.kill(io)`, so the child lives on; it inherited the
+/// output-capture pipe as its stdout; and testz's handler forwards that
+/// pipe until EOF before printing the panic, which never comes while the
+/// child holds the write end. The e2e group hung exactly this way on an
+/// out-of-range `cellAt`.
+pub const panic = std.debug.FullPanic(panicKillingChildren);
+
+fn panicKillingChildren(msg: []const u8, first_trace_addr: ?usize) noreturn {
+    killDescendants();
+    testz.panic.call(msg, first_trace_addr);
+}
+
+/// SIGKILLs every descendant of this process, found by walking `/proc`
+/// for parent links: a spawned shell's own jobs too, not just the shell.
+/// Allocation-free and best-effort, since it runs inside a panic: any
+/// failure just stops the walk.
+fn killDescendants() void {
+    const linux = std.os.linux;
+    var tree: [256]linux.pid_t = undefined;
+    tree[0] = linux.getpid();
+    var len: usize = 1;
+
+    // Each pass over /proc can only add children of pids already found,
+    // so repeat until a pass adds nothing.
+    var grew = true;
+    while (grew and len < tree.len) {
+        grew = false;
+        const rc = linux.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
+        if (linux.errno(rc) != .SUCCESS) break;
+        const dir: linux.fd_t = @intCast(rc);
+        defer _ = linux.close(dir);
+
+        var buf: [8192]u8 align(8) = undefined;
+        while (len < tree.len) {
+            const n = linux.getdents64(dir, &buf, buf.len);
+            if (linux.errno(n) != .SUCCESS or n == 0) break;
+            var off: usize = 0;
+            while (off < n and len < tree.len) {
+                const ent: *align(1) const linux.dirent64 = @ptrCast(&buf[off]);
+                const name: [*:0]const u8 = @ptrCast(&buf[off + @offsetOf(linux.dirent64, "name")]);
+                off += ent.reclen;
+                const pid = std.fmt.parseInt(linux.pid_t, std.mem.sliceTo(name, 0), 10) catch continue;
+                if (std.mem.indexOfScalar(linux.pid_t, tree[0..len], pid) != null) continue;
+                const parent = parentPid(pid) orelse continue;
+                if (std.mem.indexOfScalar(linux.pid_t, tree[0..len], parent) == null) continue;
+                tree[len] = pid;
+                len += 1;
+                grew = true;
+            }
+        }
+    }
+    for (tree[1..len]) |pid| _ = linux.kill(pid, .KILL);
+}
+
+/// The parent pid from `/proc/<pid>/stat`, or null if it can't be read.
+/// The fourth field, counted after the last `)`, since the command name
+/// before it may itself hold spaces or parentheses.
+fn parentPid(pid: std.os.linux.pid_t) ?std.os.linux.pid_t {
+    const linux = std.os.linux;
+    var path_buf: [32]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat\x00", .{pid}) catch return null;
+    const rc = linux.open(@ptrCast(path.ptr), .{ .CLOEXEC = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    const fd: linux.fd_t = @intCast(rc);
+    defer _ = linux.close(fd);
+
+    var buf: [512]u8 = undefined;
+    const n = linux.read(fd, &buf, buf.len);
+    if (linux.errno(n) != .SUCCESS) return null;
+    const stat = buf[0..n];
+    const close_paren = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return null;
+    var fields = std.mem.tokenizeScalar(u8, stat[close_paren + 1 ..], ' ');
+    _ = fields.next() orelse return null; // state
+    const ppid = fields.next() orelse return null;
+    return std.fmt.parseInt(linux.pid_t, ppid, 10) catch null;
+}
+
 pub fn main(init: std.process.Init) !void {
     try testz.testzRunner(tests_to_run, init.minimal.args);
 }

@@ -640,7 +640,11 @@ pub fn shellCtrlBackspaceAndDeleteRemoveWholeWordsTest(_: std.Io, alloc: std.mem
     defer threaded.deinit();
     const io = threaded.io();
 
-    var ctx = try glyphwire.Context.init(alloc, 80, 24, 0);
+    // Wide enough that the cwd prompt plus "echo foo bar" stays on one
+    // unscrolled line from a long checkout path (a worktree under
+    // .claude/worktrees/). At 80 columns it overflowed there, the input
+    // scrolled to keep the cursor in view, and "ec" went off the left.
+    var ctx = try glyphwire.Context.init(alloc, 200, 24, 0);
     defer ctx.deinit();
 
     const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-shell-wordkill-e2e-test-{d}.sock", .{std.Thread.getCurrentId()});
@@ -2186,11 +2190,22 @@ fn suggestionFg() glyphwire.Color {
     return glyphwire.theme.initDefault().roleColor(.suggestion);
 }
 
+/// Fails, rather than letting `cellAt` panic, when a test asks for a
+/// cell past the grid's edge. That is a wrong expectation (a prompt row
+/// worked out from a cwd longer than the test assumed), and a panic
+/// skips every `defer` that would stop the test's children.
+fn checkInGrid(snapshot: *const glyphwire.CellsSnapshot, row: usize, col: usize) !void {
+    if (row < snapshot.rows() and col < snapshot.cols()) return;
+    std.log.err("cell ({d}, {d}) is outside the {d}x{d} grid", .{ row, col, snapshot.cols(), snapshot.rows() });
+    return error.CellOutsideGrid;
+}
+
 fn waitForCell(client: *glyphwire.Client, row: usize, col: usize, expected: []const u8) !void {
     var attempts: usize = 0;
     while (attempts < 1000) : (attempts += 1) {
         var snapshot = try client.getCells(.{});
         defer snapshot.deinit();
+        try checkInGrid(&snapshot, row, col);
         if (std.mem.eql(u8, snapshot.cellAt(row, col).grapheme, expected)) return;
         std.Io.sleep(client.io, .fromMilliseconds(10), .awake) catch {};
     }
@@ -2324,7 +2339,11 @@ pub fn embeddedShellPromptStaysPutAfterFullScreenProgramTest(_: std.Io, alloc: s
 
     var ctx = try glyphwire.Context.init(alloc, 80, 24, 0);
     defer ctx.deinit();
-    const panel = try ctx.createLayer(80, 10, 200);
+    // Tall enough that the prompt still fits under a wrapped command line
+    // when the checkout lives at a long path (a worktree under
+    // .claude/worktrees/): the prompt row below is worked out from the
+    // cwd's length, and a 10-row panel ran out of rows there.
+    const panel = try ctx.createLayer(80, 16, 200);
 
     const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-embed-fs-e2e-{d}.sock", .{std.Thread.getCurrentId()});
     defer alloc.free(socket_path);
@@ -2373,8 +2392,10 @@ pub fn embeddedShellPromptStaysPutAfterFullScreenProgramTest(_: std.Io, alloc: s
     }
     try waitForPanelCell(&reporter, panel, 6, arrow_col, ">");
 
-    const command = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/gwmd README.md", .{cwd});
-    defer alloc.free(command);
+    // Relative to the shell's cwd (the repo root, inherited from this
+    // process), so the command's length doesn't grow with the checkout's
+    // path the way the prompt in front of it does.
+    const command = "zig-out/bin/gwmd README.md";
     try reporter.reportText(command);
     try reporter.reportKey(.enter, true);
     try reporter.reportKey(.enter, false);
@@ -2410,6 +2431,7 @@ fn waitForPanelCell(client: *glyphwire.Client, layer: glyphwire.LayerHandle, row
     while (attempts < 500) : (attempts += 1) {
         var snapshot = try client.getCells(.{ .layer = layer });
         defer snapshot.deinit();
+        try checkInGrid(&snapshot, row, col);
         if (std.mem.eql(u8, snapshot.cellAt(row, col).grapheme, expected)) return;
         std.Io.sleep(client.io, .fromMilliseconds(10), .awake) catch {};
     }
