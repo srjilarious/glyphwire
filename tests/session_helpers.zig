@@ -29,6 +29,41 @@ pub fn managerConnection(session: *glyphwire.Session, cid: glyphwire.ConnId) !di
     return d;
 }
 
+/// A `Server.serveForever` accept loop on its own thread: the server side
+/// of a test whose clients come and go on their own (a spawned shell, and
+/// the programs it runs). It accepts however many connections arrive. The
+/// fixed-count `acceptOne` worker sets it replaced either left a real
+/// connection unserved (too few) or left a worker stuck in `accept`
+/// (too many); see `shellExpandsTildeInCommandArgsTest` in e2e_tests.zig.
+///
+/// `stop` ends and joins it. Defer it straight after `start`: defers run
+/// in reverse, so it then runs before the `srv.deinit` deferred earlier,
+/// which must not free `connection_threads` while the loop can still
+/// append to it. Closing the listener alone never woke a blocked
+/// `accept`, so before `stop` existed every test leaked this thread.
+pub const ServeLoop = struct {
+    server: *glyphwire.server.Server,
+    thread: std.Thread,
+
+    pub fn start(server: *glyphwire.server.Server, alloc: std.mem.Allocator) !ServeLoop {
+        return .{
+            .server = server,
+            .thread = try std.Thread.spawn(.{}, run, .{ server, alloc }),
+        };
+    }
+
+    pub fn stop(self: ServeLoop) void {
+        self.server.stopAccepting();
+        self.thread.join();
+    }
+
+    fn run(server: *glyphwire.server.Server, alloc: std.mem.Allocator) void {
+        server.serveForever(alloc) catch |err| {
+            std.log.err("test server stopped: {t}", .{err});
+        };
+    }
+};
+
 /// Binds a `Server` on `ctx` and tells this process's client library the
 /// root context's token, as glyphwire-host's `GLYPHWIRE_TOKEN` would, so
 /// every `Client` / `InputListener` the test opens is let in.

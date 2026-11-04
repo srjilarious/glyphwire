@@ -358,6 +358,9 @@ pub const Server = struct {
     /// `syncConnectionFocus`. Guarded by `ctx_mutex`.
     window_focused: bool = true,
     listener: std.Io.net.Server,
+    /// Set by `stopAccepting`, so `serveForever` can tell the
+    /// `SocketNotListening` it caused from a real failure.
+    stopping: std.atomic.Value(bool) = .init(false),
     /// Guards `session` and `ctx`, and with them every `Dispatcher.handle`
     /// call: concurrent connections all dispatch against the same
     /// session. Taken only through `lockSession`.
@@ -495,14 +498,35 @@ pub const Server = struct {
     /// that, a thread still unwinding through `unregisterConnection` after
     /// this `Server`'s owner has already moved on (a test function
     /// returning, freeing its stack-local `Server`) touches freed memory.
+    ///
+    /// Returns (without error) once `stopAccepting` is called.
     pub fn serveForever(self: *Server, alloc: std.mem.Allocator) !void {
         while (true) {
-            const stream = try self.listener.accept(self.io);
+            const stream = self.listener.accept(self.io) catch |err| {
+                if (err == error.SocketNotListening and self.stopping.load(.acquire)) return;
+                return err;
+            };
             const t = try std.Thread.spawn(.{}, serveConnectionThread, .{ self, alloc, ConnStream{ .net = stream } });
             self.threads_mutex.lockUncancelable(self.io);
             try self.connection_threads.append(alloc, t);
             self.threads_mutex.unlock(self.io);
         }
+    }
+
+    /// Makes `serveForever` return, waking it out of a blocked `accept`.
+    /// Closing the listener doesn't do that on Linux -- the blocked call
+    /// keeps its own reference to the socket and waits forever -- but
+    /// `shutdown` does: `accept` fails with `SocketNotListening`, which
+    /// std documents as the way to cancel it from another thread.
+    ///
+    /// Call it, then join the thread running `serveForever`, before
+    /// `deinit`: until that thread has returned it may still append to
+    /// `connection_threads`, which `deinit` joins and frees. Only tests
+    /// need this; glyphwire-host serves until the process exits.
+    pub fn stopAccepting(self: *Server) void {
+        self.stopping.store(true, .release);
+        const listening: std.Io.net.Stream = .{ .socket = self.listener.socket };
+        listening.shutdown(self.io, .both) catch {};
     }
 
     fn serveConnectionThread(self: *Server, alloc: std.mem.Allocator, stream: ConnStream) void {

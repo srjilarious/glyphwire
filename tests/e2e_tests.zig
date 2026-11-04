@@ -83,7 +83,8 @@ pub fn demoClientWritesStyledTextOverRealSocketTest(_: std.Io, alloc: std.mem.Al
     // client's `Client.deinit` does a final `get_property` round trip
     // before it exits, so once `child.wait` below returns, every write it
     // made has already been applied to `ctx`.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -136,21 +137,6 @@ pub fn demoClientWritesStyledTextOverRealSocketTest(_: std.Io, alloc: std.mem.Al
     }
 }
 
-/// The server side of every e2e test: one accept loop, spawned once per
-/// test and never joined -- it only returns once `srv.deinit` closes the
-/// listener. Replaced the old per-test sets of fixed-count `serveOne`
-/// (`acceptOne`) worker threads: a hand-counted worker set that guesses
-/// low leaves a real connection unserved (a silent hang), and one that
-/// guesses high leaves a worker stuck in `accept()` so `defer
-/// thread.join()` deadlocks the whole run when a spawned client fails to
-/// start. `serveForever` needs no count. See
-/// `shellExpandsTildeInCommandArgsTest` for the original bite.
-fn serveForeverThread(server: *glyphwire.server.Server, alloc: std.mem.Allocator) void {
-    server.serveForever(alloc) catch |err| {
-        std.log.err("test server stopped: {t}", .{err});
-    };
-}
-
 /// Drives the real glyphwire-shell binary's interactive prompt (its
 /// no-args mode) through a full real process: connects it to a
 /// library-bound Server, reports simulated key presses over a second
@@ -181,11 +167,12 @@ pub fn shellPromptEchoesTypedInputTest(_: std.Io, alloc: std.mem.Allocator) !voi
     // test's reporter), but a *fixed* worker count is a silent-hang
     // footgun: if a spawned client fails to start, the surplus worker
     // sits in `accept()` forever and `defer thread.join()` deadlocks the
-    // whole run (closing the listener does not wake a blocked `accept`).
-    // `serveForever` needs no count and isn't joined -- it ends when
-    // `srv.deinit` closes the listener. Same pattern as
-    // shellExpandsTildeInCommandArgsTest below.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    // whole run (closing the listener does not wake a blocked `accept`;
+    // `Server.stopAccepting` does).
+    // `serveForever` needs no count, and `serve.stop()` ends it. Same
+    // pattern as shellExpandsTildeInCommandArgsTest below.
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -291,7 +278,8 @@ pub fn shellPowerlinePromptDrawsSegmentTextOnItsBackgroundTest(_: std.Io, alloc:
 
     // One accept loop, not a fixed count of joined workers -- see
     // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     // A throwaway config dir with a powerline shell.conf.lua. One segment,
     // literal text "AB" (no `{cwd}` etc.), a distinctive blue bg.
@@ -376,7 +364,8 @@ pub fn shellTabCompletesUniqueFilenameTest(_: std.Io, alloc: std.mem.Allocator) 
 
     // One accept loop, not a fixed count of joined workers -- see
     // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -452,7 +441,8 @@ pub fn shellShowsInlineCompletionHintAfterIdleTest(_: std.Io, alloc: std.mem.All
 
     // One accept loop, not a fixed count of joined workers -- see
     // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -557,7 +547,8 @@ pub fn shellTabOpensPickerAndDownSelectsSecondCandidateTest(_: std.Io, alloc: st
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -653,7 +644,8 @@ pub fn shellCtrlBackspaceAndDeleteRemoveWholeWordsTest(_: std.Io, alloc: std.mem
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -750,7 +742,8 @@ pub fn shellCtrlRLoadsResultFdLineIntoPromptTest(_: std.Io, alloc: std.mem.Alloc
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -849,7 +842,8 @@ pub fn shellCtrlRSeedsGwHistWithTypedLineTest(_: std.Io, alloc: std.mem.Allocato
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -935,7 +929,8 @@ pub fn shellExpandsStarGlobInCommandArgsTest(_: std.Io, alloc: std.mem.Allocator
 
     // One accept loop, not a fixed count of joined workers -- see
     // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1022,7 +1017,8 @@ pub fn shellCapturesPlainCommandStdoutTest(_: std.Io, alloc: std.mem.Allocator) 
     // shellPromptEchoesTypedInputTest. (`echo` itself never connects; the
     // live connections are the shell's Client + InputListener and this
     // test's reporter.)
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1105,7 +1101,8 @@ pub fn shellRunsATwoStagePipelineTest(_: std.Io, alloc: std.mem.Allocator) !void
 
     // One accept loop, not a fixed count of joined workers -- see
     // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1176,7 +1173,8 @@ pub fn shellRedirectsStdoutToAFileTest(_: std.Io, alloc: std.mem.Allocator) !voi
 
     // One accept loop, not a fixed count of joined workers -- see
     // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1248,7 +1246,8 @@ pub fn shellPowerlinePromptStableAfterOutputScrollTest(_: std.Io, alloc: std.mem
     defer srv.deinit(alloc);
     // One accept loop, not a fixed count of joined workers -- see
     // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     // Config: a 2-line powerline prompt with a right chain (so the idle
     // refresh path is active), plus a 40-line file to `cat`.
@@ -1401,10 +1400,9 @@ pub fn shellExpandsTildeInCommandArgsTest(_: std.Io, alloc: std.mem.Allocator) !
     // doesn't own, so the shell was left orphaned and permanently
     // blocked. `serveForever` (same as `glyphwire-host` itself runs, see
     // host/main.zig's `serveForeverThread`) accepts connections as they
-    // arrive instead of needing to know the count in advance. Not
-    // joined: it only returns once the listener closes (`srv.deinit`),
-    // and nothing needs its result before then.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    // arrive instead of needing to know the count in advance.
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1565,7 +1563,8 @@ pub fn shellBrowseUpAndEnterAutoCdsIntoDirectoryTest(_: std.Io, alloc: std.mem.A
     // serveForever, not a fixed accept-thread count -- see
     // shellExpandsTildeInCommandArgsTest's comment on why: this test also
     // spawns gw-ls as a grandchild via the typed command.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1726,7 +1725,8 @@ pub fn shellBrowseUpAndEnterAutoCdsIntoSymlinkedDirectoryTest(_: std.Io, alloc: 
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1870,7 +1870,8 @@ pub fn shellCdDotDotAfterSymlinkStaysPhysicallyInSyncTest(_: std.Io, alloc: std.
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -1971,7 +1972,8 @@ pub fn clientDrawsIntoGlyphwireLayerOverRealSocketTest(_: std.Io, alloc: std.mem
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -2034,7 +2036,8 @@ pub fn lsClientWritesEntriesOverRealSocketTest(_: std.Io, alloc: std.mem.Allocat
 
     // One accept loop -- see the demo test above; `child.wait` plus the
     // ls client's own `Client.deinit` round trip is the write barrier.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -2108,7 +2111,8 @@ pub fn lsMultipleOperandsGroupsLooseFilesThenDirsTest(_: std.Io, alloc: std.mem.
 
     // One accept loop -- see the demo test above; `child.wait` plus the
     // ls client's own `Client.deinit` round trip is the write barrier.
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -2254,7 +2258,8 @@ pub fn shellWithContextFlagDrawsOnThatContextNotTheVisibleOneTest(_: std.Io, all
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     const shell_ctx = try srv.createShellContext(alloc, glyphwire.root_pane_handle);
     _ = try srv.activateContext(alloc, glyphwire.root_context_handle);
@@ -2351,7 +2356,8 @@ pub fn embeddedShellPromptStaysPutAfterFullScreenProgramTest(_: std.Io, alloc: s
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -2472,7 +2478,8 @@ pub fn embeddedShellSizesPlainChildToThePanelTest(_: std.Io, alloc: std.mem.Allo
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -2565,7 +2572,8 @@ pub fn embeddedShellJobIgnoresInputWhileBlurredTest(_: std.Io, alloc: std.mem.Al
 
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);

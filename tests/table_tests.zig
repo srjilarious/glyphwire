@@ -600,12 +600,6 @@ pub fn tableGetStateReportsPaintedExtentTest(io: std.Io, alloc: std.mem.Allocato
     try testz.expectEqual(large_state.painted.rows, 7);
 }
 
-fn serveForeverThread(server: *glyphwire.server.Server, alloc: std.mem.Allocator) void {
-    server.serveForever(alloc) catch |err| {
-        std.log.err("test server stopped: {t}", .{err});
-    };
-}
-
 /// `create_table` with `row`/`col` omitted anchors at the layer's
 /// *current* cursor, same convention `draw_icon` already uses
 /// (`resolveAnchor` in dispatch.zig) -- exercised here across two
@@ -628,7 +622,8 @@ pub fn createTableOnAnotherConnectionDefaultsToFirstConnectionsCursorTest(io: st
     var srv = try helpers.bindServer(io, &ctx, socket_path);
     defer srv.deinit(alloc);
 
-    _ = try std.Thread.spawn(.{}, serveForeverThread, .{ &srv, alloc });
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
 
     // Connection A: the "shell" -- positions the cursor, same as
     // `Prompt.submitLine` does before spawning a command.
