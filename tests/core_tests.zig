@@ -5436,6 +5436,72 @@ pub fn replacePaneSplitChildKeepsTheSlotsSizeTest(io: std.Io, alloc: std.mem.All
     try testz.expectError(session.replacePaneSplitChild(split, 2, .{ .pane = b.pane }, null), error.PaneSplitChildOutOfRange);
 }
 
+/// `layoutPanes` lists every mapped pane every time, not what moved. As
+/// a diff, a relayout that reported to nobody (the host's divider-band
+/// rebuild on the render thread, a window resize) consumed the change
+/// `applyPaneLayout` owed the window manager, and gmux kept a new pane at
+/// its zero placeholder rect and lost up/down focus.
+pub fn layoutPanesListsEveryMappedPaneEveryTimeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    // Created but never placed: unmapped, so never listed.
+    const hidden = try session.createPane(1, 0);
+    const split = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(split, &.{
+        .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
+        .{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } },
+    });
+    try session.setRootPaneSplit(split);
+
+    var placed: std.ArrayList(glyphwire.PaneBounds) = .empty;
+    defer placed.deinit(alloc);
+
+    // The tree edit, laid out first by a caller that reports nothing.
+    try session.layoutPanes(null, null);
+    try session.layoutPanes(&placed, null);
+    try expectPlacedMatchesSession(&session, placed.items, a.pane, hidden.pane);
+
+    // Nothing moved: still the whole layout.
+    placed.clearRetainingCapacity();
+    try session.layoutPanes(&placed, null);
+    try expectPlacedMatchesSession(&session, placed.items, a.pane, hidden.pane);
+
+    // A window resize lays out without collecting; the next pass still
+    // carries the new rects.
+    try session.resizeWindow(60, 10);
+    placed.clearRetainingCapacity();
+    try session.layoutPanes(&placed, null);
+    try expectPlacedMatchesSession(&session, placed.items, a.pane, hidden.pane);
+    const last = session.panePtr(a.pane).?.rect;
+    try testz.expectEqual(last.col + last.cols, @as(usize, 60));
+}
+
+/// `placed` holds exactly the root pane and `a`, each at the rect the
+/// session now has for it, and not `hidden`.
+fn expectPlacedMatchesSession(
+    session: *glyphwire.Session,
+    placed: []const glyphwire.PaneBounds,
+    a: glyphwire.PaneHandle,
+    hidden: glyphwire.PaneHandle,
+) !void {
+    try testz.expectEqual(placed.len, 2);
+    for (placed) |b| {
+        try testz.expectTrue(b.pane == glyphwire.root_pane_handle or b.pane == a);
+        try testz.expectTrue(b.pane != hidden);
+        const rect = session.panePtr(b.pane).?.rect;
+        try testz.expectEqual(b.row, rect.row);
+        try testz.expectEqual(b.col, rect.col);
+        try testz.expectEqual(b.cols, rect.cols);
+        try testz.expectEqual(b.rows, rect.rows);
+        try testz.expectTrue(b.cols > 0 and b.rows > 0);
+    }
+}
+
 pub fn sessionLayoutPanesSplitsTheWindowAndSetsContextOriginsTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var root = try glyphwire.Context.init(alloc, 41, 10, 0);

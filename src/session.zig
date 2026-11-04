@@ -1033,16 +1033,24 @@ pub const Session = struct {
     /// Recomputes every pane's rect from the tree, mirrors it onto every
     /// context in that pane (size *and* origin), and re-lays-out each
     /// on-screen context's own layer tree. Both outputs are optional:
-    /// `changed` collects the panes whose rect moved (what a
+    /// `placed` collects every pane the walk mapped, with its rect (what a
     /// `pane_layout` notification carries) and `dividers` the draggable
     /// bands (what the host hit-tests and draws).
+    ///
+    /// `placed` is the whole layout, not what moved since the last call.
+    /// A diff needs a baseline, and this runs from more than one place
+    /// (the host's band rebuild on the render thread, a window resize)
+    /// that report to nobody: when one of those ran between a tree edit
+    /// and `applyPaneLayout`, it consumed the change, gmux never heard
+    /// about the new rects, and its directional focus measured from stale
+    /// ones. A full list has nothing to fall out of step with.
     ///
     /// Idempotent. With no tree installed, the root pane takes the whole
     /// window, which is the single-program case and costs one rect
     /// comparison.
     pub fn layoutPanes(
         self: *Session,
-        changed: ?*std.ArrayList(PaneBounds),
+        placed: ?*std.ArrayList(PaneBounds),
         dividers: ?*std.ArrayList(PaneDividerRect),
     ) !void {
         var it = self.panes.valueIterator();
@@ -1050,12 +1058,12 @@ pub const Session = struct {
 
         const full: CellRect = .{ .cols = self.window_cols, .rows = self.window_rows };
         if (self.pane_tree.root != null) {
-            const placer: PanePlacer = .{ .session = self, .changed = changed };
+            const placer: PanePlacer = .{ .session = self, .placed = placed };
             try self.pane_tree.layout(self.alloc, full, self.pane_divider_cells, placer, dividers);
         } else {
-            try self.applyPaneRect(root_pane_handle, full, changed);
+            try self.applyPaneRect(root_pane_handle, full, placed);
         }
-        if (self.overlay_pane) |h| try self.applyPaneRect(h, full, changed);
+        if (self.overlay_pane) |h| try self.applyPaneRect(h, full, placed);
 
         // Every context follows its pane. A context whose pane went
         // unmapped keeps its last size: it is still live, just not shown,
@@ -1103,32 +1111,29 @@ pub const Session = struct {
     /// gets that rect (`applyPaneRect`).
     const PanePlacer = struct {
         session: *Session,
-        changed: ?*std.ArrayList(PaneBounds),
+        placed: ?*std.ArrayList(PaneBounds),
 
         pub fn place(self: PanePlacer, target: PaneSplitChild.Target, rect: CellRect) !void {
-            try self.session.applyPaneRect(target.pane, rect, self.changed);
+            try self.session.applyPaneRect(target.pane, rect, self.placed);
         }
     };
 
-    /// Places one pane at `rect` and marks it mapped. An unknown handle
+    /// Places one pane at `rect`, marks it mapped and adds it to `placed`.
+    /// An unknown handle
     /// (a stale child the manager hasn't cleaned up) is skipped rather
     /// than failing the whole walk.
-    fn applyPaneRect(self: *Session, handle: PaneHandle, rect: CellRect, changed: ?*std.ArrayList(PaneBounds)) !void {
+    fn applyPaneRect(self: *Session, handle: PaneHandle, rect: CellRect, placed: ?*std.ArrayList(PaneBounds)) !void {
         const pane = self.panes.getPtr(handle) orelse return;
-        const moved = pane.rect.row != rect.row or pane.rect.col != rect.col or
-            pane.rect.cols != rect.cols or pane.rect.rows != rect.rows;
         pane.rect = rect;
         pane.mapped = true;
-        if (!moved) return;
-        if (changed) |out| {
-            try out.append(self.alloc, .{
-                .pane = handle,
-                .row = rect.row,
-                .col = rect.col,
-                .cols = rect.cols,
-                .rows = rect.rows,
-            });
-        }
+        const out = placed orelse return;
+        try out.append(self.alloc, .{
+            .pane = handle,
+            .row = rect.row,
+            .col = rect.col,
+            .cols = rect.cols,
+            .rows = rect.rows,
+        });
     }
 
     /// `move_pane_divider`: drags the band after child `index` by `delta`

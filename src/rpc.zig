@@ -149,7 +149,7 @@ pub fn resizeNotification(alloc: std.mem.Allocator, cols: usize, rows: usize, ce
     return notification(alloc, "resize", protocol.ResizeParams{ .cols = cols, .rows = rows, .cell_w = cell.w, .cell_h = cell.h });
 }
 
-/// `pane_layout` -- the panes whose window rects changed. The only
+/// `pane_layout` -- every mapped pane's window rect. The only
 /// message that exposes where panes sit; only a window manager
 /// subscribes to it (see session.zig's Panes section).
 pub fn paneLayoutNotification(alloc: std.mem.Allocator, panes: []const protocol.PaneBounds) ![]u8 {

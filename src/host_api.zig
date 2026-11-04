@@ -391,35 +391,37 @@ pub fn setWindowTheme(self: *Server, alloc: std.mem.Allocator, t: core.theme.The
     }
 }
 
-/// Re-lays-out the pane tree and tells everyone what moved. Called
+/// Re-lays-out the pane tree and tells everyone where things are. Called
 /// after any pane-tree edit (`HandleResult.panes_changed`), after the
 /// window resizes, and after a pane cull.
 ///
 /// Three separate notifications, because three different audiences
 /// need three different things:
 ///
-/// - `pane_layout` to the window manager: every pane's new rect, in
-///   window cells. The only message in the protocol that reveals where
-///   panes sit, and only the manager subscribes to it.
+/// - `pane_layout` to the window manager: every mapped pane's rect, in
+///   window cells, sent every time and whether or not anything moved
+///   (see `Session.layoutPanes` for why it is not a diff). The only
+///   message in the protocol that reveals where panes sit, and only the
+///   manager subscribes to it.
 /// - `resize` to each *other* connection: its own context's new cell
 ///   size, with no hint that a pane was involved. This is why it can't
 ///   be one broadcast -- each recipient gets a different body.
 /// - `layout` per affected context: the layer bounds inside it, if it
 ///   has a split tree of its own.
 pub fn applyPaneLayout(self: *Server, alloc: std.mem.Allocator) !void {
-    var changed: std.ArrayList(core.PaneBounds) = .empty;
-    defer changed.deinit(alloc);
+    var placed: std.ArrayList(core.PaneBounds) = .empty;
+    defer placed.deinit(alloc);
     {
         const session_lock = self.lockSession();
         defer session_lock.unlock();
-        try self.session.layoutPanes(&changed, null);
+        try self.session.layoutPanes(&placed, null);
         self.ctx = self.session.focusedContext();
     }
 
-    if (changed.items.len > 0) {
-        const bounds = try alloc.alloc(protocol.PaneBounds, changed.items.len);
+    {
+        const bounds = try alloc.alloc(protocol.PaneBounds, placed.items.len);
         defer alloc.free(bounds);
-        for (changed.items, 0..) |b, i| {
+        for (placed.items, 0..) |b, i| {
             bounds[i] = .{ .pane = b.pane, .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows };
         }
         const body = try rpc.paneLayoutNotification(alloc, bounds);

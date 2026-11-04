@@ -331,7 +331,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.16.0";
+pub const protocol_version = "0.17.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -1835,7 +1835,7 @@ pub const PaneBounds = struct {
     rows: usize,
 };
 
-/// `pane_layout` params: every pane whose window rect changed. The
+/// `pane_layout` params: every mapped pane's window rect. The
 /// window-level counterpart of `LayoutParams`, and the only message that
 /// reveals pane geometry -- a window manager subscribes to it, and nothing
 /// else has a reason to.

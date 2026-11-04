@@ -2725,8 +2725,8 @@ pub const PaneBounds = struct {
     rows: usize,
 };
 
-/// A queued `pane_layout` notification: the panes whose window rects
-/// changed. Owns `panes`, freed by `Event.deinit`. Only a window manager ever subscribes to this -- it is the one
+/// A queued `pane_layout` notification: every mapped pane's window
+/// rect. Owns `panes`, freed by `Event.deinit`. Only a window manager ever subscribes to this -- it is the one
 /// message that exposes pane geometry.
 pub const PaneLayoutEvent = struct {
     panes: []PaneBounds,
