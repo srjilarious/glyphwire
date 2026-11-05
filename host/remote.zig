@@ -608,13 +608,31 @@ fn demuxLoop(self: *Remote) void {
                 };
                 t.detach();
             },
+            // `.data` and `.close` touch the channel only while holding
+            // `channels_mutex`: `serveChannel` frees a channel right after
+            // taking the same lock to drop it from the map, so a pointer
+            // used after unlocking could already be freed. (`.close` once
+            // removed the channel, unlocked, then called `closePeer`; a
+            // connection thread ending on its own in that gap freed it
+            // first.)
             .data => {
                 self.channels_mutex.lockUncancelable(io);
                 defer self.channels_mutex.unlock(io);
-                if (self.channels.get(hdr.channel)) |ch| ch.feed(payload[0..hdr.len]) catch {};
+                const ch = self.channels.get(hdr.channel) orelse continue;
+                ch.feed(payload[0..hdr.len]) catch |err| {
+                    // Dropping these bytes and carrying on would hand the
+                    // server a stream with a hole in it. End the channel
+                    // instead: its connection reads what was queued, then
+                    // EOF, and its `close` tells the agent.
+                    std.log.err("glyphwire: remote channel {d} dropped: {t}", .{ hdr.channel, err });
+                    _ = self.channels.remove(hdr.channel);
+                    ch.closePeer();
+                };
             },
             .close => {
-                if (self.removeChannel(hdr.channel)) |ch| ch.closePeer();
+                self.channels_mutex.lockUncancelable(io);
+                defer self.channels_mutex.unlock(io);
+                if (self.channels.fetchRemove(hdr.channel)) |kv| kv.value.closePeer();
             },
             .hello => {}, // already consumed one in `bringUp`; ignore extras
         }
@@ -628,6 +646,10 @@ fn serveChannel(self: *Remote, ch: *mux.Channel) void {
     self.server.servePreconnected(self.alloc, stream, self.opts.grant.context) catch |err| {
         std.log.err("glyphwire: remote connection error: {t}", .{err});
     };
+    // Whether or not the demux loop already dropped it from the map, once
+    // this takes and releases `channels_mutex` nothing else can be using
+    // `ch`: every other use happens under that lock, with the channel
+    // still in the map.
     _ = self.removeChannel(ch.id);
     ch.deinit();
     self.alloc.destroy(ch);

@@ -160,14 +160,25 @@ pub const Channel = struct {
     /// `inbound` is drained, `read` reports EOF.
     peer_closed: bool = false,
 
+    /// The most bytes `inbound` holds before `feed` fails. The trunk has
+    /// no flow control, so a connection thread that stops reading (or a
+    /// remote program writing faster than the host dispatches) would
+    /// otherwise grow this without end. Twice the server's frame cap: a
+    /// whole maximal frame plus what follows it still fits.
+    pub const max_inbound_bytes: usize = 256 * 1024 * 1024;
+
     pub fn deinit(self: *Channel) void {
         self.inbound.deinit(self.alloc);
     }
 
     /// Demux loop: payload bytes arrived on the trunk for this channel.
-    pub fn feed(self: *Channel, bytes: []const u8) !void {
+    /// Fails with `ChannelOverflow` past `max_inbound_bytes`, or
+    /// `OutOfMemory`; either way the bytes were not queued and the
+    /// caller ends the channel rather than leave a hole in its stream.
+    pub fn feed(self: *Channel, bytes: []const u8) error{ ChannelOverflow, OutOfMemory }!void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        if (self.inbound.items.len + bytes.len > max_inbound_bytes) return error.ChannelOverflow;
         try self.inbound.appendSlice(self.alloc, bytes);
         self.cond.signal(self.io);
     }
