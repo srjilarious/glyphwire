@@ -158,6 +158,18 @@ one undoable step, as VS Code's hot exit does. `:q!` throws them away and
 them and quits. `:qa` is `:q` under the name used with several files
 open: zoe quits as a whole either way.
 
+## Find in files
+
+Ctrl+Shift+F (or `:grep pattern`) searches every folder in the sidebar
+with ripgrep, as you type. Matching lines are listed on the left as
+`path:line`, and the file around the selected one is shown on the right,
+highlighted, with the match marked. Up and Down move through the hits and
+Enter opens one at the match; Ctrl+O goes back. Alt+R switches between a
+regular expression and literal text, and Alt+C steps through smart case,
+match case and ignore case. The pattern and its results are still there
+the next time you open it. ripgrep (`rg`) has to be installed, and
+`.gitignore`d files are skipped the way it skips them.
+
 ## Line endings, whitespace and read-only files
 
 A CRLF file stays CRLF. zoe notices the line ending as it reads a file,
@@ -321,7 +333,8 @@ For a vim user:
 
 For a VS Code user:
 
-- Find and replace across files (Ctrl+Shift+F / Ctrl+Shift+H).
+- Replace across files (Ctrl+Shift+H); finding across them is
+  Ctrl+Shift+F.
 - F12 for definition, Ctrl+Shift+K delete line.
 - Multiple cursors.
 

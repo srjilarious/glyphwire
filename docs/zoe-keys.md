@@ -39,6 +39,7 @@ tree's keys, the key after Ctrl+W, and the completion popup's keys.
 |---|---|---|
 | `save` | Ctrl+S | `:w`, leaving the mode and selection alone |
 | `findFile` | Ctrl+P | Fuzzy file finder |
+| `findInFiles` | Ctrl+Shift+F | Find in files: ripgrep over the sidebar's folders as you type (`.gitignore` respected), hits on the left, the highlighted file around the selected one on the right. Alt+R toggles regex / literal, Alt+C steps smart case / match case / ignore case. Enter opens the hit (Ctrl+O comes back); Ctrl+Shift+F or Escape closes, keeping the pattern and results for next time. `:grep [pattern]` too. Needs `rg` on PATH |
 | `findInGroup` | Alt+P | The focused group's files only, most recently shown first and the shown one last, so Alt+P Enter goes back to the previous file. Typing filters like Ctrl+P; Enter shows the tab, Alt+P or Escape closes |
 | `commandPalette` | Ctrl+Shift+P | Command palette: every action below that isn't a motion or a typing key (Go to Start / End of File excepted), and every `:` command (each `:set` option a row of its own), by name, with its `:` form and its chord in the current mode (`Close Tab  :bd  Ctrl+F4`). Typing `bd` or `:bd` finds it too. A `:` command that takes an argument (`:addfolder`, `:wsopen`, `:theme`) puts the `:` line up for it; the rest run. Recently run ones list first |
 | `listExtensions` | (unbound; `:extensions`) | Every extension zoe could load, built in or in `~/.config/glyphwire/zoe/extensions/`, and whether it loaded. Enter on one with a user file opens it |
@@ -291,6 +292,7 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:wqa` `:xa` (`:wqall`, `:xall`) | `:wa`, then quit if every write landed |
 | `:e path` | Open in a new tab (or focus it) |
 | `:view path` | Open read-only; bare `:view` makes this buffer read-only |
+| `:grep [pattern]` | Find in files, searching `pattern` at once (bare: as Ctrl+Shift+F) |
 | `:e` `:e!` | Reload from disk (`!` discards changes) |
 | `:bn` `:bp` | Next / previous tab |
 | `:bd` `:bd!` | Close the tab |

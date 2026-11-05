@@ -5,6 +5,8 @@
 
 pub const buffer = @import("buffer.zig");
 pub const fileformat = @import("fileformat.zig");
+pub const grepsearch = @import("grepsearch.zig");
+pub const greppopup = @import("greppopup.zig");
 pub const motion = @import("motion.zig");
 pub const search = @import("search.zig");
 pub const editor = @import("editor.zig");

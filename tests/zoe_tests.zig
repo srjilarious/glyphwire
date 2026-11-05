@@ -8223,3 +8223,167 @@ pub fn fileFormatConfigIgnoresBadValuesTest(_: std.Io, alloc: std.mem.Allocator)
     try testz.expectEqual(cfg.line_ending, .lf);
     try testz.expectFalse(cfg.saveFixups("markdown").trim_trailing_whitespace);
 }
+
+// ─── Find in files (grepsearch.zig, greppopup.zig) ──────────────────────
+
+const grepsearch = zoe.grepsearch;
+const greppopup = zoe.greppopup;
+const glyphwire = @import("glyphwire");
+const grep_syntax = @import("applib").syntax;
+
+fn expectArgv(got: []const []const u8, want: []const []const u8) !void {
+    try testz.expectEqual(got.len, want.len);
+    for (got, want) |g, w| try testz.expectEqualStr(g, w);
+}
+
+pub fn grepArgvDefaultsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const a = try grepsearch.argv(alloc, "foo", .{}, &.{});
+    defer alloc.free(a);
+    try expectArgv(a, &.{ "rg", "--json", "--smart-case", "--sort", "path", "--", "foo" });
+}
+
+pub fn grepArgvOptionsAndPathsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    // A pattern starting with `-` stays a pattern: it comes after `--`.
+    const a = try grepsearch.argv(alloc, "-x", .{ .fixed = true, .case = .insensitive }, &.{ "/a", "/b" });
+    defer alloc.free(a);
+    try expectArgv(a, &.{ "rg", "--json", "--ignore-case", "--fixed-strings", "--sort", "path", "--", "-x", "/a", "/b" });
+}
+
+pub fn grepCaseCyclesTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqual(grepsearch.Case.smart.next(), .sensitive);
+    try testz.expectEqual(grepsearch.Case.sensitive.next(), .insensitive);
+    try testz.expectEqual(grepsearch.Case.insensitive.next(), .smart);
+}
+
+pub fn grepResultsRowPerMatchLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var p = grepsearch.rg.Parser.init(alloc, null);
+    defer p.deinit();
+    const lines = [_][]const u8{
+        \\{"type":"begin","data":{"path":{"text":"a.zig"}}}
+        ,
+        \\{"type":"match","data":{"path":{"text":"a.zig"},"lines":{"text":"  const foo = 1;\n"},"line_number":3,"submatches":[{"match":{"text":"foo"},"start":8,"end":11}]}}
+        ,
+        \\{"type":"match","data":{"path":{"text":"a.zig"},"lines":{"text":"foo()\n"},"line_number":9,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+        ,
+        \\{"type":"end","data":{"path":{"text":"a.zig"}}}
+        ,
+        \\{"type":"begin","data":{"path":{"text":"b.zig"}}}
+        ,
+        \\{"type":"match","data":{"path":{"text":"b.zig"},"lines":{"text":"x foo\n"},"line_number":1,"submatches":[{"match":{"text":"foo"},"start":2,"end":5}]}}
+        ,
+        \\{"type":"end","data":{"path":{"text":"b.zig"}}}
+    };
+    for (lines) |l| try p.feedLine(l);
+    try p.finish();
+    const files = try p.take();
+    defer alloc.free(files);
+
+    var r: grepsearch.Results = .{};
+    defer r.deinit(alloc);
+    try r.append(alloc, files);
+    try testz.expectEqual(r.count(), 3);
+    const h1 = r.hit(1).?;
+    try testz.expectEqualStr(h1.path, "a.zig");
+    try testz.expectEqual(h1.line.number, 9);
+    const h2 = r.hit(2).?;
+    try testz.expectEqualStr(h2.path, "b.zig");
+    try testz.expectTrue(r.hit(3) == null);
+
+    r.clear(alloc);
+    try testz.expectEqual(r.count(), 0);
+}
+
+pub fn grepDisplayPathTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqualStr(greppopup.displayPath("/w/src/a.zig", "/w"), "src/a.zig");
+    try testz.expectEqualStr(greppopup.displayPath("src/a.zig", "/w"), "src/a.zig");
+    // A sibling sharing the prefix isn't under it.
+    try testz.expectEqualStr(greppopup.displayPath("/wx/a.zig", "/w"), "/wx/a.zig");
+}
+
+/// The text of `runs`, joined.
+fn joinRuns(alloc: std.mem.Allocator, runs: []const glyphwire.client.Client.Span) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (runs) |r| try out.appendSlice(alloc, r.text);
+    return out.toOwnedSlice(alloc);
+}
+
+pub fn grepPreviewRunsExpandTabsAndMarkMatchesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var runs: std.ArrayList(glyphwire.client.Client.Span) = .empty;
+    defer runs.deinit(alloc);
+
+    const red = glyphwire.Color.role(.diag_error);
+    const fg = glyphwire.Color.role(.fg);
+    const mbg = glyphwire.Color.role(.match_bg);
+    // `\tfoo bar`: a keyword span over `foo`, the match over `bar`.
+    const spans = [_]grep_syntax.Span{.{ .start = 1, .end = 4, .color = red }};
+    const matches = [_]grepsearch.rg.Range{.{ .start = 5, .end = 8 }};
+    try greppopup.previewRuns(alloc, arena.allocator(), "\tfoo bar", &spans, &matches, 4, fg, mbg, &runs);
+
+    const text = try joinRuns(alloc, runs.items);
+    defer alloc.free(text);
+    try testz.expectEqualStr(text, "    foo bar");
+    try testz.expectEqual(runs.items.len, 4);
+    try testz.expectTrue(runs.items[1].fg.?.eql(red));
+    try testz.expectEqualStr(runs.items[3].text, "bar");
+    try testz.expectTrue(runs.items[3].bg.?.eql(mbg));
+    try testz.expectTrue(runs.items[2].bg == null);
+}
+
+pub fn grepPreviewRunsDrawControlBytesAsSpacesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var runs: std.ArrayList(glyphwire.client.Client.Span) = .empty;
+    defer runs.deinit(alloc);
+    const fg = glyphwire.Color.role(.fg);
+    try greppopup.previewRuns(alloc, arena.allocator(), "a\x01b", &.{}, &.{}, 4, fg, fg, &runs);
+    const text = try joinRuns(alloc, runs.items);
+    defer alloc.free(text);
+    try testz.expectEqualStr(text, "a b");
+}
+
+/// The background search end to end: real ripgrep, its reader thread,
+/// results taken until done. Skipped without `rg` on PATH.
+pub fn grepSearchRunsRipgrepTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    const dir = try std.fmt.allocPrint(alloc, "/tmp/zoe-grep-test-{d}", .{std.Thread.getCurrentId()});
+    defer alloc.free(dir);
+    const cwd = std.Io.Dir.cwd();
+    cwd.deleteTree(io, dir) catch {};
+    try cwd.createDirPath(io, dir);
+    defer cwd.deleteTree(io, dir) catch {};
+    const a_path = try std.fmt.allocPrint(alloc, "{s}/a.txt", .{dir});
+    defer alloc.free(a_path);
+    const b_path = try std.fmt.allocPrint(alloc, "{s}/b.txt", .{dir});
+    defer alloc.free(b_path);
+    try cwd.writeFile(io, .{ .sub_path = a_path, .data = "one needle\ntwo\nNeedle three\n" });
+    try cwd.writeFile(io, .{ .sub_path = b_path, .data = "no match\n" });
+
+    var s = grepsearch.Search.init(alloc, io, null);
+    defer s.deinit();
+    s.start("needle", .{}, dir, &.{}) catch |err| switch (err) {
+        error.RipgrepMissing => return,
+        else => return err,
+    };
+    var r: grepsearch.Results = .{};
+    defer r.deinit(alloc);
+    // Polled: there is no run loop for the reader to wake.
+    var spins: usize = 0;
+    while (spins < 2000) : (spins += 1) {
+        const t = try s.take();
+        defer alloc.free(t.files);
+        try r.append(alloc, t.files);
+        if (t.done) break;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testz.expectFalse(s.running());
+    // Smart case: lowercase matches both.
+    try testz.expectEqual(r.count(), 2);
+    try testz.expectEqualStr(r.hit(0).?.path, "a.txt");
+    try testz.expectEqual(r.hit(1).?.line.number, 3);
+
+    // A run cancelled mid-way leaves nothing running.
+    try s.start("needle", .{ .case = .sensitive }, dir, &.{});
+    s.cancel();
+    try testz.expectFalse(s.running());
+}
