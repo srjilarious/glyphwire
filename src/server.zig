@@ -290,6 +290,14 @@ threadlocal var session_held: bool = false;
 /// How many locks ranked below `ctx_mutex` this thread holds.
 threadlocal var below_session: u32 = 0;
 
+/// A `serveForever` connection thread and whether it has finished, so
+/// the accept loop can join it without blocking. Heap-allocated so the
+/// thread can flag itself before `connection_threads` is next touched.
+const ConnThread = struct {
+    thread: std.Thread,
+    done: std.atomic.Value(bool) = .init(false),
+};
+
 /// Marks a lock ranked below `ctx_mutex` as taken on this thread, so a
 /// `lockSession` under it fails its assertion instead of deadlocking
 /// against a dispatcher holding the two the other way round. Pair with
@@ -380,12 +388,19 @@ pub const Server = struct {
     /// joining threads while holding the same lock a thread needs to reach
     /// `unregisterConnection` would deadlock.
     threads_mutex: std.Io.Mutex = .init,
-    /// One handle per `serveConnectionThread` spawned by `serveForever`.
-    /// Not touched by `acceptOne`/`serveOne`-style tests (their caller
-    /// already owns and joins those threads directly) -- only `serveForever`
-    /// spawns threads this struct itself is responsible for reaping. See
-    /// `deinit`.
-    connection_threads: std.ArrayList(std.Thread) = .empty,
+    /// One entry per `serveConnectionThread` spawned by `serveForever`
+    /// that hasn't been joined yet. Not touched by `acceptOne`/`serveOne`-
+    /// style tests (their caller already owns and joins those threads
+    /// directly) -- only `serveForever` spawns threads this struct itself
+    /// is responsible for reaping.
+    ///
+    /// Finished threads are joined as the loop goes (`reapLocked`, before
+    /// each new one is recorded), not only in `deinit`: glyphwire-host
+    /// never reaches `deinit`, and an unjoined pthread keeps its stack
+    /// mapped. Every `gw-ls` opens two connections, so a window kept for
+    /// days would pile up thousands of dead stacks until `vm.max_map_count`
+    /// made the next `Thread.spawn` fail.
+    connection_threads: std.ArrayList(*ConnThread) = .empty,
     /// Source of `Connection.id` values -- a plain monotonic counter,
     /// bumped once per accepted connection. Starts at 1 so 0 is never a
     /// live connection id. Atomic because `serveForever` accepts on one
@@ -481,7 +496,10 @@ pub const Server = struct {
     /// (a genuine bug, not something to paper over).
     pub fn deinit(self: *Server, alloc: std.mem.Allocator) void {
         self.threads_mutex.lockUncancelable(self.io);
-        for (self.connection_threads.items) |t| t.join();
+        for (self.connection_threads.items) |ct| {
+            ct.thread.join();
+            alloc.destroy(ct);
+        }
         self.connection_threads.deinit(alloc);
         self.threads_mutex.unlock(self.io);
 
@@ -506,11 +524,57 @@ pub const Server = struct {
                 if (err == error.SocketNotListening and self.stopping.load(.acquire)) return;
                 return err;
             };
-            const t = try std.Thread.spawn(.{}, serveConnectionThread, .{ self, alloc, ConnStream{ .net = stream } });
-            self.threads_mutex.lockUncancelable(self.io);
-            try self.connection_threads.append(alloc, t);
-            self.threads_mutex.unlock(self.io);
+            self.startConnectionThread(alloc, stream) catch |err| {
+                // One connection we couldn't take on is that client's
+                // problem, not a reason to stop serving everyone else.
+                std.log.err("glyphwire: could not start a connection thread: {t}", .{err});
+                var s = stream;
+                s.close(self.io);
+            };
         }
+    }
+
+    /// Spawns the thread serving `stream` and records it, joining any
+    /// recorded thread that has finished first.
+    fn startConnectionThread(self: *Server, alloc: std.mem.Allocator, stream: std.Io.net.Stream) !void {
+        const ct = try alloc.create(ConnThread);
+        errdefer alloc.destroy(ct);
+        self.threads_mutex.lockUncancelable(self.io);
+        defer self.threads_mutex.unlock(self.io);
+        self.reapLocked(alloc);
+        // Room first, so a failed append can't leave a running thread
+        // that nothing will ever join.
+        try self.connection_threads.ensureUnusedCapacity(alloc, 1);
+        // `done` is set before the spawn: a connection that closes at
+        // once may flag it before `spawn` has even returned.
+        ct.* = .{ .thread = undefined };
+        ct.thread = try std.Thread.spawn(.{}, serveConnectionThread, .{ self, alloc, ConnStream{ .net = stream }, ct });
+        self.connection_threads.appendAssumeCapacity(ct);
+    }
+
+    /// Joins and forgets every recorded connection thread that has
+    /// finished. The join returns at once: `done` is the thread's last
+    /// store before it exits. Caller holds `threads_mutex`.
+    fn reapLocked(self: *Server, alloc: std.mem.Allocator) void {
+        var i: usize = 0;
+        while (i < self.connection_threads.items.len) {
+            const ct = self.connection_threads.items[i];
+            if (ct.done.load(.acquire)) {
+                ct.thread.join();
+                alloc.destroy(ct);
+                _ = self.connection_threads.swapRemove(i);
+            } else i += 1;
+        }
+    }
+
+    /// How many connection threads are recorded and not yet joined, after
+    /// joining the finished ones. For tests: it should track the number
+    /// of connections still open, not the number ever accepted.
+    pub fn liveConnectionThreads(self: *Server, alloc: std.mem.Allocator) usize {
+        self.threads_mutex.lockUncancelable(self.io);
+        defer self.threads_mutex.unlock(self.io);
+        self.reapLocked(alloc);
+        return self.connection_threads.items.len;
     }
 
     /// Makes `serveForever` return, waking it out of a blocked `accept`.
@@ -529,10 +593,13 @@ pub const Server = struct {
         listening.shutdown(self.io, .both) catch {};
     }
 
-    fn serveConnectionThread(self: *Server, alloc: std.mem.Allocator, stream: ConnStream) void {
+    fn serveConnectionThread(self: *Server, alloc: std.mem.Allocator, stream: ConnStream, ct: *ConnThread) void {
         self.serveConnection(alloc, stream, null) catch |err| {
             std.log.err("glyphwire connection error: {t}", .{err});
         };
+        // Last: past this the thread touches nothing of ours, so the
+        // reaper may join it and free `ct`.
+        ct.done.store(true, .release);
     }
 
     /// Serves one already-connected peer to completion, on the calling

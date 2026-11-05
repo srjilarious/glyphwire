@@ -1909,3 +1909,43 @@ pub fn aClientPastTheQueueBoundIsDisconnectedTest(io: std.Io, alloc: std.mem.All
     }
     try testz.expectEqual(connectionCount(&srv), 0);
 }
+
+/// Review G1: `serveForever` joins a connection's thread once the peer
+/// has gone, instead of keeping every thread ever spawned until `deinit`
+/// (which glyphwire-host never reaches). After many short connections,
+/// the recorded threads come back down to the ones still open.
+pub fn serveForeverReapsFinishedConnectionThreadsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 5, 0);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-reap-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
+
+    for (0..40) |_| {
+        var c = try glyphwire.Client.connect(io, alloc, socket_path);
+        // A round trip, so the server thread really served it.
+        _ = try c.getRevision();
+        c.deinit();
+    }
+
+    // One left open: it must stay recorded while its peer is there.
+    var kept = try glyphwire.Client.connect(io, alloc, socket_path);
+    defer kept.deinit();
+    _ = try kept.getRevision();
+
+    // The closed ones' threads finish on their own schedule; give them
+    // up to two seconds.
+    var live = srv.liveConnectionThreads(alloc);
+    var waited: usize = 0;
+    while (live > 1 and waited < 200) : (waited += 1) {
+        std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+        live = srv.liveConnectionThreads(alloc);
+    }
+    try testz.expectEqual(live, 1);
+}
