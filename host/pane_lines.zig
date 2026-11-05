@@ -37,7 +37,7 @@ pub const line_px_max: f32 = 8;
 
 pub const glow_px_default: f32 = 6;
 pub const glow_px_min: f32 = 1;
-pub const glow_px_max: f32 = 32;
+pub const glow_px_max: f32 = 128;
 
 /// The glow's opacity against the line, before the fade.
 pub const glow_peak_alpha: f32 = 0.55;
@@ -201,10 +201,9 @@ fn segment(b: dividers.Line, pane: CellRect) ?Segment {
 /// `outward` past the line, over the band's far half and into the
 /// neighbouring pane. Inward stops halfway across the pane.
 ///
-/// Along its side a strip runs out to the lines of the neighbouring
-/// sides where those glow too, so the glow follows the lines into the
-/// corners. Inward strips along the top and bottom are mitred there, so
-/// a corner isn't painted twice.
+/// The strips form concentric frames, so where two glowing sides meet
+/// at a corner the glow turns the corner with them, mitred, and no
+/// pixel is painted twice.
 pub fn glow(
     alloc: std.mem.Allocator,
     bands: []const dividers.Line,
@@ -217,7 +216,6 @@ pub fn glow(
 ) !void {
     out.clearRetainingCapacity();
     if (dir == .none) return;
-    const p = grid.rectPx(pane);
     // The rect inside the lines: each side's line lies just outside it.
     const r = ring(pane, grid, line_px);
     const in_l = r.x + line_px;
@@ -225,73 +223,100 @@ pub fn glow(
     const in_r = r.x + r.w - line_px;
     const in_b = r.y + r.h - line_px;
 
-    // Which sides glow at all, and whether a glowing left/right side
-    // reaches the pane's top or bottom corner, for the mitre.
-    var glows = struct { top: bool = false, bottom: bool = false, left: bool = false, right: bool = false }{};
-    var corner = struct { tl: bool = false, tr: bool = false, bl: bool = false, br: bool = false }{};
+    // Which sides glow up to each pane corner, so the strips there can
+    // run into the corner and meet: `tl.v` is the left side reaching
+    // the top-left corner, `tl.h` the top side reaching it.
+    const Corner = struct { h: bool = false, v: bool = false };
+    var tl: Corner = .{};
+    var tr: Corner = .{};
+    var bl: Corner = .{};
+    var br: Corner = .{};
     for (bands) |b| {
         const s = segment(b, pane) orelse continue;
-        const at_top = s.start == pane.row;
-        const at_bottom = s.end == pane.row + pane.rows;
         switch (s.side) {
-            .top => glows.top = true,
-            .bottom => glows.bottom = true,
-            .left => {
-                glows.left = true;
-                corner.tl = corner.tl or at_top;
-                corner.bl = corner.bl or at_bottom;
+            .left, .right => {
+                const at_top = s.start == pane.row;
+                const at_bottom = s.end == pane.row + pane.rows;
+                if (s.side == .left) {
+                    tl.v = tl.v or at_top;
+                    bl.v = bl.v or at_bottom;
+                } else {
+                    tr.v = tr.v or at_top;
+                    br.v = br.v or at_bottom;
+                }
             },
-            .right => {
-                glows.right = true;
-                corner.tr = corner.tr or at_top;
-                corner.br = corner.br or at_bottom;
+            .top, .bottom => {
+                const at_left = s.start == pane.col;
+                const at_right = s.end == pane.col + pane.cols;
+                if (s.side == .top) {
+                    tl.h = tl.h or at_left;
+                    tr.h = tr.h or at_right;
+                } else {
+                    bl.h = bl.h or at_left;
+                    br.h = br.h or at_right;
+                }
             },
         }
     }
 
-    for (bands) |b| {
-        const s = segment(b, pane) orelse continue;
-        const vertical_side = s.side == .left or s.side == .right;
-        const depth_limit: f32 = switch (dir) {
-            .outward => glow_px,
-            .inward => if (vertical_side) @floor((in_r - in_l) / 2) else @floor((in_b - in_t) / 2),
+    // Inward stops halfway across the pane, where the strips from
+    // opposite sides would meet.
+    const depth_max: f32 = switch (dir) {
+        .outward => @ceil(glow_px),
+        .inward => @min(@ceil(glow_px), @floor(@min(in_r - in_l, in_b - in_t) / 2)),
+        .none => unreachable,
+    };
+    const depth: usize = @intFromFloat(@max(0, depth_max));
+
+    // Each depth is one 1px frame round the pane: outward ones grow past
+    // the lines, inward ones shrink inside them. A side's strip lies on
+    // its edge of the frame. Where the side next to it glows into the
+    // same corner, the two strips run on into that corner and meet
+    // there, mitred: the left/right strip owns the corner pixel and the
+    // top/bottom one stops a pixel short of it. Where it doesn't, the
+    // strip stops at its segment's end.
+    for (0..depth) |i_usize| {
+        const i: f32 = @floatFromInt(i_usize);
+        const a = falloff(i, glow_px);
+        if (a <= 0) break;
+        const frame: RectPx = switch (dir) {
+            .outward => blk: {
+                const o = line_px + i + 1;
+                break :blk .{ .x = in_l - o, .y = in_t - o, .w = in_r - in_l + 2 * o, .h = in_b - in_t + 2 * o };
+            },
+            .inward => .{ .x = in_l + i, .y = in_t + i, .w = in_r - in_l - 2 * i, .h = in_b - in_t - 2 * i },
             .none => unreachable,
         };
-        const depth: usize = @intFromFloat(@max(0, @min(@ceil(glow_px), depth_limit)));
+        const f_r = frame.x + frame.w;
+        const f_b = frame.y + frame.h;
 
-        // The strip's extent along its side: the segment's cells, out to
-        // the neighbouring sides' lines at a pane corner they glow along,
-        // or to the pane's own edge where they don't.
-        const at_lo = if (vertical_side) s.start == pane.row else s.start == pane.col;
-        const at_hi = if (vertical_side) s.end == pane.row + pane.rows else s.end == pane.col + pane.cols;
-        const lo_glows = if (vertical_side) glows.top else glows.left;
-        const hi_glows = if (vertical_side) glows.bottom else glows.right;
-        const cell = if (vertical_side) grid.cell_h else grid.cell_w;
-        const base = if (vertical_side) grid.y else grid.x;
-        var along0 = base + @as(f32, @floatFromInt(s.start)) * cell;
-        var along1 = base + @as(f32, @floatFromInt(s.end)) * cell;
-        if (at_lo) along0 = if (lo_glows) (if (vertical_side) in_t else in_l) else (if (vertical_side) p.y else p.x);
-        if (at_hi) along1 = if (hi_glows) (if (vertical_side) in_b else in_r) else (if (vertical_side) p.y + p.h else p.x + p.w);
-
-        for (0..depth) |i_usize| {
-            const i: f32 = @floatFromInt(i_usize);
-            const a = falloff(i, glow_px);
-            if (a <= 0) break;
-            var lo = along0;
-            var hi = along1;
-            if (dir == .inward and !vertical_side) {
-                const left_glows = if (s.side == .top) corner.tl else corner.bl;
-                const right_glows = if (s.side == .top) corner.tr else corner.br;
-                if (at_lo and left_glows) lo += i + 1;
-                if (at_hi and right_glows) hi -= i + 1;
-            }
-            if (hi <= lo) continue;
+        for (bands) |b| {
+            const s = segment(b, pane) orelse continue;
+            const start: f32 = @floatFromInt(s.start);
+            const end: f32 = @floatFromInt(s.end);
             const rect: RectPx = switch (s.side) {
-                .right => .{ .x = if (dir == .outward) in_r + line_px + i else in_r - 1 - i, .y = lo, .w = 1, .h = hi - lo },
-                .left => .{ .x = if (dir == .outward) in_l - line_px - 1 - i else in_l + i, .y = lo, .w = 1, .h = hi - lo },
-                .bottom => .{ .x = lo, .y = if (dir == .outward) in_b + line_px + i else in_b - 1 - i, .w = hi - lo, .h = 1 },
-                .top => .{ .x = lo, .y = if (dir == .outward) in_t - line_px - 1 - i else in_t + i, .w = hi - lo, .h = 1 },
+                .left, .right => blk: {
+                    const lo_c = if (s.side == .left) tl else tr;
+                    const hi_c = if (s.side == .left) bl else br;
+                    const at_top = s.start == pane.row;
+                    const at_bottom = s.end == pane.row + pane.rows;
+                    const lo = if (at_top and lo_c.h) frame.y else grid.y + start * grid.cell_h;
+                    const hi = if (at_bottom and hi_c.h) f_b else grid.y + end * grid.cell_h;
+                    const x = if (s.side == .left) frame.x else f_r - 1;
+                    break :blk .{ .x = x, .y = lo, .w = 1, .h = hi - lo };
+                },
+                .top, .bottom => blk: {
+                    const lo_c = if (s.side == .top) tl else bl;
+                    const hi_c = if (s.side == .top) tr else br;
+                    const at_left = s.start == pane.col;
+                    const at_right = s.end == pane.col + pane.cols;
+                    const lo = if (at_left and lo_c.v) frame.x + 1 else grid.x + start * grid.cell_w;
+                    const hi = if (at_right and hi_c.v) f_r - 1 else grid.x + end * grid.cell_w;
+                    const y = if (s.side == .top) frame.y else f_b - 1;
+                    break :blk .{ .x = lo, .y = y, .w = hi - lo, .h = 1 };
+                },
             };
+            if (rect.w <= 0 or rect.h <= 0) continue;
             try out.append(alloc, .{ .rect = rect, .alpha = a });
         }
     }

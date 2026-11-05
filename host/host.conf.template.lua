@@ -181,7 +181,7 @@
 --     -- against the divider line: "none", "outward" (fading away from
 --     -- the pane, over the neighbour's edge), or "inward" (fading
 --     -- toward the pane, over its own edge). pane_focus_glow_px is how
---     -- far it reaches, clamped to 1..32. Works with any divider
+--     -- far it reaches, clamped to 1..128. Works with any divider
 --     -- style, best with "line".
 --     pane_focus_glow = "none",
 --     pane_focus_glow_px = 6,

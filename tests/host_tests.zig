@@ -1449,27 +1449,33 @@ pub fn paneLinesOutwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) 
     var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
     defer out.deinit(alloc);
     try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .outward, 6, &out);
+    // One frame per depth, each a left strip then a bottom strip.
     try testz.expectEqual(out.items.len, 12);
     var prev_alpha: f32 = 1;
     for (out.items, 0..) |st, n| {
-        const i: f32 = @floatFromInt(n % 6);
-        if (n % 6 == 0) prev_alpha = 1;
-        if (st.rect.w == 1) {
+        const i: f32 = @floatFromInt(n / 2);
+        if (n % 2 == 0) {
             // The vertical line is x 104; the first strip is 103.
             try testz.expectEqual(st.rect.x, 103 - i);
+            try testz.expectEqual(st.rect.w, 1);
+            // The window's top: no glowing side up there to meet.
             try testz.expectEqual(st.rect.y, 0);
-            // Down to the horizontal line (y 189), which glows too.
-            try testz.expectEqual(st.rect.h, 189);
+            // Past the horizontal line (y 189) into the corner, down to
+            // this frame's bottom strip at 190 + i, which it owns.
+            try testz.expectEqual(st.rect.y + st.rect.h, 191 + i);
+            // Each frame is fainter than the one nearer the line.
+            try testz.expectTrue(st.alpha > 0 and st.alpha < prev_alpha);
+            prev_alpha = st.alpha;
         } else {
             // The horizontal line is y 189; the first strip is 190.
             try testz.expectEqual(st.rect.y, 190 + i);
-            // From the vertical line's inner edge to the window's side.
-            try testz.expectEqual(st.rect.x, 105);
+            try testz.expectEqual(st.rect.h, 1);
+            // From just right of this frame's left strip (the mitre) to
+            // the window's side.
+            try testz.expectEqual(st.rect.x, 104 - i);
             try testz.expectEqual(st.rect.x + st.rect.w, 300);
+            try testz.expectEqual(st.alpha, prev_alpha);
         }
-        // Each strip is fainter than the one nearer the line.
-        try testz.expectTrue(st.alpha > 0 and st.alpha < prev_alpha);
-        prev_alpha = st.alpha;
     }
     // No glow at all with it turned off.
     try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .none, 6, &out);
@@ -1485,9 +1491,12 @@ pub fn paneLinesInwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) !
     try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .inward, 6, &out);
     try testz.expectEqual(out.items.len, 12);
     for (out.items, 0..) |st, n| {
-        const i: f32 = @floatFromInt(n % 6);
-        if (st.rect.w == 1) {
+        const i: f32 = @floatFromInt(n / 2);
+        if (n % 2 == 0) {
             try testz.expectEqual(st.rect.x, 105 + i);
+            try testz.expectEqual(st.rect.y, 0);
+            // Down to this frame's bottom edge, owning the corner pixel.
+            try testz.expectEqual(st.rect.y + st.rect.h, 189 - i);
         } else {
             try testz.expectEqual(st.rect.y, 188 - i);
             try testz.expectEqual(st.rect.x, 106 + i);
