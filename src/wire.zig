@@ -15,7 +15,23 @@ pub const FrameError = error{
     /// A connection opened with `0xc1` but not the rest of
     /// `msgpack_preamble`.
     BadPreamble,
+    /// A frame (or a JSON image payload) declared more bytes than the
+    /// decoder's `max_frame_bytes`, or a JSON header ran past
+    /// `max_header_bytes` without ending. The stream can't be resynced
+    /// after that, so the connection has to go.
+    FrameTooLarge,
 };
+
+/// What a server decoder takes as the most bytes one frame may carry:
+/// 128 MiB, above any image file a client sends with `load_image` (the
+/// largest legitimate frame). Without a cap a peer's length prefix alone
+/// (up to 4 GiB on MessagePack) decided how much the host buffered.
+pub const server_max_frame_bytes: usize = 128 * 1024 * 1024;
+
+/// How long a JSON frame's header may get before its blank line, on a
+/// decoder with a `max_frame_bytes` (a server's): every
+/// header glyphwire writes is one `Content-Length` line.
+pub const max_header_bytes: usize = 4096;
 
 /// How one connection's bodies are encoded and framed, fixed for its
 /// lifetime. `json`: JSON-RPC bodies under `Content-Length` headers (the
@@ -90,6 +106,12 @@ pub const FrameDecoder = struct {
     /// Decide `format` from the connection's opening bytes on the first
     /// `next`, consuming the MessagePack preamble if that's what they are.
     detect: bool = false,
+    /// The most bytes one frame's body (or a `takeRaw` / `readRaw`
+    /// payload) may declare; past it `next` fails with `FrameTooLarge`
+    /// before buffering the body. Null for no limit, which is what a
+    /// client reading its own host, or zoe reading a language server,
+    /// uses; the server sets `server_max_frame_bytes`.
+    max_frame_bytes: ?usize = null,
 
     pub fn deinit(self: *FrameDecoder, alloc: std.mem.Allocator) void {
         self.buf.deinit(alloc);
@@ -118,11 +140,16 @@ pub const FrameDecoder = struct {
         }
         if (self.format == .msgpack) return self.nextLengthPrefixed(alloc);
 
-        const header_end = std.mem.indexOf(u8, self.buf.items, "\r\n\r\n") orelse return null;
+        const header_end = std.mem.indexOf(u8, self.buf.items, "\r\n\r\n") orelse {
+            if (self.max_frame_bytes != null and self.buf.items.len > max_header_bytes) return FrameError.FrameTooLarge;
+            return null;
+        };
         const content_length = try parseContentLength(self.buf.items[0..header_end]);
+        try self.checkSize(content_length);
 
         const body_start = header_end + 4;
-        const body_end = body_start + content_length;
+        // Checked: a `Content-Length` near `usize`'s max would wrap.
+        const body_end = std.math.add(usize, body_start, content_length) catch return FrameError.FrameTooLarge;
         if (self.buf.items.len < body_end) return null;
 
         const body = try alloc.dupe(u8, self.buf.items[body_start..body_end]);
@@ -133,11 +160,18 @@ pub const FrameDecoder = struct {
     fn nextLengthPrefixed(self: *FrameDecoder, alloc: std.mem.Allocator) !?[]u8 {
         if (self.buf.items.len < 4) return null;
         const len = std.mem.readInt(u32, self.buf.items[0..4], .big);
+        try self.checkSize(len);
         const end = 4 + @as(usize, len);
         if (self.buf.items.len < end) return null;
         const body = try alloc.dupe(u8, self.buf.items[4..end]);
         self.consume(end);
         return body;
+    }
+
+    fn checkSize(self: *const FrameDecoder, n: usize) FrameError!void {
+        if (self.max_frame_bytes) |max| {
+            if (n > max) return FrameError.FrameTooLarge;
+        }
     }
 
     /// Drops the first `n` buffered bytes.
@@ -156,6 +190,7 @@ pub const FrameDecoder = struct {
     /// past `n` are left in the buffer for whatever comes next (the
     /// following normal frame, or more of this payload on a later call).
     pub fn takeRaw(self: *FrameDecoder, alloc: std.mem.Allocator, n: usize) !?[]u8 {
+        try self.checkSize(n);
         if (self.buf.items.len < n) return null;
 
         const raw = try alloc.dupe(u8, self.buf.items[0..n]);

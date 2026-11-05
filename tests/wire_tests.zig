@@ -159,3 +159,55 @@ pub fn detectingDecoderRejectsABadPreambleTest(io: std.Io, alloc: std.mem.Alloca
     try decoder.feed(alloc, "\xc1XYZ");
     try testz.expectError(decoder.next(alloc), wire.FrameError.BadPreamble);
 }
+
+/// Review G3: a server decoder refuses a frame that declares more than
+/// `max_frame_bytes` as soon as the length is known, before buffering
+/// the body, on both framings; a JSON `Content-Length` near `usize`'s
+/// max no longer overflows `body_start + content_length`.
+pub fn decoderRejectsOversizeFramesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    {
+        var decoder: wire.FrameDecoder = .{ .max_frame_bytes = 16 };
+        defer decoder.deinit(alloc);
+        try decoder.feed(alloc, "Content-Length: 17\r\n\r\n");
+        try testz.expectError(decoder.next(alloc), wire.FrameError.FrameTooLarge);
+    }
+    {
+        var decoder: wire.FrameDecoder = .{ .max_frame_bytes = 16 };
+        defer decoder.deinit(alloc);
+        try decoder.feed(alloc, "Content-Length: 16\r\n\r\n0123456789abcdef");
+        const body = (try decoder.next(alloc)).?;
+        defer alloc.free(body);
+        try testz.expectEqualStr("0123456789abcdef", body);
+    }
+    {
+        // No cap, and still no overflow panic: a length whose end can't
+        // be represented is too large whatever the cap.
+        var decoder: wire.FrameDecoder = .{};
+        defer decoder.deinit(alloc);
+        try decoder.feed(alloc, "Content-Length: 18446744073709551615\r\n\r\nx");
+        try testz.expectError(decoder.next(alloc), wire.FrameError.FrameTooLarge);
+    }
+    {
+        var decoder: wire.FrameDecoder = .{ .format = .msgpack, .max_frame_bytes = 16 };
+        defer decoder.deinit(alloc);
+        try decoder.feed(alloc, &.{ 0xff, 0xff, 0xff, 0xff });
+        try testz.expectError(decoder.next(alloc), wire.FrameError.FrameTooLarge);
+    }
+    {
+        // A header that never ends is cut off too.
+        var decoder: wire.FrameDecoder = .{ .max_frame_bytes = 16 };
+        defer decoder.deinit(alloc);
+        const junk = try alloc.alloc(u8, wire.max_header_bytes + 1);
+        defer alloc.free(junk);
+        @memset(junk, 'a');
+        try decoder.feed(alloc, junk);
+        try testz.expectError(decoder.next(alloc), wire.FrameError.FrameTooLarge);
+    }
+    {
+        // The JSON image side channel's declared count is held to it.
+        var decoder: wire.FrameDecoder = .{ .max_frame_bytes = 16 };
+        defer decoder.deinit(alloc);
+        try testz.expectError(decoder.takeRaw(alloc, 17), wire.FrameError.FrameTooLarge);
+    }
+}

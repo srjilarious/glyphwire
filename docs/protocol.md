@@ -125,6 +125,12 @@ Normative rules:
 - A reader **MUST** tolerate a frame split across reads and several frames
   arriving in one read.
 
+- A host **MAY** cap a frame's size; glyphwire-host takes at most
+  128 MiB in one body and 4 KiB of header. A frame declaring more, or a
+  header that runs past the cap without its blank line, is a framing
+  error and the host closes the connection, as with a missing
+  `Content-Length`.
+
 This framing was chosen so JSON bodies never need newline-escaping and so
 a session stays debuggable with `nc -U` and `jq`.
 
@@ -151,6 +157,9 @@ Normative rules:
   arriving in one read.
 - MessagePack **ext** types and the byte `0xc1` **MUST NOT** appear inside
   a body.
+- The 128 MiB cap of section 2.2.1 applies to the byte count too; the
+  host checks it before reading the body and closes a connection that
+  exceeds it.
 
 ### 2.3 The binary side channel
 
@@ -171,7 +180,8 @@ Rules:
 - `load_image` **MUST** be sent as a request (it **MUST** carry an `id`).
   A notification-form `load_image` is a protocol error.
 - The host **MUST** consume exactly `bytes` bytes before resuming frame
-  parsing. Bytes past that count belong to the next frame.
+  parsing. Bytes past that count belong to the next frame. A `bytes` past
+  the frame cap (section 2.2.1) closes the connection.
 - A client **MUST NOT** interleave any other message between the header
   frame and the payload on the same connection.
 - `load_image` **MUST NOT** appear inside a `batch` (section 6.19).

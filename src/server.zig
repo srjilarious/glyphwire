@@ -677,7 +677,7 @@ pub const Server = struct {
             };
             self.publishRoute(&conn, route);
         }
-        var decoder: wire.FrameDecoder = .{ .detect = true };
+        var decoder: wire.FrameDecoder = .{ .detect = true, .max_frame_bytes = wire.server_max_frame_bytes };
         defer decoder.deinit(alloc);
 
         var read_buf: [4096]u8 = undefined;
