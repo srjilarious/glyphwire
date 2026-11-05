@@ -50,11 +50,14 @@
 //! and moves it there on release -- copies, with Ctrl down at that
 //! moment (`dragMove`, `drag.zig`); an Alt+drag carries the same out of
 //! the window instead (`startDrag`). The dialogs run their own nested event
-//! loop (`runDialog`), which is also what the file operations' conflict
-//! and error hooks call -- so an operation is synchronous, and a question
-//! halfway through a copy is just a dialog opened from inside it. F1's
-//! menu and its chmod/chown forms (`attrdialog.zig`) run the same way,
-//! in `runModal`.
+//! loop (`runDialog`). Copy, move, trash and delete go to the background
+//! queue (`opqueue.zig`) once confirmed, and the loop keeps running: a
+//! job's question ("target exists") waits on the job until it is
+//! answered from the Ctrl+J operations pane, or comes straight up as a
+//! dialog with `operation_questions = "dialog"`, answered through the
+//! same hooks (`hookConflict` and its fellows) a synchronous operation
+//! uses. chmod/chown, mkdir and rename stay synchronous. F1's menu and
+//! its chmod/chown forms (`attrdialog.zig`) run in `runModal`.
 //!
 //! Held modifiers are tracked (`held`) from the key and mouse events, so
 //! the key bar can show what each F-key does under them and the F1 menu
@@ -75,6 +78,8 @@ const drag_mod = @import("drag.zig");
 const tabs_mod = @import("tabs.zig");
 const session_mod = @import("session.zig");
 const sudo = @import("sudo.zig");
+const opqueue = @import("opqueue.zig");
+const opspane = @import("opspane.zig");
 const shellpanel = @import("applib").shellpanel;
 const wordsplit = @import("applib").wordsplit;
 const filetype = @import("applib").filetype;
@@ -156,6 +161,16 @@ const bg_menu = role(.popup_bg);
 const bg_menu_selected = role(.popup_selected_bg);
 const fg_menu = role(.popup_label);
 const fg_menu_dir = role(.popup_kind);
+// The operations pane: a job's progress bar, and its state in words.
+// The accent rather than a button colour: the selected row's highlight
+// is `button_focus_bg`, and a bar on it would vanish. A paused job's bar
+// is the warning colour.
+const bg_progress = role(.accent);
+const bg_progress_paused = role(.diag_warning);
+const bg_progress_empty = role(.input_bg);
+const fg_ok = role(.success);
+const fg_error = role(.message_error);
+const fg_warn = role(.diag_warning);
 const path_menu_max_rows = 10;
 const path_menu_max_cols = 48;
 
@@ -350,6 +365,16 @@ const Landing = struct {
 /// still noticed (and the panes reread) without a keystroke.
 const reap_poll_ms = 250;
 
+/// How often the bar's progress, and the operations pane when it's up,
+/// are redrawn while background jobs run. A finished job or a question
+/// wakes the loop at once (`opqueue.Waker`); this is only the progress.
+const ops_beat_ms = 250;
+
+/// The Ctrl+J operations pane's size: up to this many columns, and
+/// this many jobs before it scrolls.
+const ops_pane_max_cols = 96;
+const ops_pane_max_jobs = 8;
+
 /// How often a drag held over a pane's header or footer row scrolls it
 /// a row.
 const autoscroll_ms = 60;
@@ -511,6 +536,22 @@ pub const Ui = struct {
     /// Programs started from here (an `open_actions` reader, the F4
     /// editor) that are still running. Quitting leaves them be.
     launched: std.ArrayList(Launched) = .empty,
+    /// Every copy, move, trash and delete, run in the background
+    /// (`opqueue.zig`). Wakes the loop through `listener` when a job
+    /// finishes or has a question.
+    ops: opqueue.Queue,
+    /// Ctrl+J: the operations pane, a framed popup over the panes. Modal
+    /// while open, like the other popups: keys go to it (`opsKey`), and a
+    /// click outside closes it.
+    ops_open: bool = false,
+    ops_cursor: opspane.Cursor = .{},
+    ops_layer: glyphwire.LayerHandle,
+    /// Where the pane was last drawn, in context cells, for clicks.
+    ops_rect: struct { row: usize = 0, col: usize = 0, w: usize = 0, h: usize = 0 } = .{},
+    ops_dirty: bool = false,
+    /// F10 with jobs unfinished, and Wait picked: quit once the last one
+    /// is done.
+    quit_when_idle: bool = false,
     quit: bool = false,
 
     pub const InitOptions = struct {
@@ -619,6 +660,10 @@ pub const Ui = struct {
         const path_menu_layer = try client.createLayer(10, 1, 0);
         // The drag card rides over the panes; sized and filled per drag.
         const drag_layer = try client.createLayer(10, 1, 0);
+        // The Ctrl+J operations pane, over the panes and the panel but
+        // under the dialog layer, so a job's question asked from it
+        // comes up on top of it.
+        const ops_layer = try client.createLayer(10, 4, 0);
         // Created last so it composites over everything else, the panel
         // included: a modal question belongs on top of a shell.
         const dialog_layer = try client.createLayer(10, 5, 0);
@@ -662,6 +707,9 @@ pub const Ui = struct {
         try client.setLayerBackground(drag_layer, bg_dialog);
         try client.setLayerShadow(drag_layer, glyphwire.Shadow.dialog);
         try client.setLayerVisible(drag_layer, false);
+        try client.setLayerBackground(ops_layer, bg_dialog);
+        try client.setLayerShadow(ops_layer, glyphwire.Shadow.dialog);
+        try client.setLayerVisible(ops_layer, false);
 
         self.* = .{
             .th = th,
@@ -679,6 +727,8 @@ pub const Ui = struct {
             .dialog_layer = dialog_layer,
             .path_menu_layer = path_menu_layer,
             .drag_layer = drag_layer,
+            .ops_layer = ops_layer,
+            .ops = .init(io, alloc, .{ .ctx = listener, .wakeFn = wakeListener }),
             .finder = finder,
             .palette = palette,
             .history_popup = history_popup,
@@ -721,6 +771,10 @@ pub const Ui = struct {
 
     pub fn deinit(self: *Ui) void {
         const alloc = self.alloc;
+        // First: a job still running is cancelled and waited for (the
+        // quit dialog already asked), and its worker may be parked on a
+        // question only this side can answer -- `deinit` answers it.
+        self.ops.deinit();
         // Before the context goes: the shell draws on a layer inside it,
         // and closing its control pipe is what tells it to leave.
         self.shell.deinit();
@@ -771,14 +825,18 @@ pub const Ui = struct {
     pub fn run(self: *Ui) !void {
         while (!self.quit) {
             try self.reapLaunched();
+            const ops_busy = try self.pollOps();
+            if (self.quit) break;
             try self.flush();
             // A drag parked on a header or footer row scrolls that pane
             // for as long as it stays there, so the loop wakes on a timer
             // then rather than waiting for the pointer to move. A
             // launched program still running wakes it too, more slowly,
-            // to notice the exit.
+            // to notice the exit, and a background job to show progress.
             const timeout: std.Io.Timeout = if (self.autoScrollStep() != null)
                 .{ .duration = .{ .raw = .fromMilliseconds(autoscroll_ms), .clock = .awake } }
+            else if (ops_busy)
+                .{ .duration = .{ .raw = .fromMilliseconds(ops_beat_ms), .clock = .awake } }
             else if (self.launched.items.len > 0)
                 .{ .duration = .{ .raw = .fromMilliseconds(reap_poll_ms), .clock = .awake } }
             else
@@ -855,7 +913,7 @@ pub const Ui = struct {
             },
             // Typed text is the shell's while its panel is up -- it has
             // a line editor, and this one has type-to-find.
-            .text, .paste => |t| if (self.drag != null or self.shell.isOpen()) {} else if (self.palette.isOpen()) {
+            .text, .paste => |t| if (self.drag != null or self.shell.isOpen() or self.ops_open) {} else if (self.palette.isOpen()) {
                 try self.palette.text(t.text);
             } else if (self.history_popup.isOpen()) {
                 try self.history_popup.text(t.text);
@@ -964,6 +1022,7 @@ pub const Ui = struct {
         }
 
         self.clearMessage();
+        if (self.ops_open) return self.opsKey(k);
         if (self.palette.isOpen()) return self.paletteKey(k);
         if (self.history_popup.isOpen()) return self.historyKey(k);
         if (self.finder.isOpen()) return self.finderKey(k);
@@ -1144,7 +1203,8 @@ pub const Ui = struct {
             .toggleView => p.view = if (p.view == .small) .large else .small,
             .toggleHidden => p.setShowHidden(!p.show_hidden) catch |err| try self.setMessage("reread failed: {t}", .{err}),
             .refresh => try self.reloadBoth(),
-            .quit => self.quit = true,
+            .operations => try self.toggleOps(),
+            .quit => try self.requestQuit(),
         }
         self.markDirty(i, dirtyFor(action));
         self.bar_dirty = true;
@@ -1415,14 +1475,17 @@ pub const Ui = struct {
     fn openFile(self: *Ui, path: []const u8) !void {
         const user = try self.cfg.openActions(self.alloc);
         defer self.alloc.free(user);
-        const template = openaction.resolve(user, path) orelse return self.openExternal(path);
+        const action = openaction.resolveAction(user, path) orelse return self.openExternal(path);
 
         var argv_buf: [openaction.max_args][]const u8 = undefined;
-        const argv = openaction.buildArgv(&argv_buf, template, path) catch |err| {
-            try self.setMessage("open_actions \"{s}\": {t}", .{ template, err });
+        const argv = openaction.buildCommand(&argv_buf, action.command, path, action.terminal) catch |err| {
+            try self.setMessage("open_actions \"{s}\": {t}", .{ action.command, err });
             return;
         };
-        try self.runInSession(argv, self.startDir(path));
+        // Named in the bar for the program, not for the gw-shell that
+        // gives a terminal one its screen.
+        const name = argv[if (action.terminal) openaction.terminal_prefix.len else 0];
+        try self.runInSessionAs(argv, name, null, self.startDir(path), null);
     }
 
     /// Starts a glyphwire client without waiting for it. The child
@@ -1626,12 +1689,21 @@ pub const Ui = struct {
     /// on `land` when it exits (see `runInSessionAs`).
     fn openInEditor(self: *Ui, path: []const u8, as_root: bool, land: ?Landing) !void {
         const template = self.cfg.editorCommand();
-        if (as_root) return self.editAsRoot(template, path, land);
+        const terminal = self.cfg.editor_terminal;
+        if (as_root) {
+            // sudoedit runs `SUDO_EDITOR` with the copy appended, so a
+            // terminal editor goes in behind gw-shell's prefix there too.
+            if (!terminal) return self.editAsRoot(template, path, land);
+            const prefixed = try std.mem.join(self.alloc, " ", &(openaction.terminal_prefix ++ [_][]const u8{template}));
+            defer self.alloc.free(prefixed);
+            return self.editAsRoot(prefixed, path, land);
+        }
         var argv_buf: [openaction.max_args][]const u8 = undefined;
-        const argv = openaction.buildArgv(&argv_buf, template, path) catch |err| {
+        const argv = openaction.buildCommand(&argv_buf, template, path, terminal) catch |err| {
             return self.setMessage("editor \"{s}\": {t}", .{ template, err });
         };
-        try self.runInSessionAs(argv, argv[0], null, self.startDir(path), land);
+        const name = argv[if (terminal) openaction.terminal_prefix.len else 0];
+        try self.runInSessionAs(argv, name, null, self.startDir(path), land);
     }
 
     /// sudoedit: sudo copies `path` somewhere you can write, runs the
@@ -2234,6 +2306,7 @@ pub const Ui = struct {
             if (m.button == .left and self.finder.click(m.cell) == .accept) try self.acceptFinder();
             return;
         }
+        if (self.ops_open) return self.opsClick(m);
         const left = m.button == .left;
         const right = m.button == .right;
         const middle = m.button == .middle;
@@ -2499,10 +2572,10 @@ pub const Ui = struct {
         defer self.alloc.free(sources);
         try self.hideDrag();
 
-        const result = self.runOperation(.{ .kind = kind, .sources = sources, .dest = dest });
-        if (!result.cancelled and result.failed == 0) self.panes[d.src_pane].unmarkAll();
-        try self.reloadBoth();
-        try self.reportResult(kind, result);
+        if (try self.submitOp(.{ .kind = kind, .sources = sources, .dest = dest, .from = self.panes[d.src_pane].path })) {
+            self.panes[d.src_pane].unmarkAll();
+            self.markDirty(d.src_pane, .full);
+        }
     }
 
     /// Calls a drag off: nothing moves.
@@ -2645,10 +2718,41 @@ pub const Ui = struct {
         const dest = try self.resolveTyped(src.path, d.inputText());
         defer self.alloc.free(dest);
 
-        const result = (try self.runOperationAs(.{ .kind = kind, .sources = sel, .dest = dest }, as_root)) orelse return;
-        if (!result.cancelled and result.failed == 0) src.unmarkAll();
-        try self.reloadBoth();
-        try self.reportResult(kind, result);
+        if (!try self.submitOp(.{ .kind = kind, .sources = sel, .dest = dest, .as_root = as_root, .from = src.path })) return;
+        // Handed over: the marks have done their job, and leaving them
+        // would make the next F5 copy the same files again.
+        src.unmarkAll();
+    }
+
+    /// Puts a confirmed operation on the background queue. A root one
+    /// asks for sudo's password first, here, while the user is looking;
+    /// false when that was cancelled or refused (the bar says which).
+    /// The job's result is reported, and the panes reread, when it
+    /// finishes (`pollOps`).
+    fn submitOp(self: *Ui, spec: opqueue.Spec) !bool {
+        var s = spec;
+        var exe: ?[]u8 = null;
+        defer if (exe) |e| self.alloc.free(e);
+        if (s.as_root) {
+            if (!try self.sudoAuthorize()) return false;
+            exe = try std.process.executablePathAlloc(self.io, self.alloc);
+            s.exe = exe.?;
+        }
+        const job = self.ops.submit(s) catch |err| {
+            try self.setMessage("{s}: couldn't queue it ({t})", .{ s.kind.label(), err });
+            return false;
+        };
+        var buf: [256]u8 = undefined;
+        const what = job.describe(&buf);
+        const c = self.ops.counts();
+        if (c.unfinished() > 1) {
+            var kbuf: [48]u8 = undefined;
+            const key = if (self.keymap.chordFor(.operations)) |chord| chord.format(&kbuf) else "";
+            try self.setMessage("queued: {s} ({d} waiting; {s} shows them)", .{ what, c.unfinished() - 1, key });
+        }
+        self.bar_dirty = true;
+        self.ops_dirty = self.ops_open;
+        return true;
     }
 
     /// F8: move the selection to the trash after a yes/no. Yes is the
@@ -2680,9 +2784,7 @@ pub const Ui = struct {
             .uid = trash_mod.currentUid(),
         };
 
-        const result = self.runOperation(.{ .kind = .trash, .sources = sel, .trash = opts });
-        try self.reloadBoth();
-        try self.reportResult(.trash, result);
+        if (try self.submitOp(.{ .kind = .trash, .sources = sel, .trash = opts, .from = p.path })) p.unmarkAll();
     }
 
     /// Shift+F8: delete the selection outright after a yes/no. The
@@ -2704,9 +2806,7 @@ pub const Ui = struct {
         defer d.deinit(self.alloc);
         if (try self.runDialog(&d) != .yes) return;
 
-        const result = (try self.runOperationAs(.{ .kind = .delete, .sources = sel }, as_root)) orelse return;
-        try self.reloadBoth();
-        try self.reportResult(.delete, result);
+        if (try self.submitOp(.{ .kind = .delete, .sources = sel, .as_root = as_root, .from = p.path })) p.unmarkAll();
     }
 
     /// F7: make a directory (and any missing parents) in the active pane,
@@ -2831,25 +2931,10 @@ pub const Ui = struct {
         return self.runSudo(try attrs.helperArgs(arena.allocator(), op));
     }
 
-    fn runOperation(self: *Ui, op: fileops.Operation) fileops.Result {
-        return op.run(self.io, self.alloc, self.fileHooks());
-    }
-
-    /// `runOperation`, or as root through the sudo helper. Null when the
-    /// root run never happened -- cancelled at the password, or sudo
-    /// refused, which the bar already says.
-    fn runOperationAs(self: *Ui, op: fileops.Operation, as_root: bool) !?fileops.Result {
-        if (!as_root) return self.runOperation(op);
-        var args: std.ArrayList([]const u8) = .empty;
-        defer args.deinit(self.alloc);
-        try args.append(self.alloc, @tagName(op.kind));
-        if (op.kind != .delete) try args.append(self.alloc, op.dest);
-        try args.appendSlice(self.alloc, op.sources);
-        return self.runSudo(args.items);
-    }
-
-    /// The dialogs and progress line every file operation reports
-    /// through, in-process or relayed from the sudo helper.
+    /// The dialogs and progress line a synchronous operation (chmod,
+    /// chown) reports through, in-process or relayed from the sudo
+    /// helper. A background job's questions come to the same dialogs by
+    /// way of `answerJob`.
     fn fileHooks(self: *Ui) fileops.Hooks {
         return .{
             .ctx = self,
@@ -2997,6 +3082,384 @@ pub const Ui = struct {
         if (r.first_error) |e| w.print(" ({s})", .{errorText(e)}) catch {};
         if (r.cancelled) w.writeAll(", cancelled") catch {};
         try self.setMessage("{s}", .{w.buffered()});
+    }
+
+    // ── Background operations ───────────────────────────────────────────
+
+    /// `opqueue.Waker` for `listener`: a worker's finish or question
+    /// ends the loop's wait.
+    fn wakeListener(ctx: *anyopaque) void {
+        const l: *glyphwire.InputListener = @ptrCast(@alignCast(ctx));
+        l.wake();
+    }
+
+    /// The loop's look at the queue, once a turn: reports finished jobs
+    /// and rereads the panes for them, puts a question up at once under
+    /// `operation_questions = "dialog"`, and ends a quit that was
+    /// waiting for the queue to empty. True while any job is unfinished,
+    /// so the loop keeps a progress beat.
+    ///
+    /// Finished jobs are held back, like `reapLaunched`'s exits, while a
+    /// rename field, a press or a drag borrows from a listing; and a
+    /// question while a popup is up.
+    fn pollOps(self: *Ui) !bool {
+        const borrowing = self.name_edit != null or self.press != null or self.drag != null;
+        if (!borrowing) {
+            const finished = try self.ops.takeFinished();
+            defer self.alloc.free(finished);
+            if (finished.len > 0) {
+                try self.reloadBoth();
+                for (finished) |j| try self.reportJob(j);
+                self.ops_dirty = self.ops_open;
+                self.bar_dirty = true;
+            }
+        }
+        self.ops.tick();
+        const busy = self.ops.counts().unfinished() > 0;
+        if (busy) {
+            self.bar_dirty = true;
+            self.ops_dirty = self.ops_open;
+        }
+        if (self.cfg.operation_questions == .dialog and !borrowing and !self.popupOpen()) {
+            if (self.ops.asking()) |j| try self.answerJob(j);
+        }
+        if (self.quit_when_idle and self.ops.counts().unfinished() == 0) self.quit = true;
+        return busy;
+    }
+
+    fn popupOpen(self: *const Ui) bool {
+        return self.palette.isOpen() or self.history_popup.isOpen() or self.finder.isOpen() or self.path_edit != null;
+    }
+
+    /// A finished job, in the bar: what it was and how it went.
+    fn reportJob(self: *Ui, j: *opqueue.Job) !void {
+        var buf: [256]u8 = undefined;
+        const what = j.describe(&buf);
+        if (j.failure) |why| return self.setMessage("{s}: sudo: {s}", .{ what, why });
+        const r = j.result;
+        var sbuf: [256]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&sbuf);
+        w.print("{s} {d}", .{ opspane.pastTense(j.kind), r.done }) catch {};
+        if (r.skipped > 0) w.print(", skipped {d}", .{r.skipped}) catch {};
+        if (r.failed > 0) w.print(", {d} failed", .{r.failed}) catch {};
+        if (r.first_error) |e| w.print(" ({s})", .{errorText(e)}) catch {};
+        if (r.cancelled) w.writeAll(", cancelled") catch {};
+        try self.setMessage("{s}: {s}", .{ what, w.buffered() });
+    }
+
+    /// Puts `job`'s question up as the dialog a synchronous operation
+    /// would have shown, and hands the worker the answer. Nothing when
+    /// it was answered or cancelled meanwhile.
+    fn answerJob(self: *Ui, job: *opqueue.Job) !void {
+        const q = self.ops.questionOf(job) orelse return;
+        const a: opqueue.Answer = switch (q) {
+            .conflict => |c| .{ .conflict = hookConflict(self, c.src, c.dest) },
+            .failed => |f| .{ .go_on = hookError(self, f.path, f.err) },
+            .no_trash => |n| .{ .no_trash = hookNoTrash(self, n.path, n.err) },
+        };
+        self.ops.answer(job, a);
+        self.bar_dirty = true;
+        self.ops_dirty = self.ops_open;
+    }
+
+    /// F10 / Ctrl+Q: straight out when the queue is empty. With jobs
+    /// unfinished, a dialog: wait for them (and quit after), cancel them
+    /// and quit, or stay. Nothing a worker does outlives the process, so
+    /// quitting can't leave a job quietly running.
+    fn requestQuit(self: *Ui) !void {
+        const n = self.ops.counts().unfinished();
+        if (n == 0) {
+            self.quit = true;
+            return;
+        }
+        const msg = try std.fmt.allocPrint(self.alloc, "{d} operation{s} not finished yet.\n\nWait for {s}, then quit?", .{ n, if (n == 1) " is" else "s are", if (n == 1) "it" else "them" });
+        defer self.alloc.free(msg);
+        var d = try Dialog.init(self.alloc, "Quit", msg, &dialog_mod.quit_buttons, .{});
+        defer d.deinit(self.alloc);
+        switch (try self.runDialog(&d)) {
+            .wait => {
+                self.quit_when_idle = true;
+                try self.setMessage("quitting once the operations finish", .{});
+            },
+            .stop_quit => {
+                self.ops.cancelAll();
+                self.quit = true;
+            },
+            else => {},
+        }
+    }
+
+    fn toggleOps(self: *Ui) !void {
+        if (self.ops_open) return self.closeOps();
+        self.ops_open = true;
+        // Onto the job that wants an answer, if one does: that's most
+        // often why the pane was opened.
+        if (self.ops.asking()) |asking| {
+            var views_buf: [opqueue.keep_finished + 64]opqueue.Queue.View = undefined;
+            for (self.ops.views(&views_buf), 0..) |v, i| {
+                if (v.job == asking) self.ops_cursor.selected = i;
+            }
+        }
+        self.ops_dirty = true;
+    }
+
+    fn closeOps(self: *Ui) !void {
+        self.ops_open = false;
+        self.ops_dirty = false;
+        try self.client.setLayerVisible(self.ops_layer, false);
+    }
+
+    /// How many jobs the pane shows at once.
+    fn opsVisibleJobs(self: *const Ui) usize {
+        const fit = (self.win.rows -| 6) / opspane.job_rows;
+        return @max(@min(ops_pane_max_jobs, fit), 1);
+    }
+
+    /// The job under the pane's cursor, if any.
+    fn opsSelected(self: *Ui) ?*opqueue.Job {
+        var views_buf: [opqueue.keep_finished + 64]opqueue.Queue.View = undefined;
+        const vs = self.ops.views(&views_buf);
+        if (vs.len == 0) return null;
+        return vs[@min(self.ops_cursor.selected, vs.len - 1)].job;
+    }
+
+    fn opsKey(self: *Ui, k: glyphwire.KeyEvent) !void {
+        if (self.keymap.lookup(k.key, k.mods)) |a| switch (a) {
+            .operations => return self.closeOps(),
+            .quit => {
+                try self.closeOps();
+                return self.requestQuit();
+            },
+            else => {},
+        };
+        const n = self.ops.len();
+        const vis = self.opsVisibleJobs();
+        const c = &self.ops_cursor;
+        switch (k.key) {
+            .escape => return self.closeOps(),
+            .up, .k => c.move(-1, n, vis),
+            .down, .j => c.move(1, n, vis),
+            .page_up => c.move(-@as(i64, @intCast(vis)), n, vis),
+            .page_down => c.move(@intCast(vis), n, vis),
+            .home => c.move(-@as(i64, @intCast(n)), n, vis),
+            .end => c.move(@intCast(n), n, vis),
+            .space, .p => if (self.opsSelected()) |j| self.ops.togglePause(j),
+            .delete, .c => if (self.opsSelected()) |j| self.ops.cancel(j),
+            .r => if (self.opsSelected()) |j| self.ops.runNow(j),
+            .x => {
+                self.ops.clearFinished();
+                c.clamp(self.ops.len(), vis);
+            },
+            .enter => if (self.opsSelected()) |j| {
+                if (self.ops.questionOf(j) != null) {
+                    try self.answerJob(j);
+                } else self.ops.runNow(j);
+            },
+            else => return,
+        }
+        self.ops_dirty = true;
+        self.bar_dirty = true;
+    }
+
+    /// A click on a job selects it (a double-click does what Enter
+    /// does); one outside the pane closes it.
+    fn opsClick(self: *Ui, m: glyphwire.MouseButtonEvent) !void {
+        const r = self.ops_rect;
+        const inside = m.cell.row >= r.row and m.cell.row < r.row + r.h and m.cell.col >= r.col and m.cell.col < r.col + r.w;
+        if (!inside) return self.closeOps();
+        if (m.button != .left) return;
+        const local = m.cell.row - r.row;
+        if (local < 2) return;
+        const i = self.ops_cursor.top + (local - 2) / opspane.job_rows;
+        if (i >= self.ops.len()) return;
+        self.ops_cursor.selected = i;
+        self.ops_dirty = true;
+        if (m.clicks >= 2) try self.opsKey(.{ .key = .enter, .pressed = true, .mods = .{} });
+    }
+
+    fn renderOps(self: *Ui) !void {
+        self.ops_dirty = false;
+        if (!self.ops_open) return;
+        const layer = self.ops_layer;
+        var views_buf: [opqueue.keep_finished + 64]opqueue.Queue.View = undefined;
+        const vs = self.ops.views(&views_buf);
+        const vis = self.opsVisibleJobs();
+        self.ops_cursor.clamp(vs.len, vis);
+        const shown = @min(vs.len -| self.ops_cursor.top, vis);
+
+        const w: usize = @min(ops_pane_max_cols, @max(self.win.cols -| 4, 30));
+        const body = if (shown == 0) 1 else shown * opspane.job_rows;
+        const h = @min(body + 4, @max(self.win.rows -| 1, 5));
+        const row0 = (self.win.rows -| h) / 2;
+        const col0 = (self.win.cols -| w) / 2;
+        self.ops_rect = .{ .row = row0, .col = col0, .w = w, .h = h };
+
+        var b = self.client.batch();
+        defer b.deinit();
+        try b.setLayerSize(layer, w, h);
+        try b.setLayerCellPosition(layer, row0, col0);
+        try b.clear(.{ .layer = layer, .bg = bg_dialog });
+        var title_buf: [64]u8 = undefined;
+        const title = if (vs.len > vis)
+            std.fmt.bufPrint(&title_buf, " Operations ({d}-{d} of {d}) ", .{ self.ops_cursor.top + 1, self.ops_cursor.top + shown, vs.len }) catch " Operations "
+        else
+            " Operations ";
+        try b.clear(.{ .layer = layer, .row = 0, .rows = 1, .bg = bg_dialog_title });
+        try b.writeText(title, .{ .layer = layer, .row = 0, .col = (w -| glyphwire.stringWidth(title)) / 2, .fg = fg_title_active, .bg = bg_dialog_title, .max_cols = w });
+
+        if (shown == 0) {
+            try b.writeText("Nothing running or queued.", .{ .layer = layer, .row = 2, .col = 3, .fg = fg_detail, .bg = bg_dialog, .max_cols = w -| 4 });
+        }
+        const now = std.Io.Clock.awake.now(self.io).nanoseconds;
+        for (vs[self.ops_cursor.top..][0..shown], 0..) |v, k| {
+            try self.writeOpsJob(&b, v, 2 + k * opspane.job_rows, w, self.ops_cursor.top + k == self.ops_cursor.selected, now);
+        }
+
+        // The key hints, as many as fit.
+        var hcol: usize = 2;
+        for (opspane.hints) |hint| {
+            const hw = glyphwire.stringWidth(hint);
+            if (hcol + hw + 2 > w) break;
+            try b.writeText(hint, .{ .layer = layer, .row = h - 1, .col = hcol, .fg = fg_detail, .bg = bg_dialog });
+            hcol += hw + 3;
+        }
+
+        // Icons last: a text write clears a cell's foreground icon.
+        for (vs[self.ops_cursor.top..][0..shown], 0..) |v, k| {
+            try b.drawIcon(2 + k * opspane.job_rows, 2, opspane.iconFor(v), .{
+                .layer = layer,
+                .scale = .natural,
+                .h_align = .start,
+                .max_h = self.cell.h,
+                .foreground = true,
+            });
+        }
+        try b.setLayerVisible(layer, true);
+        var sent = try b.send();
+        sent.deinit();
+    }
+
+    /// One job's two rows at `row`: what it is with its status at the
+    /// right, then its progress bar and the entry it's on (or its
+    /// question, or how it ended).
+    fn writeOpsJob(self: *Ui, b: *Batch, v: opqueue.Queue.View, row: usize, w: usize, selected: bool, now: i96) !void {
+        const layer = self.ops_layer;
+        const j = v.job;
+        const bg = if (selected) bg_button_focus else bg_dialog;
+        try b.clear(.{ .layer = layer, .row = row, .rows = opspane.job_rows, .col = 1, .cols = w -| 2, .bg = bg });
+
+        var sbuf: [160]u8 = undefined;
+        const elapsed = if (j.started_ns == 0) 0 else now - j.started_ns;
+        const status = opspane.statusText(&sbuf, v, &j.control, elapsed);
+        const status_w = glyphwire.stringWidth(status);
+        const status_fg = if (v.status == .asking)
+            fg_warn
+        else if (v.status == .done and (v.failure or v.result.failed > 0))
+            fg_error
+        else if (v.status == .done and !v.result.cancelled)
+            fg_ok
+        else if (v.status == .running)
+            fg_dialog
+        else
+            fg_detail;
+        const status_col = w -| (status_w + 2);
+        try b.writeText(status, .{ .layer = layer, .row = row, .col = status_col, .fg = status_fg, .bg = bg, .max_cols = w -| 2 });
+
+        var dbuf: [256]u8 = undefined;
+        var ebuf: [256]u8 = undefined;
+        const what = opspane.ellipsizeMiddle(&ebuf, j.describe(&dbuf), status_col -| 7);
+        try b.writeText(what, .{ .layer = layer, .row = row, .col = 5, .fg = fg_dialog, .bg = bg, .max_cols = status_col -| 6 });
+
+        // Second row.
+        const r2 = row + 1;
+        const text_max = w -| 7;
+        switch (v.status) {
+            .asking => if (self.ops.questionOf(j)) |q| {
+                var qbuf: [256]u8 = undefined;
+                const line = switch (q) {
+                    .conflict => |c| std.fmt.bufPrint(&qbuf, "exists already: {s}  (Enter to answer)", .{c.dest}) catch "exists already",
+                    .failed => |f| std.fmt.bufPrint(&qbuf, "{s}: {s}  (Enter to answer)", .{ std.fs.path.basename(f.path), errorText(f.err) }) catch "failed",
+                    .no_trash => |n| std.fmt.bufPrint(&qbuf, "no trash for {s}  (Enter to answer)", .{std.fs.path.basename(n.path)}) catch "no trash",
+                };
+                var lbuf: [256]u8 = undefined;
+                try b.writeText(opspane.ellipsizeMiddle(&lbuf, line, text_max), .{ .layer = layer, .row = r2, .col = 5, .fg = fg_warn, .bg = bg, .max_cols = text_max });
+            },
+            .done => {
+                var errbuf: [256]u8 = undefined;
+                const line: []const u8 = if (j.failure) |why|
+                    why
+                else if (v.result.first_error) |e|
+                    std.fmt.bufPrint(&errbuf, "first error: {s}", .{errorText(e)}) catch ""
+                else
+                    "";
+                if (line.len > 0) try b.writeText(line, .{ .layer = layer, .row = r2, .col = 5, .fg = fg_error, .bg = bg, .max_cols = text_max });
+            },
+            .queued => {
+                var fbuf: [256]u8 = undefined;
+                const line = std.fmt.bufPrint(&fbuf, "from {s}", .{j.from}) catch "";
+                var lbuf: [256]u8 = undefined;
+                try b.writeText(opspane.ellipsizeMiddle(&lbuf, line, text_max), .{ .layer = layer, .row = r2, .col = 5, .fg = fg_detail, .bg = bg, .max_cols = text_max });
+            },
+            .running => {
+                const bar_w: usize = @min(30, w / 3);
+                const filled = if (j.control.fraction()) |f| opspane.filledCells(f, bar_w) else 0;
+                try b.clear(.{ .layer = layer, .row = r2, .rows = 1, .col = 5, .cols = bar_w, .bg = bg_progress_empty });
+                const fill = if (v.paused) bg_progress_paused else bg_progress;
+                if (filled > 0) try b.clear(.{ .layer = layer, .row = r2, .rows = 1, .col = 5, .cols = filled, .bg = fill });
+                var nbuf: [256]u8 = undefined;
+                const name = j.control.currentName(self.io, &nbuf);
+                try b.writeText(name, .{ .layer = layer, .row = r2, .col = 5 + bar_w + 2, .fg = fg_detail, .bg = bg, .max_cols = w -| (bar_w + 9) });
+            },
+        }
+    }
+
+    /// The right end of the key bar while there are jobs: the one
+    /// running (its progress), how many wait, and the `ops/ask` icon
+    /// with the key that answers when a job has a question. Drawn
+    /// before the F-keys, which stop short of it. Returns the columns
+    /// it took (0 with no jobs to show).
+    fn writeOpsStatus(self: *Ui, b: *Batch) !usize {
+        const c = self.ops.counts();
+        if (c.unfinished() == 0) return 0;
+        const layer = self.bar_layer;
+        var views_buf: [opqueue.keep_finished + 64]opqueue.Queue.View = undefined;
+        const vs = self.ops.views(&views_buf);
+
+        var buf: [128]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        var kbuf: [48]u8 = undefined;
+        const key = if (self.keymap.chordFor(.operations)) |chord| chord.format(&kbuf) else "";
+        var icon: []const u8 = opspane.icon_running;
+        if (c.asking > 0) {
+            icon = opspane.icon_ask;
+            w.print("{d} need{s} an answer · {s}", .{ c.asking, if (c.asking == 1) "s" else "", key }) catch {};
+        } else {
+            for (vs) |v| {
+                if (v.status != .running) continue;
+                icon = opspane.iconFor(v);
+                w.writeAll(v.job.kind.label()) catch {};
+                if (v.job.control.fraction()) |f| w.print(" {d}%", .{opspane.percent(f)}) catch {};
+                if (v.paused) w.writeAll(" paused") catch {};
+                break;
+            }
+            if (c.queued > 0) w.print("{s}{d} queued", .{ if (w.end > 0) " · " else "", c.queued }) catch {};
+            w.print(" · {s}", .{key}) catch {};
+        }
+        const text = w.buffered();
+        const text_w = glyphwire.stringWidth(text);
+        const need = text_w + 5;
+        if (need + 10 > self.win.cols) return 0;
+        const col = self.win.cols - need;
+        const fg = if (c.asking > 0) fg_warn else fg_bar_key;
+        try b.writeText(text, .{ .layer = layer, .row = 0, .col = col + 3, .fg = fg, .bg = bg_bar });
+        try b.drawIcon(0, col, icon, .{
+            .layer = layer,
+            .scale = .natural,
+            .h_align = .start,
+            .max_h = self.cell.h,
+            .foreground = true,
+        });
+        return need;
     }
 
     /// A path typed into a dialog, made absolute: `~` is the home
@@ -3501,6 +3964,7 @@ pub const Ui = struct {
         if (self.finder.dirty) try self.renderFinder();
         if (self.palette.dirty) try self.renderPalette();
         if (self.history_popup.dirty) try self.renderHistory();
+        if (self.ops_dirty) try self.renderOps();
     }
 
     /// The cheap repaint, for a move that left the listing itself alone:
@@ -3891,12 +4355,17 @@ pub const Ui = struct {
         defer b.deinit();
         try b.clear(.{ .layer = layer, .bg = bg_bar });
 
+        // Background jobs at the right end, whatever else the bar says
+        // (but not over the shell's): a question waiting must not hide
+        // behind a message.
+        const ops_w = if (self.terminalHasKeys()) 0 else try self.writeOpsStatus(&b);
+        const room = self.win.cols -| ops_w;
         if (self.terminalHasKeys()) {
             try self.writeTerminalBar(&b);
         } else if (!std.meta.eql(self.held, glyphwire.Mods{})) {
             try self.writeModifiedBar(&b);
         } else if (self.message) |m| {
-            try b.writeText(m, .{ .layer = layer, .row = 0, .col = 1, .fg = fg_message, .bg = bg_bar, .max_cols = self.win.cols -| 2 });
+            try b.writeText(m, .{ .layer = layer, .row = 0, .col = 1, .fg = fg_message, .bg = bg_bar, .max_cols = room -| 2 });
         } else {
             var col: usize = 0;
             for (actions.bar_actions) |a| {
@@ -3905,7 +4374,7 @@ pub const Ui = struct {
                 const key = chord.format(&kbuf);
                 const label = actions.barLabel(a);
                 const need = key.len + label.len + 2;
-                if (col + need > self.win.cols) break;
+                if (col + need > room) break;
                 try b.writeText(key, .{ .layer = layer, .row = 0, .col = col, .fg = fg_bar_key, .bg = bg_bar });
                 col += key.len;
                 var lbuf: [32]u8 = undefined;

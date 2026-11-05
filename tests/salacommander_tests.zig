@@ -553,6 +553,281 @@ pub fn deleteRemovesTreesTest(io: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectFalse(s.exists("lone.txt"));
 }
 
+// ─── Controlled operations (background queue) ───────────────────────────
+
+/// `n` bytes of a repeating pattern, so a copy that drops or repeats a
+/// chunk shows.
+fn patterned(alloc: std.mem.Allocator, n: usize) ![]u8 {
+    const buf = try alloc.alloc(u8, n);
+    for (buf, 0..) |*b, i| b.* = @truncate(i *% 31 +% (i >> 12));
+    return buf;
+}
+
+pub fn controlledCopyCountsAndCopiesInChunksTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "ctlcopy");
+    defer s.deinit();
+    // Two and a half chunks, so the loop goes round more than once and
+    // ends on a short one.
+    const big = try patterned(alloc, fileops.copy_chunk_bytes * 5 / 2);
+    defer alloc.free(big);
+    try s.mkdir("src/sub");
+    try s.file("src/big.bin", big);
+    try s.file("src/sub/small.txt", "hi");
+    try s.mkdir("dest");
+    const src = try s.abs("src");
+    defer alloc.free(src);
+    const dest = try s.abs("dest");
+    defer alloc.free(dest);
+
+    var c: fileops.Control = .{};
+    const r = (fileops.Operation{ .kind = .copy, .sources = &.{src}, .dest = dest, .control = &c }).run(io, alloc, fileops.quiet_hooks);
+    try testz.expectEqual(r.failed, 0);
+    try testz.expectFalse(r.cancelled);
+    // src, sub, big.bin, small.txt
+    try testz.expectEqual(c.items_total.load(.acquire), 4);
+    try testz.expectEqual(c.items_done.load(.acquire), 4);
+    try testz.expectEqual(c.bytes_total.load(.acquire), big.len + 2);
+    try testz.expectEqual(c.bytes_done.load(.acquire), big.len + 2);
+    try testz.expectTrue(c.fraction().? == 1.0);
+
+    const got = try s.dir.readFileAlloc(io, "dest/src/big.bin", alloc, .limited(big.len + 1));
+    defer alloc.free(got);
+    try testz.expectTrue(std.mem.eql(u8, got, big));
+}
+
+pub fn controlledCopyCancelledLeavesNothingTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "ctlcancel");
+    defer s.deinit();
+    try s.file("a.txt", "alpha");
+    try s.mkdir("dest");
+    const a = try s.abs("a.txt");
+    defer alloc.free(a);
+    const dest = try s.abs("dest");
+    defer alloc.free(dest);
+
+    var c: fileops.Control = .{};
+    c.cancel();
+    // A cancelled control can't be resumed.
+    c.@"resume"();
+    try testz.expectTrue(c.isCancelled());
+    const r = (fileops.Operation{ .kind = .copy, .sources = &.{a}, .dest = dest, .control = &c }).run(io, alloc, fileops.quiet_hooks);
+    try testz.expectTrue(r.cancelled);
+    try testz.expectEqual(r.done, 0);
+    try testz.expectFalse(s.exists("dest/a.txt"));
+}
+
+pub fn controlledDeleteWalksEveryEntryTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "ctldelete");
+    defer s.deinit();
+    try s.mkdir("tree/a/b");
+    try s.file("tree/a/b/c.txt", "");
+    try s.file("tree/top.txt", "");
+    const tree = try s.abs("tree");
+    defer alloc.free(tree);
+
+    var c: fileops.Control = .{};
+    const r = (fileops.Operation{ .kind = .delete, .sources = &.{tree}, .control = &c }).run(io, alloc, fileops.quiet_hooks);
+    try testz.expectEqual(r.failed, 0);
+    // tree, a, b, c.txt, top.txt: counted per entry removed.
+    try testz.expectEqual(r.done, 5);
+    try testz.expectEqual(c.items_total.load(.acquire), 5);
+    try testz.expectEqual(c.items_done.load(.acquire), 5);
+    try testz.expectEqual(c.bytes_total.load(.acquire), 0);
+    try testz.expectFalse(s.exists("tree"));
+}
+
+pub fn controlPauseHoldsCheckpointUntilResumedTest(io: std.Io, _: std.mem.Allocator) !void {
+    var c: fileops.Control = .{};
+    c.pause();
+    try testz.expectTrue(c.isPaused());
+    const T = struct {
+        fn run(ctl: *fileops.Control, io_: std.Io, passed: *std.atomic.Value(bool)) void {
+            ctl.checkpoint(io_) catch return;
+            passed.store(true, .release);
+        }
+    };
+    var passed: std.atomic.Value(bool) = .init(false);
+    const t = try std.Thread.spawn(.{}, T.run, .{ &c, io, &passed });
+    try std.Io.sleep(io, .fromMilliseconds(3 * fileops.Control.pause_poll_ms), .awake);
+    try testz.expectFalse(passed.load(.acquire));
+    c.@"resume"();
+    t.join();
+    try testz.expectTrue(passed.load(.acquire));
+}
+
+const opqueue = sala.opqueue;
+
+/// Polls `q` until no job is left unfinished (or one is asking, with
+/// `until_asking`), for up to five seconds.
+fn settle(io: std.Io, q: *opqueue.Queue, until_asking: bool) !void {
+    for (0..500) |_| {
+        const c = q.counts();
+        if (until_asking and c.asking > 0) return;
+        if (c.unfinished() == 0) return;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    return error.QueueDidNotSettle;
+}
+
+pub fn queueRunsJobsAndReportsThemOnceTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "queuerun");
+    defer s.deinit();
+    try s.file("a.txt", "alpha");
+    try s.file("b.txt", "beta");
+    try s.mkdir("dest");
+    const a = try s.abs("a.txt");
+    defer alloc.free(a);
+    const b = try s.abs("b.txt");
+    defer alloc.free(b);
+    const dest = try s.abs("dest");
+    defer alloc.free(dest);
+
+    var q: opqueue.Queue = .init(io, alloc, null);
+    defer q.deinit();
+    _ = try q.submit(.{ .kind = .copy, .sources = &.{a}, .dest = dest });
+    _ = try q.submit(.{ .kind = .move, .sources = &.{b}, .dest = dest });
+    try settle(io, &q, false);
+
+    const done = try q.takeFinished();
+    defer alloc.free(done);
+    try testz.expectEqual(done.len, 2);
+    for (done) |j| {
+        try testz.expectEqual(j.result.failed, 0);
+        try testz.expectFalse(j.result.cancelled);
+    }
+    try testz.expectTrue(s.exists("dest/a.txt"));
+    try testz.expectTrue(s.exists("dest/b.txt"));
+    try testz.expectFalse(s.exists("b.txt"));
+    // Reported once only.
+    const again = try q.takeFinished();
+    defer alloc.free(again);
+    try testz.expectEqual(again.len, 0);
+    q.clearFinished();
+    try testz.expectEqual(q.len(), 0);
+}
+
+pub fn queueRunsSeriallyUnlessRunNowTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "queueserial");
+    defer s.deinit();
+    try s.file("a.txt", "new");
+    try s.mkdir("dest");
+    try s.file("dest/a.txt", "old");
+    try s.file("b.txt", "beta");
+    try s.file("c.txt", "gamma");
+    const a = try s.abs("a.txt");
+    defer alloc.free(a);
+    const b = try s.abs("b.txt");
+    defer alloc.free(b);
+    const c = try s.abs("c.txt");
+    defer alloc.free(c);
+    const dest = try s.abs("dest");
+    defer alloc.free(dest);
+
+    var q: opqueue.Queue = .init(io, alloc, null);
+    defer q.deinit();
+    // The first parks on its conflict, holding the turn.
+    const first = try q.submit(.{ .kind = .copy, .sources = &.{a}, .dest = dest });
+    try settle(io, &q, true);
+    const second = try q.submit(.{ .kind = .delete, .sources = &.{b} });
+    const third = try q.submit(.{ .kind = .delete, .sources = &.{c} });
+    try testz.expectTrue(second.status == .queued);
+
+    // Held, the third stays put even once the turn comes free.
+    q.pause(third);
+    try testz.expectTrue(third.isPaused());
+    q.runNow(second);
+    try testz.expectTrue(second.parallel);
+    for (0..500) |_| {
+        if (q.counts().asking == 1 and second.status == .done) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try testz.expectTrue(second.status == .done);
+    try testz.expectFalse(s.exists("b.txt"));
+
+    q.answer(first, .{ .conflict = .skip });
+    for (0..500) |_| {
+        if (first.status == .done) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try testz.expectTrue(first.status == .done);
+    try testz.expectTrue(third.status == .queued);
+    try testz.expectTrue(s.exists("c.txt"));
+
+    q.@"resume"(third);
+    try settle(io, &q, false);
+    try testz.expectFalse(s.exists("c.txt"));
+}
+
+pub fn queueParksConflictUntilAnsweredTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "queueask");
+    defer s.deinit();
+    try s.file("a.txt", "new");
+    try s.mkdir("dest");
+    try s.file("dest/a.txt", "old");
+    const a = try s.abs("a.txt");
+    defer alloc.free(a);
+    const dest = try s.abs("dest");
+    defer alloc.free(dest);
+
+    var q: opqueue.Queue = .init(io, alloc, null);
+    defer q.deinit();
+    const job = try q.submit(.{ .kind = .copy, .sources = &.{a}, .dest = dest });
+    try settle(io, &q, true);
+    try testz.expectTrue(q.asking() == job);
+    const question = q.questionOf(job).?;
+    try testz.expectTrue(question == .conflict);
+    try testz.expectEqualStr(std.fs.path.basename(question.conflict.dest), "a.txt");
+
+    q.answer(job, .{ .conflict = .overwrite });
+    try settle(io, &q, false);
+    try testz.expectEqual(job.result.done, 1);
+    const got = try s.read("dest/a.txt");
+    defer alloc.free(got);
+    try testz.expectEqualStr(got, "new");
+}
+
+pub fn queueCancelAnswersParkedQuestionTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "queuecancel");
+    defer s.deinit();
+    try s.file("a.txt", "new");
+    try s.mkdir("dest");
+    try s.file("dest/a.txt", "old");
+    const a = try s.abs("a.txt");
+    defer alloc.free(a);
+    const dest = try s.abs("dest");
+    defer alloc.free(dest);
+
+    var q: opqueue.Queue = .init(io, alloc, null);
+    defer q.deinit();
+    const job = try q.submit(.{ .kind = .copy, .sources = &.{a}, .dest = dest });
+    try settle(io, &q, true);
+    q.cancel(job);
+    try settle(io, &q, false);
+    try testz.expectTrue(job.result.cancelled);
+    try testz.expectTrue(q.asking() == null);
+    const got = try s.read("dest/a.txt");
+    defer alloc.free(got);
+    try testz.expectEqualStr(got, "old");
+}
+
+pub fn queueDescribesJobsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var q: opqueue.Queue = .init(io, alloc, null);
+    defer q.deinit();
+    // Paths that don't exist: the job fails at once and parks on "carry
+    // on?", which a cancel answers.
+    const job = try q.submit(.{ .kind = .copy, .sources = &.{ "/nonexistent/x", "/nonexistent/y" }, .dest = "/nonexistent/d" });
+    var buf: [128]u8 = undefined;
+    try testz.expectEqualStr(job.describe(&buf), "Copy 2 items to /nonexistent/d");
+    try settle(io, &q, true);
+    try testz.expectTrue(q.questionOf(job).? == .failed);
+    q.cancel(job);
+    try settle(io, &q, false);
+    try testz.expectTrue(job.result.cancelled);
+    var b2: [32]u8 = undefined;
+    try testz.expectEqualStr(opqueue.formatBytes(&b2, 512), "512 B");
+    try testz.expectEqualStr(opqueue.formatBytes(&b2, 3 * 1024 * 1024 / 2), "1.5 MiB");
+}
+
 // ─── Trash ──────────────────────────────────────────────────────────────
 
 const trash = @import("applib").trash;
@@ -1648,6 +1923,108 @@ pub fn configReadsOpenActionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectTrue(openaction.resolve(user, "/tmp/x.png") == null);
     // An extension the table doesn't touch keeps its default.
     try testz.expectEqualStr(openaction.resolve(user, "/tmp/x.jpg").?, "gw-view --interactive {sel}");
+}
+
+/// The table form: a command (first item or `command`) and `terminal`.
+pub fn configReadsTerminalOpenActionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var r = config.load(alloc,
+        \\config = {
+        \\  open_actions = {
+        \\    nfo = { "less {sel}", terminal = true },
+        \\    log = { command = "lnav" },
+        \\    txt = { terminal = true },
+        \\  },
+        \\  editor = { "vim {sel}", terminal = true },
+        \\  operation_questions = "dialog",
+        \\}
+    );
+    defer r.deinit(alloc);
+    try testz.expectTrue(r.err == null);
+    // `txt` names no command and is dropped.
+    try testz.expectEqual(r.config.open_actions.len, 2);
+    const user = try r.config.openActions(alloc);
+    defer alloc.free(user);
+    const nfo = openaction.resolveAction(user, "/tmp/x.nfo").?;
+    try testz.expectEqualStr(nfo.command, "less {sel}");
+    try testz.expectTrue(nfo.terminal);
+    const log = openaction.resolveAction(user, "/tmp/x.log").?;
+    try testz.expectEqualStr(log.command, "lnav");
+    try testz.expectFalse(log.terminal);
+    // The defaults are glyphwire clients.
+    try testz.expectFalse(openaction.resolveAction(user, "/tmp/x.md").?.terminal);
+
+    try testz.expectEqualStr(r.config.editorCommand(), "vim {sel}");
+    try testz.expectTrue(r.config.editor_terminal);
+    try testz.expectTrue(r.config.operation_questions == .dialog);
+
+    var def = config.load(alloc, "config = {}");
+    defer def.deinit(alloc);
+    try testz.expectFalse(def.config.editor_terminal);
+    try testz.expectTrue(def.config.operation_questions == .pane);
+}
+
+pub fn terminalCommandGoesBehindGwShellTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [openaction.max_args][]const u8 = undefined;
+    const argv = try openaction.buildCommand(&buf, "vim -R {sel}", "/tmp/a b.txt", true);
+    try testz.expectEqual(argv.len, 6);
+    try testz.expectEqualStr(argv[0], "gw-shell");
+    try testz.expectEqualStr(argv[1], "--run");
+    try testz.expectEqualStr(argv[2], "--");
+    try testz.expectEqualStr(argv[3], "vim");
+    try testz.expectEqualStr(argv[5], "/tmp/a b.txt");
+    const plain = try openaction.buildCommand(&buf, "zoe", "/tmp/x", false);
+    try testz.expectEqual(plain.len, 2);
+    try testz.expectEqualStr(plain[0], "zoe");
+}
+
+const opspane = sala.opspane;
+
+pub fn opsPaneStatusAndGeometryTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    _ = alloc;
+    try testz.expectEqual(opspane.filledCells(0.5, 30), 15);
+    try testz.expectEqual(opspane.filledCells(1.2, 30), 30);
+    try testz.expectEqual(opspane.filledCells(-1, 30), 0);
+    try testz.expectEqual(opspane.percent(0.999), 99);
+    try testz.expectEqual(opspane.percent(1), 100);
+    try testz.expectTrue(opspane.rate(1000, std.time.ns_per_s / 2) == null);
+    try testz.expectEqual(opspane.rate(4096, 2 * std.time.ns_per_s).?, 2048);
+
+    var c: opspane.Cursor = .{};
+    c.move(5, 10, 3);
+    try testz.expectEqual(c.selected, 5);
+    try testz.expectEqual(c.top, 3);
+    c.move(-100, 10, 3);
+    try testz.expectEqual(c.selected, 0);
+    try testz.expectEqual(c.top, 0);
+    c.move(100, 4, 3);
+    try testz.expectEqual(c.selected, 3);
+    try testz.expectEqual(c.top, 1);
+    // The list shrank under the cursor.
+    c.clamp(2, 3);
+    try testz.expectEqual(c.selected, 1);
+    try testz.expectEqual(c.top, 0);
+    c.clamp(0, 3);
+    try testz.expectEqual(c.selected, 0);
+}
+
+pub fn opsPaneDescribesFinishedJobsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "opspanedone");
+    defer s.deinit();
+    try s.file("a.txt", "alpha");
+    const a = try s.abs("a.txt");
+    defer alloc.free(a);
+
+    var q: opqueue.Queue = .init(io, alloc, null);
+    defer q.deinit();
+    _ = try q.submit(.{ .kind = .delete, .sources = &.{a} });
+    try settle(io, &q, false);
+    var vbuf: [4]opqueue.Queue.View = undefined;
+    const vs = q.views(&vbuf);
+    try testz.expectEqual(vs.len, 1);
+    try testz.expectEqualStr(opspane.iconFor(vs[0]), opspane.icon_done);
+    var buf: [64]u8 = undefined;
+    try testz.expectEqualStr(opspane.statusText(&buf, vs[0], &vs[0].job.control, 0), "deleted 1");
 }
 
 /// Ctrl+Shift+C's clipboard line: space-separated, bare where it can be,

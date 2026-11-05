@@ -75,15 +75,31 @@
 --         jpeg = "gw-view --interactive {sel}",
 --         -- ["pdf"] = "zathura",   -- {sel} appended
 --         -- ["png"] = false,       -- back to xdg-open
+--         -- A plain terminal program (vim, less, htop) needs a terminal,
+--         -- which salacommander hasn't got to give: the table form with
+--         -- terminal = true runs it through `gw-shell --run`, on a screen
+--         -- of its own that goes away when it exits. The command is the
+--         -- table's first item, or its `command` field.
+--         -- log = { "less +F {sel}", terminal = true },
 --     },
 --
 --     -- What F4 opens the file under the cursor with. Same rules as an
---     -- open_actions command ({sel}, or the path appended), and it has
---     -- to be a glyphwire client too: it runs in this session with no
---     -- terminal of its own, so vim or nano here would get no screen.
+--     -- open_actions command ({sel}, or the path appended), table form
+--     -- included: a terminal editor needs terminal = true, or it gets
+--     -- no screen. Super+F4 (sudoedit) runs it the same way.
 --     -- A file with a NUL byte in its first 8 KiB counts as binary and
 --     -- is refused before anything starts, the same test zoe uses.
 --     editor = "zoe",
+--     -- editor = { "vim {sel}", terminal = true },
+--
+--     ---- Background operations -------------------------------------
+--
+--     -- Copy, move, trash and delete run in the background, one at a
+--     -- time; Ctrl+J shows them. When one has a question (the target
+--     -- exists, a file failed), "pane" lets it wait, flagged in the key
+--     -- bar, until you answer it from Ctrl+J; "dialog" puts the dialog
+--     -- up as soon as it comes.
+--     operation_questions = "pane",
 --
 --     ---- The shell panel -------------------------------------------
 --
@@ -178,6 +194,7 @@
 --     --   toggleView          ctrl+v
 --     --   toggleHidden        ctrl+h
 --     --   toggleShell         ctrl+`   (the shell panel, below)
+--     --   operations          ctrl+j   (the background operations pane)
 --     --   refresh             ctrl+r
 --     --   quit                F10, ctrl+q
 --     keys = {

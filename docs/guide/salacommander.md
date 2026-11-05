@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.14.0.
+This page covers `salacommander` 0.15.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -85,12 +85,48 @@ Space or Insert marks entries; Ctrl+A (or keypad +) marks all and Ctrl+D
 | Ctrl+1 / Ctrl+2, Ctrl+V | Small / large icon view, toggle |
 | Ctrl+H | Show hidden files |
 | Ctrl+R | Reread both panes |
+| Ctrl+J | Background operations pane |
 | F10, Ctrl+Q | Quit |
 
 **As root.** The same function keys with **Super** held do the operation
 through sudo: Super+F5 copies as root, Super+F8 deletes, Super+F4 edits
 with `sudoedit`. A masked password dialog asks once, and the password is
 never passed down a pipe.
+
+## Background operations
+
+Copy, move, trash and delete run in the background once you confirm them,
+so the panes stay usable while a big copy runs. Jobs run one at a time in
+the order you gave them, and the panes reread when each one finishes.
+While any are unfinished, the right end of the key bar shows the one
+running and how many wait.
+
+**Ctrl+J** opens the operations pane: every job, queued, running or
+recently done, with a state icon, a progress bar (bytes for a copy,
+entries otherwise), the rate and the file it's on.
+
+| Key | In the operations pane |
+|---|---|
+| Up / Down | Pick a job |
+| Space | Pause or resume it (a queued job is held back instead) |
+| Delete | Cancel it. A copy cancelled partway leaves no half-written file |
+| Enter | Answer its question, or start a queued job now |
+| r | Start a queued job now, beside the one running |
+| x | Clear finished jobs from the list |
+| Escape, Ctrl+J | Close |
+
+When a job hits a question ("target exists", "this failed, carry on?"),
+it waits. The key bar shows a warning icon and how many need an answer,
+and Enter on the job in the pane brings up the usual dialog. Set
+`operation_questions = "dialog"` to have the dialog come up as soon as
+the question does. A job waiting on an answer keeps its turn; Enter or
+**r** on a later one starts it anyway.
+
+Root jobs (Super+F5, Super+F6, Super+F8) are queued too. The password is
+asked when you confirm, and pause and cancel work on them the same way.
+
+Quitting with jobs unfinished asks: **Wait** (quit when they're done),
+**Stop and quit**, or **Cancel**.
 
 **With the mouse.** Click to move the cursor, double-click to open, drag
 the divider to resize the panes. Drag files onto a folder or the other
@@ -99,7 +135,9 @@ file (or the marked set) out into another program.
 
 Launches never block the file manager: a file opened in zoe or gwmd
 comes up over it, and salacommander comes back (and rereads both panes)
-when it exits.
+when it exits. An open action marked `terminal = true` (see below) runs
+on a terminal screen of its own in the same way, and that screen goes
+away when the program exits.
 
 ## Finding every command: the palette
 
@@ -132,10 +170,17 @@ config = {
         pdf  = "zathura",        -- path appended
         md   = "gwmd {sel}",
         png  = false,            -- back to xdg-open
+        -- A terminal program gets a screen of its own (gw-shell --run).
+        log  = { "less +F {sel}", terminal = true },
     },
 
-    -- What F4 runs; it must be a glyphwire program (vim has no screen here).
+    -- What F4 runs. A terminal editor needs the table form.
     editor = "zoe",
+    -- editor = { "vim {sel}", terminal = true },
+
+    -- A background job's question: "pane" waits for Ctrl+J,
+    -- "dialog" asks at once.
+    operation_questions = "pane",
 
     shell_position = "bottom",   -- "top", "left", "right", "float"
 
@@ -161,9 +206,10 @@ gw-read and images to gw-view.
 
 ## Not there yet
 
-- `editor` and every open action run without a terminal of their own, so
-  they must be glyphwire programs (zoe, gwmd, gw-view) or desktop apps; a
-  terminal editor such as vim or nano gets no screen.
+- Whether a program needs a terminal can't be told before it runs, so
+  a terminal editor or viewer has to be marked `terminal = true`; left
+  unmarked, it gets no screen.
+- chmod/chown (F1), F7 and F2 still run in the foreground.
 - Open actions are single commands split on spaces: no pipes, quoting or
   globs.
 - With two salacommanders open, the last one to quit decides the saved

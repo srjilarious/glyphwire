@@ -21,6 +21,15 @@
 //! here, and no quoting): the word `{sel}` becomes the activated file's
 //! absolute path, and a template without one gets the path appended as
 //! its last argument.
+//!
+//! A glyphwire client opens its own context when it connects, so it
+//! needs nothing from us but a start. A plain terminal program (vim,
+//! less, htop) needs a terminal, which salacommander doesn't have to
+//! give -- its stdout is the shell's screen underneath it. Such an
+//! action is marked `terminal`, and runs on a fresh PTY-backed context
+//! the host makes in this pane (`spawn_terminal`), which goes away when
+//! the program exits. There is no telling the two apart before running
+//! one, hence the flag.
 
 const std = @import("std");
 
@@ -31,6 +40,16 @@ pub const Action = struct {
     /// The command template, or null to hand the file to the desktop
     /// opener (how a config switches a built-in back off).
     command: ?[]const u8,
+    /// Run on a terminal context of its own (see the module doc) rather
+    /// than started bare as a glyphwire client.
+    terminal: bool = false,
+};
+
+/// What runs for a path: a command template, and whether it wants a
+/// terminal.
+pub const Resolved = struct {
+    command: []const u8,
+    terminal: bool,
 };
 
 /// Shipped defaults, each overridable by a `salacommander.conf.lua`
@@ -69,20 +88,42 @@ pub fn extensionKey(buf: []u8, path: []const u8) ?[]const u8 {
 /// a default, else null (nothing claims it). A user entry mapped to
 /// `false` matches and yields null, so it shadows the default.
 pub fn resolve(user: []const Action, path: []const u8) ?[]const u8 {
+    const r = resolveAction(user, path) orelse return null;
+    return r.command;
+}
+
+/// `resolve`, with the matching entry's `terminal` flag.
+pub fn resolveAction(user: []const Action, path: []const u8) ?Resolved {
     var buf: [32]u8 = undefined;
     const ext = extensionKey(&buf, path) orelse return null;
     var found: ?Action = null;
     for (user) |a| {
         if (std.mem.eql(u8, a.ext, ext)) found = a;
     }
-    if (found) |a| return a.command;
-    for (defaults) |a| {
-        if (std.mem.eql(u8, a.ext, ext)) return a.command;
-    }
-    return null;
+    if (found == null) for (defaults) |a| {
+        if (std.mem.eql(u8, a.ext, ext)) found = a;
+    };
+    const a = found orelse return null;
+    return .{ .command = a.command orelse return null, .terminal = a.terminal };
 }
 
 pub const ArgvError = error{ TooManyArgs, EmptyCommand };
+
+/// What a terminal action runs in front of its own command: gw-shell's
+/// one-shot mode, which gives it a PTY-backed context of its own and
+/// exits with its status (see `shell/main.zig`'s `runOnce`).
+pub const terminal_prefix = [_][]const u8{ "gw-shell", "--run", "--" };
+
+/// `buildArgv`, behind `terminal_prefix` when `terminal` is set.
+pub fn buildCommand(out: *[max_args][]const u8, template: []const u8, path: []const u8, terminal: bool) ArgvError![]const []const u8 {
+    if (!terminal) return buildArgv(out, template, path);
+    var inner: [max_args][]const u8 = undefined;
+    const argv = try buildArgv(&inner, template, path);
+    if (argv.len + terminal_prefix.len > max_args) return error.TooManyArgs;
+    @memcpy(out[0..terminal_prefix.len], &terminal_prefix);
+    @memcpy(out[terminal_prefix.len..][0..argv.len], argv);
+    return out[0 .. terminal_prefix.len + argv.len];
+}
 
 /// Splits `template` into an argv in `out`, with the word `{sel}`
 /// replaced by `path`. A template that never mentions `{sel}` gets the

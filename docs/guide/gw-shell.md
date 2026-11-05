@@ -8,7 +8,7 @@ like `gw-ls` and `gw-grep` draw tables and outlines into its scrollback
 that stay interactive after they exit. It is configured, and scripted, in
 Lua.
 
-This page covers `gw-shell` 0.14.1.
+This page covers `gw-shell` 0.15.0.
 
 ![gw-shell with the example powerline prompt, a gw-ls listing, git output and a failed command](../images/shell.png)
 
@@ -31,6 +31,12 @@ Commands work the way they do in bash:
 
 Builtins: `cd`, `exit`, `alias`, `unalias`, `export`, `unset`, `zj`,
 `jobs`, `fg`, `reload` and `gwssh`, plus any you write in Lua (below).
+
+`gw-shell --run <command> [args...]` skips the prompt: it runs that one
+program on a terminal screen of its own, stacked over whatever started
+it, and exits with the program's status when it does. A glyphwire
+program that has no terminal (salacommander's terminal open actions) uses
+it to start vim, less or htop.
 
 ## Keys at the prompt
 

@@ -31,6 +31,10 @@ pub const Button = enum {
     /// An error dialog's offer to start a permission-denied chmod/chown
     /// over through sudo.
     retry_as_root,
+    /// F10 with background jobs unfinished: quit once they're done, or
+    /// stop them and quit now.
+    wait,
+    stop_quit,
 
     pub fn label(self: Button) []const u8 {
         return switch (self) {
@@ -48,6 +52,8 @@ pub const Button = enum {
             .abort => "Abort",
             .set => "Set",
             .retry_as_root => "Retry as root",
+            .wait => "Wait",
+            .stop_quit => "Stop and quit",
         };
     }
 
@@ -75,6 +81,9 @@ pub const no_trash_buttons = [_]Button{ .delete, .skip, .delete_all, .skip_all, 
 pub const no_trash_skip: usize = 1;
 pub const error_buttons = [_]Button{ .@"continue", .abort };
 pub const error_root_buttons = [_]Button{ .@"continue", .abort, .retry_as_root };
+/// The quit question with background jobs unfinished. Wait is focused
+/// first: stopping a copy halfway should take a deliberate pick.
+pub const quit_buttons = [_]Button{ .wait, .stop_quit, .cancel };
 pub const set_cancel = [_]Button{ .set, .cancel };
 pub const ok_only = [_]Button{.ok};
 

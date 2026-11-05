@@ -358,6 +358,21 @@ pub fn main(init: std.process.Init) !void {
         return runPrompt(init.io, alloc, socket_path, init.environ_map, null, handle);
     }
 
+    // `--run [--] <command> [args...]`: that one program on a terminal of
+    // its own -- see `runOnce`.
+    if (std.mem.eql(u8, args[1], "--run")) {
+        var rest = args[2..];
+        if (rest.len > 0 and std.mem.eql(u8, rest[0], "--")) rest = rest[1..];
+        if (rest.len == 0) {
+            std.debug.print("gw-shell: --run needs a command\n", .{});
+            return error.RunArgsMissing;
+        }
+        const argv = try arena.alloc([]const u8, rest.len);
+        for (rest, argv) |a, *o| o.* = a;
+        const status = runOnce(init.io, alloc, socket_path, init.environ_map, argv);
+        std.process.exit(status);
+    }
+
     const child_argv = try arena.allocSentinel(?[*:0]const u8, args.len - 1, null);
     for (args[1..], 0..) |arg, i| child_argv[i] = arg.ptr;
 
@@ -695,6 +710,84 @@ fn runPrompt(
         prompt.flushPersistentState(.due);
         prompt.lingerForScreenJobs(listener);
     }
+}
+
+/// `gw-shell --run <command>`: runs one plain terminal program (vim,
+/// less, htop) on a context of its own -- a new screen stacked on the
+/// pane, the way a glyphwire program opens one -- with no prompt before
+/// or after, and exits with the program's status once it does, which
+/// takes the context with it. How a program with no terminal of its own
+/// (salacommander) gives a file to something that needs one: everything
+/// a foreground job gets at the prompt (a PTY sized to the window,
+/// keys, mouse and resizes forwarded, the screen model, the clean-up
+/// after it) comes from `runCommandEnd` unchanged.
+///
+/// No `shell.conf.lua`, history or prompt: there is no line to type.
+/// 127 when the command isn't found, as at the prompt; 1 when the shell
+/// couldn't even connect.
+fn runOnce(
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    socket_path: []const u8,
+    environ_map: *const std.process.Environ.Map,
+    argv: []const []const u8,
+) u8 {
+    glyphwire.notePaneFromEnviron(environ_map);
+    var client = glyphwire.Client.connect(io, alloc, socket_path) catch |err| {
+        std.log.err("gw-shell --run: failed to connect: {t}", .{err});
+        return 1;
+    };
+    defer client.deinit();
+    const listener = glyphwire.InputListener.connect(io, alloc, socket_path, &.{ .key, .text, .mouse_button, .mouse_move, .scroll, .resize, .shutdown, .clipboard, .terminal, .context, .focus }) catch |err| {
+        std.log.err("gw-shell --run: failed to subscribe: {t}", .{err});
+        return 1;
+    };
+    defer listener.deinit();
+
+    // No scrollback: the screen goes the moment the program exits, and
+    // there is no prompt to scroll back from. No window scrollbar either,
+    // for the same reason.
+    const grant = client.createContext(null, null, 0, false) catch |err| {
+        std.log.err("gw-shell --run: create_context: {t}", .{err});
+        return 1;
+    };
+    listener.attachContext(grant.context, &grant.token) catch |err| {
+        std.log.err("gw-shell --run: attach_context: {t}", .{err});
+        return 1;
+    };
+
+    var prompt: Prompt = .{ .client = &client, .environ_map = environ_map, .listener = listener };
+    seedPromptEnv(&prompt, io, alloc) catch return 1;
+    defer prompt.deinit();
+    {
+        var snapshot = client.getCells(.{}) catch return 1;
+        defer snapshot.deinit();
+        prompt.grid_cols = snapshot.cols();
+        prompt.grid_rows = snapshot.rows();
+    }
+    // The command line, as the switcher and the window title show it.
+    var title_buf: [glyphwire.Context.max_title_len]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&title_buf);
+    for (argv, 0..) |a, i| {
+        if (i > 0) w.writeByte(' ') catch break;
+        w.writeAll(if (i == 0) std.fs.path.basename(a) else a) catch break;
+    }
+    prompt.syncCommandTitle(w.buffered());
+
+    const end = prompt.runCommandEnd(argv) catch |err| {
+        std.log.err("gw-shell --run: {s}: {t}", .{ argv[0], err });
+        return 1;
+    };
+    return switch (end) {
+        .status => |s| s,
+        // Only a glyphwire-aware program can be put behind the shell,
+        // and one marked as a terminal program by mistake still ends:
+        // wait it out, and leave with it.
+        .backgrounded => |job| blk: {
+            job.pty.wait();
+            break :blk job.pty.exit_code;
+        },
+    };
 }
 
 /// Whether this shell's connections are on `context`, the one `flag`

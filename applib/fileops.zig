@@ -9,8 +9,16 @@
 //! overwrite it?", "this one failed, carry on?", "how far along are we?"
 //! -- goes out through `Hooks`, so the same `Operation` runs under
 //! salacommander's modal dialogs, under zoe's one-line prompts, under a test that answers every question
-//! from a script, or (later) on a worker thread that forwards the
+//! from a script, or on salacommander's background queue
+//! (`salacommander/opqueue.zig`), a worker thread that forwards the
 //! questions to the UI.
+//!
+//! An operation handed a `Control` can be paused, resumed and cancelled
+//! from another thread, and reports how far along it is there: the
+//! entries and bytes it means to get through (counted before it starts)
+//! and those it has. With one, files are copied a chunk at a time so a
+//! pause or a cancel takes hold inside a large one, and a cancelled copy
+//! leaves no half-written file behind.
 //!
 //! Destination rules follow Midnight Commander: when `dest` is an existing
 //! directory every source lands inside it under its own name; otherwise a
@@ -133,6 +141,106 @@ pub const Error = error{
     DestInsideSource,
 };
 
+/// Pause, resume and cancel for an operation running on another thread,
+/// and the progress it has made. Every field is safe to read from any
+/// thread while the operation runs; `checkpoint` is the operation's side.
+pub const Control = struct {
+    state: std.atomic.Value(State) = .init(.running),
+    /// Counting what there is to do, before any of it is done.
+    scanning: std.atomic.Value(bool) = .init(false),
+    /// What `items_done` counts depends on the kind: every entry for a
+    /// copy or a delete, each top-level source for a move or a trash (a
+    /// rename takes a whole tree at once).
+    items_total: std.atomic.Value(u64) = .init(0),
+    items_done: std.atomic.Value(u64) = .init(0),
+    /// Regular files' sizes, for a copy only. A move that falls back to
+    /// copying counts its bytes as done with no total to measure them
+    /// against, so `fraction` goes by items there.
+    bytes_total: std.atomic.Value(u64) = .init(0),
+    bytes_done: std.atomic.Value(u64) = .init(0),
+    /// The entry being worked on, for showing; see `currentName`.
+    current_mutex: std.Io.Mutex = .init,
+    current_buf: [256]u8 = undefined,
+    current_len: usize = 0,
+
+    pub const State = enum(u8) { running, paused, cancelled };
+
+    /// How long a paused operation sleeps between looks at `state`.
+    pub const pause_poll_ms = 50;
+
+    pub fn pause(self: *Control) void {
+        _ = self.state.cmpxchgStrong(.running, .paused, .acq_rel, .acquire);
+    }
+
+    pub fn @"resume"(self: *Control) void {
+        _ = self.state.cmpxchgStrong(.paused, .running, .acq_rel, .acquire);
+    }
+
+    /// Final: a cancelled operation stops at its next checkpoint, paused
+    /// or not, and can't be resumed.
+    pub fn cancel(self: *Control) void {
+        self.state.store(.cancelled, .release);
+    }
+
+    pub fn isPaused(self: *const Control) bool {
+        return self.state.load(.acquire) == .paused;
+    }
+
+    pub fn isCancelled(self: *const Control) bool {
+        return self.state.load(.acquire) == .cancelled;
+    }
+
+    /// Where the operation lets itself be stopped: waits out a pause,
+    /// and answers a cancel with `error.Cancelled`.
+    pub fn checkpoint(self: *Control, io: std.Io) error{Cancelled}!void {
+        while (true) switch (self.state.load(.acquire)) {
+            .running => return,
+            .cancelled => return error.Cancelled,
+            .paused => std.Io.sleep(io, .fromMilliseconds(pause_poll_ms), .awake) catch return error.Cancelled,
+        };
+    }
+
+    /// Records `path`'s base name as the entry being worked on.
+    pub fn setCurrent(self: *Control, io: std.Io, path: []const u8) void {
+        const name = std.fs.path.basename(path);
+        self.current_mutex.lockUncancelable(io);
+        defer self.current_mutex.unlock(io);
+        const n = @min(name.len, self.current_buf.len);
+        @memcpy(self.current_buf[0..n], name[0..n]);
+        self.current_len = n;
+    }
+
+    /// The entry being worked on, copied into `buf` (it can change the
+    /// moment the lock is let go).
+    pub fn currentName(self: *Control, io: std.Io, buf: []u8) []const u8 {
+        self.current_mutex.lockUncancelable(io);
+        defer self.current_mutex.unlock(io);
+        const n = @min(self.current_len, buf.len);
+        @memcpy(buf[0..n], self.current_buf[0..n]);
+        return buf[0..n];
+    }
+
+    /// How far along, 0..1: by bytes where there is a byte total, by
+    /// items otherwise. Null while there's nothing to measure against.
+    pub fn fraction(self: *const Control) ?f64 {
+        const bt = self.bytes_total.load(.acquire);
+        if (bt > 0) return ratio(self.bytes_done.load(.acquire), bt);
+        const it = self.items_total.load(.acquire);
+        if (it > 0) return ratio(self.items_done.load(.acquire), it);
+        return null;
+    }
+
+    fn ratio(done: u64, total: u64) f64 {
+        const d: f64 = @floatFromInt(@min(done, total));
+        return d / @as(f64, @floatFromInt(total));
+    }
+};
+
+/// How much of a file a controlled copy moves between checkpoints. Big
+/// enough that copy_file_range does real work per call, small enough
+/// that a pause is felt within a moment on a slow disk.
+pub const copy_chunk_bytes = 1 << 20;
+
 pub const Operation = struct {
     kind: Kind,
     /// Absolute paths. Borrowed.
@@ -142,13 +250,63 @@ pub const Operation = struct {
     /// Which trash, and the date to file things under. Required for
     /// `.trash`, ignored otherwise.
     trash: ?trash_mod.Options = null,
+    /// Pause/cancel and progress from another thread. With one, a copy
+    /// or a delete first counts what it is about to go through.
+    control: ?*Control = null,
 
     pub fn run(self: Operation, io: std.Io, alloc: std.mem.Allocator, hooks: Hooks) Result {
-        var runner: Runner = .{ .io = io, .alloc = alloc, .hooks = hooks };
+        var runner: Runner = .{ .io = io, .alloc = alloc, .hooks = hooks, .control = self.control };
+        if (self.control) |c| {
+            measure(io, alloc, self, c) catch {
+                runner.result.cancelled = true;
+                return runner.result;
+            };
+        }
         runner.runAll(self);
         return runner.result;
     }
 };
+
+/// Fills in `c`'s totals for `op`: every entry beneath the sources (and,
+/// for a copy, every regular file's size), or just the sources for a
+/// move or a trash. What it can't read simply isn't counted; the run
+/// proper reports it. Stops early on a cancel.
+pub fn measure(io: std.Io, alloc: std.mem.Allocator, op: Operation, c: *Control) error{Cancelled}!void {
+    switch (op.kind) {
+        .move, .trash => {
+            c.items_total.store(op.sources.len, .release);
+            return;
+        },
+        .copy, .delete => {},
+        .chmod, .chown => return,
+    }
+    c.scanning.store(true, .release);
+    defer c.scanning.store(false, .release);
+    for (op.sources) |src| try measureTree(io, alloc, c, src, op.kind == .copy);
+}
+
+fn measureTree(io: std.Io, alloc: std.mem.Allocator, c: *Control, path: []const u8, bytes: bool) error{Cancelled}!void {
+    try c.checkpoint(io);
+    const cwd = std.Io.Dir.cwd();
+    const st = cwd.statFile(io, path, .{ .follow_symlinks = false }) catch return;
+    _ = c.items_total.fetchAdd(1, .acq_rel);
+    switch (st.kind) {
+        .directory => {
+            var dir = cwd.openDir(io, path, .{ .iterate = true }) catch return;
+            defer dir.close(io);
+            var it = dir.iterate();
+            while (it.next(io) catch return) |entry| {
+                const child = std.fs.path.join(alloc, &.{ path, entry.name }) catch return;
+                defer alloc.free(child);
+                try measureTree(io, alloc, c, child, bytes);
+            }
+        },
+        .file => if (bytes) {
+            _ = c.bytes_total.fetchAdd(st.size, .acq_rel);
+        },
+        else => {},
+    }
+}
 
 /// F7, F2 and F2's name check. They live in `applib` because zoe's
 /// sidebar offers the same three in place; see `applib/fsops.zig`.
@@ -191,6 +349,7 @@ const Runner = struct {
     io: std.Io,
     alloc: std.mem.Allocator,
     hooks: Hooks,
+    control: ?*Control = null,
     result: Result = .{},
     policy: Policy = .ask,
     no_trash_policy: NoTrashPolicy = .ask,
@@ -202,7 +361,7 @@ const Runner = struct {
             self.hooks.onProgress(self.hooks.ctx, op.kind, i, op.sources.len, src);
             const outcome = switch (op.kind) {
                 .trash => self.trashOne(op.trash.?, src),
-                .delete => self.deleteOne(src),
+                .delete => if (self.control != null) self.deleteWalk(src) else self.deleteOne(src),
                 .copy, .move => self.transferOne(op, src),
                 .chmod, .chown => unreachable,
             };
@@ -210,7 +369,107 @@ const Runner = struct {
                 self.result.cancelled = true;
                 return;
             };
+            if (op.kind == .move or op.kind == .trash) self.countItem();
         }
+    }
+
+    /// A `Control` checkpoint, also naming `path` as the entry at hand.
+    /// Free without a control.
+    fn checkpoint(self: *Runner, path: []const u8) Stop!void {
+        const c = self.control orelse return;
+        try c.checkpoint(self.io);
+        c.setCurrent(self.io, path);
+    }
+
+    fn countItem(self: *Runner) void {
+        if (self.control) |c| _ = c.items_done.fetchAdd(1, .acq_rel);
+    }
+
+    /// `deleteOne` an entry at a time, so a pause or a cancel can take
+    /// hold partway through a big tree. A directory whose contents
+    /// didn't all go is left, without a second failure for it.
+    fn deleteWalk(self: *Runner, path: []const u8) Stop!void {
+        _ = try self.deleteEntry(path);
+    }
+
+    /// True when `path` is gone.
+    fn deleteEntry(self: *Runner, path: []const u8) Stop!bool {
+        try self.checkpoint(path);
+        const cwd = std.Io.Dir.cwd();
+        const st = cwd.statFile(self.io, path, .{ .follow_symlinks = false }) catch |err| {
+            try self.fail(path, err);
+            return false;
+        };
+        if (st.kind == .directory) {
+            var emptied = true;
+            {
+                var dir = cwd.openDir(self.io, path, .{ .iterate = true }) catch |err| {
+                    try self.fail(path, err);
+                    return false;
+                };
+                defer dir.close(self.io);
+                var it = dir.iterate();
+                while (it.next(self.io) catch |err| {
+                    try self.fail(path, err);
+                    return false;
+                }) |entry| {
+                    const child = std.fs.path.join(self.alloc, &.{ path, entry.name }) catch |err| {
+                        try self.fail(path, err);
+                        return false;
+                    };
+                    defer self.alloc.free(child);
+                    if (!try self.deleteEntry(child)) emptied = false;
+                }
+            }
+            if (!emptied) return false;
+            cwd.deleteDir(self.io, path) catch |err| {
+                try self.fail(path, err);
+                return false;
+            };
+        } else {
+            cwd.deleteFile(self.io, path) catch |err| {
+                try self.fail(path, err);
+                return false;
+            };
+        }
+        self.result.done += 1;
+        self.countItem();
+        return true;
+    }
+
+    /// `src` to `dest` a chunk at a time, with a checkpoint between
+    /// chunks, through a temporary file that only replaces `dest` once
+    /// it is whole: a cancel (or a failure) leaves nothing behind. The
+    /// same steps as `Dir.copyFile`, which is what runs without a
+    /// control.
+    fn copyFileChunked(self: *Runner, src: []const u8, dest: []const u8) (Stop || std.Io.Dir.CopyFileError)!void {
+        const cwd = std.Io.Dir.cwd();
+        const c = self.control orelse return cwd.copyFile(src, cwd, dest, self.io, .{});
+
+        const file = try cwd.openFile(self.io, src, .{});
+        var reader: std.Io.File.Reader = .init(file, self.io, &.{});
+        defer reader.file.close(self.io);
+        const st = try reader.file.stat(self.io);
+        reader.size = st.size;
+
+        var atomic = try cwd.createFileAtomic(self.io, dest, .{ .permissions = st.permissions, .replace = true });
+        defer atomic.deinit(self.io);
+        // Only used when the kernel can't copy fd to fd itself.
+        var buf: [64 * 1024]u8 = undefined;
+        var writer = atomic.file.writer(self.io, &buf);
+
+        while (true) {
+            try c.checkpoint(self.io);
+            const n = writer.interface.sendFileAll(&reader, .limited(copy_chunk_bytes)) catch |err| switch (err) {
+                error.ReadFailed => return reader.err.?,
+                error.WriteFailed => return writer.err.?,
+            };
+            _ = c.bytes_done.fetchAdd(n, .acq_rel);
+            if (n < copy_chunk_bytes) break;
+        }
+        try writer.flush();
+        try c.checkpoint(self.io);
+        try atomic.replace(self.io);
     }
 
     /// Records a failure and asks whether to go on. `Stop` means no.
@@ -317,6 +576,8 @@ const Runner = struct {
     /// that already exists at `dest` is merged into rather than treated as
     /// a conflict; files and links inside it conflict one by one.
     fn copyTree(self: *Runner, src: []const u8, dest: []const u8) Stop!void {
+        try self.checkpoint(src);
+        defer self.countItem();
         const cwd = std.Io.Dir.cwd();
         const st = cwd.statFile(self.io, src, .{ .follow_symlinks = false }) catch |err| return self.fail(src, err);
         switch (st.kind) {
@@ -356,7 +617,10 @@ const Runner = struct {
                     // A directory in the way isn't replaced by `copyFile`.
                     if (isDirectory(self.io, dest)) cwd.deleteTree(self.io, dest) catch |err| return self.fail(dest, err);
                 }
-                cwd.copyFile(src, cwd, dest, self.io, .{}) catch |err| return self.fail(src, err);
+                self.copyFileChunked(src, dest) catch |err| switch (err) {
+                    error.Cancelled => return error.Cancelled,
+                    else => return self.fail(src, err),
+                };
                 self.result.done += 1;
             },
         }

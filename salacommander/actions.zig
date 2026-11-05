@@ -119,6 +119,10 @@ pub const Action = enum {
     /// Open or close the shell panel across the bottom (see
     /// `applib/shellpanel.zig`). Closing it leaves the shell running.
     toggleShell,
+    /// Open or close the background operations pane: every copy, move,
+    /// trash and delete, queued, running or recently done, to pause,
+    /// resume, cancel or answer (see `opqueue.zig`).
+    operations,
 
     /// Re-order the active pane. Directories still lead; picking the
     /// order already in force flips it, the way a header click does.
@@ -199,6 +203,7 @@ pub const defaults = [_]keybind.Default(Action){
     .{ .chord = "super+delete", .action = .sudoDelete },
 
     .{ .chord = "ctrl+`", .action = .toggleShell },
+    .{ .chord = "ctrl+j", .action = .operations },
 
     // Total Commander's sort keys.
     .{ .chord = "ctrl+F3", .action = .sortByName },
@@ -267,6 +272,7 @@ pub fn barLabel(action: Action) []const u8 {
         .viewSmall => "Small",
         .viewLarge => "Large",
         .toggleShell => "Shell",
+        .operations => "Ops",
         .toggleView => "View",
         .refresh => "Reread",
         .quit => "Quit",
@@ -333,6 +339,7 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
         .sudoChmod => "Change Mode as Root",
         .sudoChown => "Change Owner/Group as Root",
         .toggleShell => "Toggle Shell Panel",
+        .operations => "Background Operations",
         .sortByExt => "Sort by Extension",
         .sortByName => "Sort by Name",
         .sortBySize => "Sort by Size",

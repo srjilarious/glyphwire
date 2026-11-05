@@ -25,6 +25,14 @@
 //! kind of message, and its answers come back the same way. NUL is the
 //! one byte a path can't hold, so a name with a newline or bytes that
 //! aren't UTF-8 goes through untouched.
+//!
+//! Copies, moves and deletes run on the background queue
+//! (`opqueue.zig`), so the helper runs them under a `fileops.Control`
+//! and sends a `meter` message (its counts and the entry at hand) every
+//! `meter_interval_ms` alongside its questions. Pause, resume and cancel
+//! can't go down the pipe -- the helper only reads it when it has asked
+//! something -- so they are signals: SIGUSR1, SIGUSR2 and SIGTERM, sent
+//! to sudo, which relays what it is sent to the command it ran.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -53,8 +61,46 @@ pub fn helperMain(io: std.Io, alloc: std.mem.Allocator, args: []const [:0]const 
     var in = std.Io.File.stdin().readerStreaming(io, &in_buf);
     var out_buf: [2 * std.fs.max_path_bytes]u8 = undefined;
     var out = std.Io.File.stdout().writerStreaming(io, &out_buf);
+    installControlSignals();
     return serve(io, alloc, plain, &in.interface, &out.interface);
 }
+
+/// The helper's control, for its signal handlers to reach. Only the
+/// helper process ever sets it (`installControlSignals`).
+var signal_control: fileops.Control = .{};
+var signals_installed = false;
+
+/// The signals the commander pauses, resumes and cancels the helper with.
+pub const pause_signal: std.posix.SIG = .USR1;
+pub const resume_signal: std.posix.SIG = .USR2;
+pub const cancel_signal: std.posix.SIG = .TERM;
+
+fn installControlSignals() void {
+    if (std.posix.Sigaction == void) return;
+    const act: std.posix.Sigaction = .{
+        .handler = .{ .handler = onControlSignal },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESTART,
+    };
+    std.posix.sigaction(pause_signal, &act, null);
+    std.posix.sigaction(resume_signal, &act, null);
+    std.posix.sigaction(cancel_signal, &act, null);
+    signals_installed = true;
+}
+
+/// Only atomic stores: all a signal handler may safely do.
+fn onControlSignal(sig: std.posix.SIG) callconv(.c) void {
+    switch (sig) {
+        pause_signal => signal_control.pause(),
+        resume_signal => signal_control.@"resume"(),
+        cancel_signal => signal_control.cancel(),
+        else => {},
+    }
+}
+
+/// How often the helper reports its counts while a copy, move or delete
+/// runs.
+pub const meter_interval_ms = 200;
 
 /// Runs the operation `args` names, reporting over `out` and reading the
 /// answers to its questions from `in`, and ends with a `done` message.
@@ -65,16 +111,26 @@ pub fn serve(io: std.Io, alloc: std.mem.Allocator, args: []const []const u8, in:
     const op = std.meta.stringToEnum(Op, args[0]) orelse return 2;
     const rest = args[1..];
 
-    var remote: Remote = .{ .in = in, .out = out };
+    var remote: Remote = .{ .io = io, .in = in, .out = out };
+    // In the helper proper, the one its signals reach; in a test, one of
+    // its own.
+    var local_control: fileops.Control = .{};
+    const control = if (signals_installed) &signal_control else &local_control;
     const result: fileops.Result = switch (op) {
         .copy, .move => blk: {
             if (rest.len < 2) return 2;
             const kind: fileops.Kind = if (op == .copy) .copy else .move;
-            break :blk (fileops.Operation{ .kind = kind, .dest = rest[0], .sources = rest[1..] }).run(io, alloc, remote.hooks());
+            var meter: Meter = .{ .remote = &remote, .control = control };
+            meter.start();
+            defer meter.stop();
+            break :blk (fileops.Operation{ .kind = kind, .dest = rest[0], .sources = rest[1..], .control = control }).run(io, alloc, remote.hooks());
         },
         .delete => blk: {
             if (rest.len < 1) return 2;
-            break :blk (fileops.Operation{ .kind = .delete, .sources = rest }).run(io, alloc, remote.hooks());
+            var meter: Meter = .{ .remote = &remote, .control = control };
+            meter.start();
+            defer meter.stop();
+            break :blk (fileops.Operation{ .kind = .delete, .sources = rest, .control = control }).run(io, alloc, remote.hooks());
         },
         .mkdir => blk: {
             if (rest.len != 1) return 2;
@@ -110,26 +166,75 @@ fn single(outcome: anyerror!void) fileops.Result {
     return .{ .done = 1 };
 }
 
+/// Sends a `meter` message every `meter_interval_ms` from a thread of
+/// its own while an operation runs: the operation's thread is busy in a
+/// copy and has nothing to send it from. When the thread can't start,
+/// the commander just sees no counts.
+const Meter = struct {
+    remote: *Remote,
+    control: *fileops.Control,
+    stopping: std.atomic.Value(bool) = .init(false),
+    thread: ?std.Thread = null,
+
+    fn start(self: *Meter) void {
+        self.thread = std.Thread.spawn(.{}, loop, .{self}) catch null;
+    }
+
+    /// Ends the thread and sends the final counts.
+    fn stop(self: *Meter) void {
+        self.stopping.store(true, .release);
+        if (self.thread) |t| t.join();
+        self.send();
+    }
+
+    fn loop(self: *Meter) void {
+        while (!self.stopping.load(.acquire)) {
+            self.send();
+            std.Io.sleep(self.remote.io, .fromMilliseconds(meter_interval_ms), .awake) catch return;
+        }
+    }
+
+    fn send(self: *Meter) void {
+        const c = self.control;
+        var nums: [4][24]u8 = undefined;
+        var name_buf: [256]u8 = undefined;
+        self.remote.send(&.{
+            "meter",
+            std.fmt.bufPrint(&nums[0], "{d}", .{c.items_done.load(.acquire)}) catch unreachable,
+            std.fmt.bufPrint(&nums[1], "{d}", .{c.items_total.load(.acquire)}) catch unreachable,
+            std.fmt.bufPrint(&nums[2], "{d}", .{c.bytes_done.load(.acquire)}) catch unreachable,
+            std.fmt.bufPrint(&nums[3], "{d}", .{c.bytes_total.load(.acquire)}) catch unreachable,
+            c.currentName(self.remote.io, &name_buf),
+        });
+    }
+};
+
 /// The helper's end of the pipe, as `fileops.Hooks`. A pipe that breaks
 /// (the commander went away) cancels the operation at its next question.
+/// `send` is locked: the meter thread writes here too.
 const Remote = struct {
+    io: std.Io,
     in: *std.Io.Reader,
     out: *std.Io.Writer,
-    broken: bool = false,
+    broken: std.atomic.Value(bool) = .init(false),
+    mutex: std.Io.Mutex = .init,
 
     fn hooks(self: *Remote) fileops.Hooks {
         return .{ .ctx = self, .onConflict = onConflict, .onProgress = onProgress, .onError = onError };
     }
 
     fn send(self: *Remote, fields: []const []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.broken.load(.acquire)) return;
         writeFields(self.out, fields) catch {
-            self.broken = true;
+            self.broken.store(true, .release);
         };
     }
 
     /// The answer to the question just sent, or null if there is none.
     fn answer(self: *Remote) ?[]const u8 {
-        if (self.broken) return null;
+        if (self.broken.load(.acquire)) return null;
         return (self.in.takeDelimiter(0) catch return null) orelse null;
     }
 
@@ -174,6 +279,13 @@ fn writeFields(w: *std.Io.Writer, fields: []const []const u8) !void {
 /// question to `hooks` and writing the answer to `out`. Null when the
 /// helper stopped before `done` -- sudo refused to run it, say.
 pub fn drive(alloc: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer, hooks: fileops.Hooks) !?fileops.Result {
+    return driveMetered(alloc, in, out, hooks, null);
+}
+
+/// `drive`, copying the helper's `meter` counts into `meter` (whose
+/// `state` this leaves alone: pausing the helper is a signal, see
+/// `RunOptions`). `io` is for the control's lock.
+pub fn driveMetered(alloc: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer, hooks: fileops.Hooks, meter: ?Metered) !?fileops.Result {
     var arena: std.heap.ArenaAllocator = .init(alloc);
     defer arena.deinit();
     while (true) {
@@ -181,7 +293,17 @@ pub fn drive(alloc: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer, 
         const a = arena.allocator();
         const tag = (try readField(a, in)) orelse return null;
 
-        if (std.mem.eql(u8, tag, "progress")) {
+        if (std.mem.eql(u8, tag, "meter")) {
+            const f = (try readFields(a, in, 5)) orelse return null;
+            if (meter) |m| {
+                m.control.items_done.store(try parseCount(f[0]), .release);
+                m.control.items_total.store(try parseCount(f[1]), .release);
+                m.control.bytes_done.store(try parseCount(f[2]), .release);
+                m.control.bytes_total.store(try parseCount(f[3]), .release);
+                if (f[4].len > 0) m.control.setCurrent(m.io, f[4]);
+                if (m.ready) |r| r.store(true, .release);
+            }
+        } else if (std.mem.eql(u8, tag, "progress")) {
             const f = (try readFields(a, in, 4)) orelse return null;
             const kind = std.meta.stringToEnum(fileops.Kind, f[0]) orelse return error.BadHelperMessage;
             hooks.onProgress(hooks.ctx, kind, try parseCount(f[1]), try parseCount(f[2]), f[3]);
@@ -253,10 +375,33 @@ pub const Outcome = union(enum) {
     }
 };
 
+/// Where `driveMetered` puts the helper's counts.
+pub const Metered = struct {
+    io: std.Io,
+    control: *fileops.Control,
+    /// Set at the first `meter`: the helper's signal handlers are in by
+    /// then, so `pause_signal` is safe to send.
+    ready: ?*std.atomic.Value(bool) = null,
+};
+
+/// For a helper run off the UI thread (`opqueue.zig`).
+pub const RunOptions = struct {
+    /// Filled from the helper's `meter` messages.
+    meter: ?Metered = null,
+    /// sudo's pid once it has started, 0 before and after: where
+    /// `pause_signal` and its fellows go.
+    pid: ?*std.atomic.Value(i32) = null,
+};
+
 /// Runs the helper as root -- `exe` is salacommander's own path -- for
 /// `args` (`Op` first), asking `hooks` its questions. Credentials must
 /// already be cached (`hasCachedCredentials` / `checkPassword`).
 pub fn run(io: std.Io, alloc: std.mem.Allocator, exe: []const u8, args: []const []const u8, hooks: fileops.Hooks) !Outcome {
+    return runWith(io, alloc, exe, args, hooks, .{});
+}
+
+/// `run`, with `opts`.
+pub fn runWith(io: std.Io, alloc: std.mem.Allocator, exe: []const u8, args: []const []const u8, hooks: fileops.Hooks, opts: RunOptions) !Outcome {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(alloc);
     try argv.appendSlice(alloc, &.{ "sudo", "-n", "--", exe, helper_flag });
@@ -274,13 +419,17 @@ pub fn run(io: std.Io, alloc: std.mem.Allocator, exe: []const u8, args: []const 
         var in = child.stdout.?.readerStreaming(io, &in_buf);
         var out_buf: [256]u8 = undefined;
         var out = child.stdin.?.writerStreaming(io, &out_buf);
-        break :blk drive(alloc, &in.interface, &out.interface, hooks);
+        if (opts.pid) |p| p.store(child.id.?, .release);
+        break :blk driveMetered(alloc, &in.interface, &out.interface, hooks, opts.meter);
     };
     child.stdin.?.close(io);
     child.stdin = null;
 
     const complaint = try readAll(io, alloc, child.stderr.?);
     defer alloc.free(complaint);
+    // Cleared before the reap, so nothing signals a pid that may by then
+    // belong to some other process.
+    if (opts.pid) |p| p.store(0, .release);
     _ = child.wait(io) catch {};
 
     if (driven) |maybe| {

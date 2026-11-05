@@ -73,6 +73,7 @@ the system at runtime; glyphwire doesn't bundle it.
 | `icons/dev/` | Devicon, Lobe Icons | MIT (`DEVICON-LICENSE.txt`, `LOBE-ICONS-LICENSE.txt`) |
 | `icons/distro/` | Devicon | MIT (`DEVICON-LICENSE.txt`) |
 | `icons/status/` | KDE Oxygen | **LGPL-3.0** (`README.txt`) |
+| `icons/ops/` | KDE Oxygen | **LGPL-3.0** (`README.txt`) |
 | `icons/box/` | Generated for this project with Pillow | MPL-2.0, as project assets |
 | `ninepatch/` | Generated for this project with Pillow (`scripts/gen-ninepatches.py`) | MPL-2.0, as project assets |
 | `icons/notify/` | Undocumented — see Open items | Unconfirmed |

@@ -33,6 +33,9 @@ The shell `glyphwire` spawns.
 - **Embedding.** `--embed` runs the same prompt inside another client's
   layer (zoe's and salacommander's Ctrl+` panel), and `--context` on a
   context the host made for it (the context switcher's new shell).
+  `gw-shell --run <command>` runs one plain terminal program on a screen
+  of its own, with no prompt, and exits with its status: how
+  salacommander opens a file in vim or less.
 - **Jobs.** `exit` leaves background programs with a screen of their own
   running. Super+Delete stops a foreground program that ignores Ctrl+C:
   SIGTERM to its process group, then SIGKILL after three seconds
@@ -175,6 +178,12 @@ A two-pane file manager in the Norton / Midnight Commander tradition.
 - F3 searches below the pane with zoe's fuzzy finder; F4 opens a file in
   zoe, Shift+F4 a new one. Launches don't block the file manager.
 - F8 moves to the freedesktop.org trash, Shift+F8 deletes outright.
+- Copy, move, trash and delete run in a background queue, one at a time.
+  Ctrl+J shows every job with its progress and pauses, resumes, cancels
+  or answers it. A cancelled copy leaves no half-written file, and a
+  job's question waits there (or pops up at once, if configured).
+- An open action or the editor marked `terminal = true` (vim, less)
+  gets a terminal screen of its own through `gw-shell --run`.
 - F1 changes permissions (twelve toggles kept in step with the octal
   value) or owner and group, recursively if asked.
 - Super on the same function keys does it as root through sudo, with a

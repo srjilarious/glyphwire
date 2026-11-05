@@ -38,10 +38,23 @@ pub const KeyOverride = keybind.Override(actions.Action);
 pub const OpenAction = struct {
     ext: []u8,
     command: ?[]u8,
+    /// The table form's `terminal = true`: see `openaction.Action`.
+    terminal: bool = false,
 };
 
 /// F4's editor when the config names none.
 pub const default_editor = "zoe";
+
+/// `operation_questions`: what a background job's question ("target
+/// exists", "this failed, carry on?") does when it comes up.
+pub const OperationQuestions = enum {
+    /// Waits, flagged in the bar and in the Ctrl+J operations pane,
+    /// until it is answered from there. The default: nothing pops up
+    /// over whatever you're doing.
+    pane,
+    /// Puts the dialog up at once.
+    dialog,
+};
 
 pub const Config = struct {
     view: pane_mod.ViewMode = .small,
@@ -62,10 +75,14 @@ pub const Config = struct {
     /// extension wins, as `openaction.resolve` scans last-match.
     open_actions: []OpenAction = &.{},
     /// F4's command template, owned, or null for `default_editor`. Same
-    /// rules as an `open_actions` command (`{sel}`, or the path appended),
-    /// and the same limit: it must be a glyphwire client, since it runs
-    /// in the session with no terminal of its own (see `Ui.runInSession`).
+    /// rules as an `open_actions` command (`{sel}`, or the path
+    /// appended), including the table form: `{ "vim {sel}", terminal =
+    /// true }` runs it on a terminal context of its own.
     editor: ?[]u8 = null,
+    /// The editor table's `terminal = true`.
+    editor_terminal: bool = false,
+    /// `operation_questions`: see `OperationQuestions`.
+    operation_questions: OperationQuestions = .pane,
     /// `divider_style` / `divider_chars`: how the host draws the band
     /// between the panes (`applib/dividerconf.zig`). Empty, the default,
     /// inherits the host's `pane_divider_style`.
@@ -110,7 +127,7 @@ pub const Config = struct {
     /// config; the caller frees only the slice.
     pub fn openActions(self: *const Config, alloc: std.mem.Allocator) ![]openaction.Action {
         const out = try alloc.alloc(openaction.Action, self.open_actions.len);
-        for (self.open_actions, out) |o, *a| a.* = .{ .ext = o.ext, .command = o.command };
+        for (self.open_actions, out) |o, *a| a.* = .{ .ext = o.ext, .command = o.command, .terminal = o.terminal };
         return out;
     }
 };
@@ -165,15 +182,63 @@ const Apply = struct {
         cfg.theme = themeconf.Owned.read(lua, self.alloc, conf_name);
         if (conf.enumValue(lua, shellpanel.Position, "shell_position")) |v| cfg.shell_position = v;
         if (conf.uint(lua, u8, "shell_float_percent", float_percent)) |v| cfg.shell_float_percent = v;
-        if (conf.string(lua, "editor")) |v| {
-            if (std.mem.trim(u8, v, " ").len == 0) {
-                conf.warn("`editor` is empty; ignored", .{});
-            } else {
-                cfg.editor = self.alloc.dupe(u8, v) catch null;
-            }
+        if (conf.enumValue(lua, OperationQuestions, "operation_questions")) |v| cfg.operation_questions = v;
+        self.readEditor(lua);
+    }
+
+    /// `editor`: a command, or the `{ command, terminal = bool }` table.
+    fn readEditor(self: *Apply, lua: *Lua) void {
+        _ = lua.getField(-1, "editor");
+        defer lua.pop(1);
+        const cmd: CommandEntry = switch (lua.typeOf(-1)) {
+            .nil => return,
+            .string => .{ .command = lua.toString(-1) catch return },
+            .table => readCommandTable(lua, "editor") orelse return,
+            else => {
+                conf.warn("`editor` must be a command or a table; ignored", .{});
+                return;
+            },
+        };
+        if (std.mem.trim(u8, cmd.command, " ").len == 0) {
+            conf.warn("`editor` is empty; ignored", .{});
+            return;
         }
+        self.cfg.editor = self.alloc.dupe(u8, cmd.command) catch return;
+        self.cfg.editor_terminal = cmd.terminal;
     }
 };
+
+/// A command in either spelling: a bare string, or a table.
+const CommandEntry = struct {
+    command: []const u8,
+    terminal: bool = false,
+};
+
+/// The table at the top of the stack as a command: its first array item
+/// or its `command` field, and an optional `terminal` boolean. `what`
+/// names it in warnings. Null (warned) when there's no command in it.
+/// Borrowed from Lua.
+fn readCommandTable(lua: *Lua, what: []const u8) ?CommandEntry {
+    var command: ?[]const u8 = null;
+    if (lua.rawGetIndex(-1, 1) == .string) command = lua.toString(-1) catch null;
+    lua.pop(1);
+    if (command == null) {
+        if (lua.getField(-1, "command") == .string) command = lua.toString(-1) catch null;
+        lua.pop(1);
+    }
+    var terminal = false;
+    switch (lua.getField(-1, "terminal")) {
+        .nil => {},
+        .boolean => terminal = lua.toBoolean(-1),
+        else => conf.warn("{s}: `terminal` is not true/false; ignored", .{what}),
+    }
+    lua.pop(1);
+    const c = command orelse {
+        conf.warn("{s}: the table names no command; ignored", .{what});
+        return null;
+    };
+    return .{ .command = c, .terminal = terminal };
+}
 
 /// `load`, reading the file from glyphwire's config directory. A missing
 /// file is the normal case: defaults, nothing logged.
@@ -221,14 +286,22 @@ fn readOpenActions(alloc: std.mem.Allocator, lua: *Lua) ![]OpenAction {
             continue;
         }
         const raw = lua.toString(-2) catch continue;
+        var terminal = false;
         const command: ?[]const u8 = switch (lua.typeOf(-1)) {
             .string => lua.toString(-1) catch continue,
+            .table => blk: {
+                var what_buf: [96]u8 = undefined;
+                const what = std.fmt.bufPrint(&what_buf, "open_actions[\"{s}\"]", .{raw}) catch "open_actions";
+                const entry = readCommandTable(lua, what) orelse continue;
+                terminal = entry.terminal;
+                break :blk entry.command;
+            },
             .boolean => if (lua.toBoolean(-1)) {
                 conf.warn("open_actions[\"{s}\"] = true means nothing; use a command or false", .{raw});
                 continue;
             } else null,
             else => {
-                conf.warn("open_actions[\"{s}\"] must be a command or false; ignored", .{raw});
+                conf.warn("open_actions[\"{s}\"] must be a command, a table or false; ignored", .{raw});
                 continue;
             },
         };
@@ -238,7 +311,7 @@ fn readOpenActions(alloc: std.mem.Allocator, lua: *Lua) ![]OpenAction {
         };
         errdefer alloc.free(ext);
         const command_copy: ?[]u8 = if (command) |c| try alloc.dupe(u8, c) else null;
-        try out.append(alloc, .{ .ext = ext, .command = command_copy });
+        try out.append(alloc, .{ .ext = ext, .command = command_copy, .terminal = terminal });
     }
     // Lua's table order is unspecified and a later entry for the same
     // extension wins, so sort for a stable outcome, as `luaconf.keys` does.
