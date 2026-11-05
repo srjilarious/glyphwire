@@ -34,6 +34,7 @@ const actions = @import("actions.zig");
 const editor = @import("editor.zig");
 const lsp = @import("lsp.zig");
 const diskwatch = @import("diskwatch.zig");
+const fileformat = @import("fileformat.zig");
 
 const Lua = luaconf.Lua;
 
@@ -102,6 +103,43 @@ pub const default_lsp_servers = [_]lsp.ServerConfig{
     },
     .{ .name = "ruff", .languages = &.{"python"}, .cmd = &.{ "ruff", "server" } },
 };
+
+/// One language's save settings from `config.language_settings`. Null
+/// leaves the global setting in charge.
+pub const LanguageSettings = struct {
+    language: []const u8,
+    trim_trailing_whitespace: ?bool = null,
+    insert_final_newline: ?bool = null,
+};
+
+/// Markdown keeps trailing whitespace: two spaces at a line's end are a
+/// hard line break there, and trimming them changes the document.
+pub const default_language_settings = [_]LanguageSettings{
+    .{ .language = "markdown", .trim_trailing_whitespace = false },
+};
+
+/// The global save settings with no config file.
+pub const default_save_fixups: editor.Editor.SaveFixups = .{
+    .trim_trailing_whitespace = true,
+    .insert_final_newline = false,
+};
+
+/// `global` with `language`'s entry in `settings` laid over it, field
+/// by field. Null `language` (plain text) is `global` as it is.
+pub fn saveFixupsFor(
+    global: editor.Editor.SaveFixups,
+    settings: []const LanguageSettings,
+    language: ?[]const u8,
+) editor.Editor.SaveFixups {
+    var fx = global;
+    const lang = language orelse return fx;
+    for (settings) |s| {
+        if (!std.mem.eql(u8, s.language, lang)) continue;
+        if (s.trim_trailing_whitespace) |v| fx.trim_trailing_whitespace = v;
+        if (s.insert_final_newline) |v| fx.insert_final_newline = v;
+    }
+    return fx;
+}
 
 /// The parsed config. Everything it points at is owned by `arena`.
 pub const Config = struct {
@@ -187,6 +225,24 @@ pub const Config = struct {
     /// `config.fold_column` -- the gutter column of fold markers.
     /// Default true; `:set foldcolumn=…` overrides.
     fold_column: bool = true,
+    /// `config.line_ending` -- `"lf"` (the default) or `"crlf"`: what a
+    /// new file is written with, and what a file mixing the two is
+    /// normalised to on save. A file using one consistently keeps it
+    /// (`zoe/fileformat.zig`).
+    line_ending: fileformat.LineEnding = .lf,
+    /// `config.trim_trailing_whitespace` -- a save strips spaces and tabs
+    /// from the ends of lines. Default true; Markdown is exempt unless
+    /// `language_settings` says otherwise, since two trailing spaces are
+    /// a line break there. `:set trim=…` overrides per buffer.
+    trim_trailing_whitespace: bool = default_save_fixups.trim_trailing_whitespace,
+    /// `config.insert_final_newline` -- a save ends a file that doesn't
+    /// with a newline. Default false. `:set finalnewline=…` overrides
+    /// per buffer.
+    insert_final_newline: bool = default_save_fixups.insert_final_newline,
+    /// `config.language_settings` -- the two above per language, as
+    /// `{ markdown = { trim_trailing_whitespace = false } }`, merged by
+    /// language over `default_language_settings`. In the arena.
+    language_settings: []const LanguageSettings = &default_language_settings,
     /// `config.start_mode` -- the mode a buffer opens in: `"normal"`
     /// (the default) or `"insert"`, for typing straight away the way a
     /// non-modal editor does. Every buffer, not just the first: `:e`,
@@ -247,6 +303,16 @@ pub const Config = struct {
 
     pub fn deinit(self: *Config) void {
         self.arena.deinit();
+    }
+
+    /// What a save in `language` (null: plain text) does to the text:
+    /// that language's `language_settings` where it sets one, the
+    /// global setting where it doesn't.
+    pub fn saveFixups(self: *const Config, language: ?[]const u8) editor.Editor.SaveFixups {
+        return saveFixupsFor(.{
+            .trim_trailing_whitespace = self.trim_trailing_whitespace,
+            .insert_final_newline = self.insert_final_newline,
+        }, self.language_settings, language);
     }
 
     /// The theme `config.theme` names, resolved against zoe's `themes`
@@ -347,6 +413,10 @@ const Apply = struct {
         if (conf.boolean(lua, "auto_indent")) |v| cfg.auto_indent = v;
         if (conf.boolean(lua, "auto_close")) |v| cfg.auto_close = v;
         if (conf.boolean(lua, "fold_column")) |v| cfg.fold_column = v;
+        if (conf.enumValue(lua, fileformat.LineEnding, "line_ending")) |v| cfg.line_ending = v;
+        if (conf.boolean(lua, "trim_trailing_whitespace")) |v| cfg.trim_trailing_whitespace = v;
+        if (conf.boolean(lua, "insert_final_newline")) |v| cfg.insert_final_newline = v;
+        cfg.language_settings = readLanguageSettings(lua, a, cfg.language_settings);
         if (conf.enumValue(lua, StartMode, "start_mode")) |v| cfg.start_mode = v;
         if (conf.number(lua, f64, "tab_tooltip_delay_ms", delay)) |v| cfg.tab_tooltip_delay_ms = v;
         if (conf.boolean(lua, "workspace_autosave")) |v| cfg.workspace_autosave = v;
@@ -492,6 +562,44 @@ fn readLangs(lua: *Lua, a: std.mem.Allocator) []const syntax.LangDef {
 /// the common edits one line each: pointing `zls` at a different binary, or
 /// turning `ruff` off, without having to restate the servers you were happy
 /// with. A name the defaults don't have is a new server.
+/// `config.language_settings`: a table keyed by language name, each value
+/// a table of `trim_trailing_whitespace` / `insert_final_newline`.
+/// Merged by language over `current`, so a config's `markdown` entry
+/// changes only the fields it names. A key that isn't a string or a
+/// value that isn't a table is warned about and skipped.
+fn readLanguageSettings(lua: *Lua, a: std.mem.Allocator, current: []const LanguageSettings) []const LanguageSettings {
+    const t = lua.getField(-1, "language_settings");
+    defer lua.pop(1);
+    if (t != .table) {
+        if (t != .nil) conf.warn("`language_settings` is not a table; ignored", .{});
+        return current;
+    }
+    var out: std.ArrayList(LanguageSettings) = .empty;
+    out.appendSlice(a, current) catch return current;
+    lua.pushNil();
+    while (lua.next(-2)) {
+        // Key at -2, value at -1; `toString` only on a real string key,
+        // or it converts the key in place and breaks `next`.
+        defer lua.pop(1);
+        if (lua.typeOf(-2) != .string) continue;
+        const name = lua.toString(-2) catch continue;
+        if (lua.typeOf(-1) != .table) {
+            conf.warn("language_settings.{s} is not a table; ignored", .{name});
+            continue;
+        }
+        const entry: *LanguageSettings = blk: {
+            for (out.items) |*s| if (std.mem.eql(u8, s.language, name)) break :blk s;
+            const owned = a.dupe(u8, name) catch continue;
+            const slot = out.addOne(a) catch continue;
+            slot.* = .{ .language = owned };
+            break :blk slot;
+        };
+        if (conf.boolean(lua, "trim_trailing_whitespace")) |v| entry.trim_trailing_whitespace = v;
+        if (conf.boolean(lua, "insert_final_newline")) |v| entry.insert_final_newline = v;
+    }
+    return out.toOwnedSlice(a) catch current;
+}
+
 fn readLsp(lua: *Lua, a: std.mem.Allocator, cfg: *Config) void {
     if (lua.getField(-1, "lsp") != .table) {
         lua.pop(1);

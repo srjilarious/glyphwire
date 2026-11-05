@@ -33,6 +33,7 @@ const actions = @import("actions.zig");
 const fold = @import("fold.zig");
 const substitute = @import("substitute.zig");
 const tabs = @import("tabs.zig");
+const fileformat = @import("fileformat.zig");
 
 const Buffer = buffer.Buffer;
 const Pos = buffer.Pos;
@@ -162,6 +163,17 @@ pub const Outcome = union(enum) {
     quit: struct { force: bool },
     /// `:wq` / `:x` -- write, then quit if the write succeeded.
     write_quit: ?[]const u8,
+    /// `:wa` -- write every modified buffer that has a file name. The
+    /// buffers are `zoe/ui.zig`'s, like `buffer_step`'s.
+    write_all,
+    /// `:qa` / `:qa!` -- quit with every buffer, not just this one,
+    /// checked for unsaved changes. `force` abandons them.
+    quit_all: struct { force: bool },
+    /// `:wqa` / `:xa` -- `write_all`, then quit if every write landed.
+    write_quit_all,
+    /// `:view <path>` -- `:e <path>`, the buffer read-only. Borrows
+    /// `Editor.cmd_arg`.
+    view: []const u8,
     /// `:e <path>` -- replace the buffer with that file. Borrows
     /// `Editor.cmd_arg` like `write` does. A bare `:e` (reload the
     /// current file) carries null.
@@ -396,6 +408,9 @@ pub const Editor = struct {
     /// that can fold, ▸ beside each closed one. Pure display, like
     /// `line_numbers`. `zoe.conf`'s `fold_column`, `:set foldcolumn=…`.
     fold_column: bool = true,
+    /// The line ending `loadText` gives a file with no line break or a
+    /// mixed one (`zoe/fileformat.zig`). `zoe.conf`'s `line_ending`.
+    default_line_ending: fileformat.LineEnding = .lf,
     /// The mode a buffer opens in, and goes back to when `:e` or the
     /// tree loads another file into it: `.normal` or `.insert`.
     /// `zoe.conf`'s `start_mode`. Escape still leaves insert mode.
@@ -661,10 +676,18 @@ pub const Editor = struct {
     /// Replaces the buffer's contents and its path, resetting the cursor
     /// and the modified flag -- `:e`, and opening a file from the tree.
     /// The caller has already read the bytes; this does no IO, same as
-    /// everything else here.
+    /// everything else here. They are the file's bytes: a CRLF file's
+    /// `\r`s are stripped and its line ending remembered
+    /// (`Buffer.initFromFile`).
     pub fn loadText(self: *Editor, text: []const u8, path: ?[]const u8) !void {
-        var fresh = try Buffer.initFromText(self.alloc, text);
+        var fresh = try Buffer.initFromFile(self.alloc, text, self.default_line_ending);
         errdefer fresh.deinit();
+        // What the bytes say is new; what the user chose for this buffer
+        // (read-only, the save overrides) survives a re-read.
+        const kept = self.buf.format;
+        fresh.format.read_only = kept.read_only;
+        fresh.format.trim_trailing_whitespace = kept.trim_trailing_whitespace;
+        fresh.format.insert_final_newline = kept.insert_final_newline;
         if (path) |p| try self.setPath(p);
 
         // In place: a borrowed buffer is shared, and the other editors
@@ -691,6 +714,71 @@ pub const Editor = struct {
         self.pair_closers.clearRetainingCapacity();
         self.autoindent_at = null;
         self.hidden_key = null;
+    }
+
+    /// What a save does to the text before writing it, resolved by
+    /// `zoe/ui.zig` from `Buffer.format`'s overrides, the language's
+    /// settings and the global ones.
+    pub const SaveFixups = struct {
+        /// Spaces and tabs at the end of every line go.
+        trim_trailing_whitespace: bool = false,
+        /// A file not ending in a newline gets one. An empty file stays
+        /// empty.
+        insert_final_newline: bool = false,
+    };
+
+    /// Applies `fx` to the buffer itself, as one undoable step, so what
+    /// is on screen is what was written and `u` brings the whitespace
+    /// back. In insert mode the cursor's own line is left alone: a save
+    /// mid-typing (Ctrl+S) must not eat the space just typed before the
+    /// next word. Runs on a read-only buffer too -- only a `:w!` gets
+    /// that far. True when the text changed.
+    pub fn applySaveFixups(self: *Editor, fx: SaveFixups) !bool {
+        if (!fx.trim_trailing_whitespace and !fx.insert_final_newline) return false;
+        const ro = self.buf.format.read_only;
+        self.buf.format.read_only = false;
+        defer self.buf.format.read_only = ro;
+
+        const keep_line: ?usize = if (self.mode == .insert) self.buf.lineAt(self.cursor) else null;
+        var opened = false;
+        defer if (opened) self.buf.closeUndoGroup();
+
+        if (fx.trim_trailing_whitespace) {
+            // Last line first, so each cut leaves the offsets of the lines
+            // still to do where they were.
+            var line = self.buf.lineCount();
+            while (line > 0) {
+                line -= 1;
+                if (keep_line == line) continue;
+                const start = self.buf.lineStart(line);
+                const end = self.buf.lineEnd(line);
+                var cut = end;
+                while (cut > start and fileformat.isTrailingSpace(self.buf.byteAt(cut - 1))) cut -= 1;
+                if (cut == end) continue;
+                if (!opened) {
+                    self.buf.undoCheckpoint(self.cursor);
+                    opened = true;
+                }
+                try self.mutBuf().delete(cut, end - cut);
+                if (self.cursor >= end) {
+                    self.cursor -= end - cut;
+                } else if (self.cursor > cut) {
+                    self.cursor = cut;
+                }
+            }
+        }
+        if (fx.insert_final_newline) {
+            const n = self.buf.len();
+            if (n > 0 and self.buf.byteAt(n - 1) != '\n') {
+                if (!opened) {
+                    self.buf.undoCheckpoint(self.cursor);
+                    opened = true;
+                }
+                try self.mutBuf().insert(n, "\n");
+            }
+        }
+        if (opened and self.mode != .insert) self.cursor = motion.clampNormal(self.buf, self.cursor);
+        return opened;
     }
 
     /// Turns the buffer's text into `text` as one undoable change, the
@@ -735,6 +823,14 @@ pub const Editor = struct {
     /// a paste one edit; in normal mode it is dispatched one codepoint at
     /// a time, since each is its own command.
     pub fn feedText(self: *Editor, text: []const u8) !Outcome {
+        const out = self.feedTextInner(text) catch |err| switch (err) {
+            error.ReadOnly => return self.refuseReadOnly(),
+            else => |e| return e,
+        };
+        return self.checkReadOnly(out);
+    }
+
+    fn feedTextInner(self: *Editor, text: []const u8) !Outcome {
         self.yank_pending = false;
         defer self.settleUndo();
         var rest = text;
@@ -822,6 +918,59 @@ pub const Editor = struct {
     /// the keys with no character to carry them are handled here --
     /// everything printable arrives through `feedText`.
     pub fn feedKey(self: *Editor, key: glyphwire.Key, mods: Mods) !Outcome {
+        const out = self.feedKeyInner(key, mods) catch |err| switch (err) {
+            error.ReadOnly => return self.refuseReadOnly(),
+            else => |e| return e,
+        };
+        return self.checkReadOnly(out);
+    }
+
+    // ── Read-only buffers ───────────────────────────────────────────────
+    //
+    // The refusal itself is `Buffer`'s: `insert`, `delete`, `undo` and
+    // `redo` return `error.ReadOnly` while `format.read_only` is set, so
+    // no path into the text can miss it. What is here is the editor's
+    // half -- an edit that hit it ends with a status line instead of an
+    // error, and insert mode isn't entered at all, since every key typed
+    // in it would only be refused one by one.
+
+    pub const read_only_msg = "E21: Cannot make changes, buffer is read-only (:set noro)";
+
+    /// After an edit was refused: back to normal mode, the selection or
+    /// insert session dropped, and the reason on the status line.
+    pub fn refuseReadOnly(self: *Editor) Outcome {
+        self.buf.closeUndoGroup();
+        switch (self.mode) {
+            .insert, .select, .visual, .visual_line => self.escape(),
+            else => {},
+        }
+        self.setStatus(read_only_msg, .{});
+        return .none;
+    }
+
+    pub const read_only_write_msg = "E45: 'readonly' option is set (add ! to override)";
+
+    /// A plain `:w` on a read-only buffer: refused with E45. True when
+    /// it was.
+    fn refuseReadOnlyWrite(self: *Editor) bool {
+        if (!self.buf.format.read_only) return false;
+        self.setStatus(read_only_write_msg, .{});
+        return true;
+    }
+
+    /// `out` unless the key just entered insert mode on a read-only
+    /// buffer, which is turned back.
+    fn checkReadOnly(self: *Editor, out: Outcome) Outcome {
+        if (!self.buf.format.read_only or self.mode != .insert) return out;
+        // Nothing was typed, so unlike Escape the cursor stays put.
+        self.pair_closers.clearRetainingCapacity();
+        self.mode = .normal;
+        self.moveTo(motion.clampNormal(self.buf, self.cursor), true);
+        self.setStatus(read_only_msg, .{});
+        return .none;
+    }
+
+    fn feedKeyInner(self: *Editor, key: glyphwire.Key, mods: Mods) !Outcome {
         self.yank_pending = false;
         defer self.settleUndo();
         if (key == .escape) {
@@ -3661,7 +3810,34 @@ pub const Editor = struct {
             return if (arg_opt) |a| .{ .set_syntax = a } else .syntax_picker;
         }
         if (eq(u8, name, "setsyntax")) return .{ .set_syntax = arg_opt };
-        if (eq(u8, name, "w") or eq(u8, name, "write")) return .{ .write = arg_opt };
+        // A read-only buffer is only written with the `!` form -- vim's
+        // E45 -- and then only if the file itself is writable. A `:w
+        // <other name>` is a copy, not a change to this file, and is let
+        // through.
+        if (eq(u8, name, "w") or eq(u8, name, "write")) {
+            if (arg_opt == null and self.refuseReadOnlyWrite()) return .none;
+            return .{ .write = arg_opt };
+        }
+        if (eq(u8, name, "w!") or eq(u8, name, "write!")) return .{ .write = arg_opt };
+        // The all-buffer forms. Only the UI sees every buffer, so these
+        // just name what was asked; the E37 / E45 checks are its.
+        if (eq(u8, name, "wa") or eq(u8, name, "wall")) return .write_all;
+        if (eq(u8, name, "qa") or eq(u8, name, "qall") or eq(u8, name, "quitall"))
+            return .{ .quit_all = .{ .force = false } };
+        if (eq(u8, name, "qa!") or eq(u8, name, "qall!") or eq(u8, name, "quitall!"))
+            return .{ .quit_all = .{ .force = true } };
+        if (eq(u8, name, "wqa") or eq(u8, name, "wqall") or eq(u8, name, "xa") or eq(u8, name, "xall"))
+            return .write_quit_all;
+        // `:view <path>` is `:e <path>` opening the file read-only; a
+        // bare `:view` makes this buffer read-only.
+        if (eq(u8, name, "view") or eq(u8, name, "vie")) {
+            if (arg_opt == null) {
+                self.buf.format.read_only = true;
+                self.setStatus("read-only", .{});
+                return .none;
+            }
+            return .{ .view = arg_opt.? };
+        }
         if (eq(u8, name, "e") or eq(u8, name, "edit")) {
             // A *bare* `:e` re-reads this buffer from disk and throws
             // away unsaved changes, so it needs the same guard `:q` has.
@@ -3703,7 +3879,13 @@ pub const Editor = struct {
         if (eq(u8, name, "recover")) return .recover;
         if (eq(u8, name, "theme") or eq(u8, name, "colo") or eq(u8, name, "colorscheme")) return .{ .theme = arg_opt };
         if (eq(u8, name, "shell")) return .{ .shell_position = arg_opt };
-        if (eq(u8, name, "wq") or eq(u8, name, "x")) return .{ .write_quit = arg_opt };
+        if (eq(u8, name, "wq") or eq(u8, name, "x")) {
+            // Nothing to write in an untouched read-only buffer: it is a
+            // plain `:q`.
+            if (arg_opt == null and self.buf.format.read_only and !self.buf.dirty) return .{ .quit = .{ .force = false } };
+            if (arg_opt == null and self.refuseReadOnlyWrite()) return .none;
+            return .{ .write_quit = arg_opt };
+        }
         if (eq(u8, name, "q!") or eq(u8, name, "quit!")) return .{ .quit = .{ .force = true } };
         if (eq(u8, name, "wq!") or eq(u8, name, "x!")) return .{ .write_quit = arg_opt };
         if (eq(u8, name, "q") or eq(u8, name, "quit")) {
@@ -3758,6 +3940,20 @@ pub const Editor = struct {
         const bare = std.mem.trim(u8, a, " \t");
         if (std.mem.eql(u8, bare, "wrap") or std.mem.eql(u8, bare, "nowrap")) {
             self.wrap = std.mem.eql(u8, bare, "wrap");
+            return;
+        }
+        // The same for read-only, and a bare option name asking what
+        // this buffer's file format is.
+        if (std.mem.eql(u8, bare, "ro") or std.mem.eql(u8, bare, "readonly")) {
+            self.buf.format.read_only = true;
+            return;
+        }
+        if (std.mem.eql(u8, bare, "noro") or std.mem.eql(u8, bare, "noreadonly")) {
+            self.buf.format.read_only = false;
+            return;
+        }
+        if (std.mem.eql(u8, bare, "ff") or std.mem.eql(u8, bare, "fileformat")) {
+            self.reportFormat();
             return;
         }
         const eq_at = std.mem.indexOfScalar(u8, a, '=') orelse {
@@ -3831,7 +4027,59 @@ pub const Editor = struct {
             };
             return;
         }
+        // The file-format options belong to this buffer's file, not the
+        // session: they live on `Buffer.format` and are not pushed to the
+        // other buffers.
+        if (std.mem.eql(u8, opt, "ff") or std.mem.eql(u8, opt, "fileformat")) {
+            const ending = fileformat.LineEnding.parse(val) orelse {
+                self.setStatus("E474: Invalid argument: ff={s}", .{val});
+                return;
+            };
+            self.buf.setLineEnding(ending);
+            self.reportFormat();
+            return;
+        }
+        if (std.mem.eql(u8, opt, "ro") or std.mem.eql(u8, opt, "readonly")) {
+            self.buf.format.read_only = parseFlag(val) orelse {
+                self.setStatus("E474: Invalid argument: readonly={s}", .{val});
+                return;
+            };
+            return;
+        }
+        // `default` hands the choice back to the language's and the
+        // global setting.
+        if (std.mem.eql(u8, opt, "trim")) {
+            self.buf.format.trim_trailing_whitespace = parseOverride(val) orelse {
+                self.setStatus("E474: Invalid argument: trim={s}", .{val});
+                return;
+            };
+            return;
+        }
+        if (std.mem.eql(u8, opt, "finalnewline") or std.mem.eql(u8, opt, "fixeol")) {
+            self.buf.format.insert_final_newline = parseOverride(val) orelse {
+                self.setStatus("E474: Invalid argument: finalnewline={s}", .{val});
+                return;
+            };
+            return;
+        }
         self.setStatus("E518: Unknown option: {s}", .{opt});
+    }
+
+    /// `on` / `off` as a per-buffer override, `default` as none. The
+    /// outer null is a value that is none of those.
+    fn parseOverride(val: []const u8) ??bool {
+        if (std.mem.eql(u8, val, "default")) return @as(?bool, null);
+        const f = parseFlag(val) orelse return null;
+        return @as(?bool, f);
+    }
+
+    /// `fileformat=crlf` on the status line, `[RO]` after it when the
+    /// buffer is read-only.
+    fn reportFormat(self: *Editor) void {
+        self.setStatus("fileformat={s}{s}", .{
+            self.buf.format.line_ending.name(),
+            if (self.buf.format.read_only) " [RO]" else "",
+        });
     }
 
     /// The `:` forms that move the cursor rather than run a command:

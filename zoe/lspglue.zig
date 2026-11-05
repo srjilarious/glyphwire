@@ -107,21 +107,22 @@ pub fn lspDidClose(self: *Ui, slot: *Slot) void {
 
 /// `:w` -- some servers only report on save (and `ruff`'s formatting
 /// checks are among them), so this is not redundant with `didChange`.
-pub fn lspDidSave(self: *Ui) void {
+/// `slot` is the buffer saved: the focused one, or any of them for `:wa`.
+pub fn lspDidSave(self: *Ui, slot: *Slot) void {
     const pool = if (self.lsp_pool) |*p| p else return;
     // A `:w <newname>` makes this a file the servers have never seen;
     // announce it rather than saving under a name they don't know.
-    if (!self.buf.doc.lsp_opened) {
-        self.lspDidOpen(self.buf);
+    if (!slot.doc.lsp_opened) {
+        self.lspDidOpen(slot);
         return;
     }
-    const grammar = self.lspGrammarFor(self.buf) orelse return;
-    const abs = self.slotAbs(self.buf) orelse return;
+    const grammar = self.lspGrammarFor(slot) orelse return;
+    const abs = self.slotAbs(slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
 
     // The save is the newest state, so any debounced change is spent.
-    self.lspFlushChange();
+    lspFlushChangeFor(self, slot);
     var it = pool.forLanguage(grammar);
     while (it.next()) |s| s.didSave(uri) catch {};
 }
@@ -143,22 +144,28 @@ pub fn armLspChange(self: *Ui) void {
 /// incremental form needs a second consumer of `Buffer.pending_edits`,
 /// which the highlighter currently drains alone.
 pub fn lspFlushChange(self: *Ui) void {
-    self.timers.disarm(.lsp_change);
-    const pool = if (self.lsp_pool) |*p| p else return;
-    if (!self.buf.doc.lsp_opened) return;
-    if (self.buf.ed.buf.edits == self.buf.doc.lsp_sent_edits) return;
+    lspFlushChangeFor(self, self.buf);
+}
 
-    const grammar = self.lspGrammarFor(self.buf) orelse return;
-    const abs = self.slotAbs(self.buf) orelse return;
+/// `lspFlushChange` for any buffer. The debounce is the focused buffer's
+/// alone, so only flushing that one disarms it.
+fn lspFlushChangeFor(self: *Ui, slot: *Slot) void {
+    if (slot == self.buf) self.timers.disarm(.lsp_change);
+    const pool = if (self.lsp_pool) |*p| p else return;
+    if (!slot.doc.lsp_opened) return;
+    if (slot.ed.buf.edits == slot.doc.lsp_sent_edits) return;
+
+    const grammar = self.lspGrammarFor(slot) orelse return;
+    const abs = self.slotAbs(slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
-    const text = self.buf.ed.buf.text(self.alloc) catch return;
+    const text = slot.ed.buf.text(self.alloc) catch return;
     defer self.alloc.free(text);
 
-    self.buf.doc.lsp_version += 1;
+    slot.doc.lsp_version += 1;
     var it = pool.forLanguage(grammar);
-    while (it.next()) |s| s.didChange(uri, self.buf.doc.lsp_version, text) catch {};
-    self.buf.doc.lsp_sent_edits = self.buf.ed.buf.edits;
+    while (it.next()) |s| s.didChange(uri, slot.doc.lsp_version, text) catch {};
+    slot.doc.lsp_sent_edits = slot.ed.buf.edits;
 }
 
 /// The earliest of the `didChange` debounce, the completion and tab

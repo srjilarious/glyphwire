@@ -87,6 +87,9 @@ const hangup = @import("hangup.zig");
 const remote = @import("remote.zig");
 const askRecover = @import("backupglue.zig").askRecover;
 const backupglue = @import("backupglue.zig");
+const saveglue = @import("saveglue.zig");
+const fileformat = @import("fileformat.zig");
+const formatNote = fileformat.note;
 const jump_mod = @import("jump.zig");
 const jumpglue = @import("jumpglue.zig");
 const syntaxglue = @import("syntaxglue.zig");
@@ -538,6 +541,8 @@ pub const FileTarget = struct {
     /// 1-based line to start the cursor on (`zoe --line N`), or
     /// null for the top.
     line: ?usize = null,
+    /// `zoe -R`: open it read-only, as `:view` would.
+    read_only: bool = false,
 };
 
 pub const Target = union(enum) {
@@ -1475,7 +1480,15 @@ pub const Ui = struct {
         errdefer first.deinit(alloc);
         if (refused) |p| first.ed.setStatus("E484: \"{s}\" is not a text file", .{p});
         if (refused == null) switch (target) {
-            .file => |f| if (f.line) |line| first.ed.gotoStartLine(line),
+            .file => |f| {
+                if (f.line) |line| first.ed.gotoStartLine(line);
+                if (f.read_only and !first.ed.buf.format.read_only) {
+                    first.ed.buf.format.read_only = true;
+                    // The open's status line, now saying so.
+                    var note_buf: [64]u8 = undefined;
+                    first.ed.setStatus("\"{s}\" {d}L{s}", .{ f.path, first.ed.buf.lineCount(), formatNote(&note_buf, first.ed.buf.format) });
+                }
+            },
             .none, .directory, .workspace => {},
         };
         try self.grp.buffers.append(alloc, first);
@@ -1814,11 +1827,18 @@ pub const Ui = struct {
             if (filetype.looksBinary(t)) return error.NotTextFile;
         }
 
-        const doc = try Document.create(self.alloc, text orelse "");
+        const default_ending = self.defaultLineEnding();
+        const doc = try Document.create(self.alloc, text orelse "", default_ending);
         errdefer doc.destroy(self.alloc);
         slot.* = .{ .ed = try Editor.initView(self.alloc, &doc.buf, path), .doc = doc };
         errdefer slot.ed.deinit();
-        if (text != null) doc.disk = self.diskStamp(path.?);
+        slot.ed.default_line_ending = default_ending;
+        if (text != null) {
+            doc.disk = self.diskStamp(path.?);
+            // A file this user can't write opens read-only rather than
+            // taking edits that `:w` will then refuse to land.
+            if (!self.writable(path.?)) doc.buf.format.read_only = true;
+        }
         slot.ed.author = self.next_author;
         self.next_author += 1;
         slot.ed.keymaps = &self.keymaps;
@@ -1841,7 +1861,8 @@ pub const Ui = struct {
             if (text == null) {
                 slot.ed.setStatus("\"{s}\" [New]", .{p});
             } else {
-                slot.ed.setStatus("\"{s}\" {d}L", .{ p, slot.ed.buf.lineCount() });
+                var note_buf: [64]u8 = undefined;
+                slot.ed.setStatus("\"{s}\" {d}L{s}", .{ p, slot.ed.buf.lineCount(), formatNote(&note_buf, doc.buf.format) });
             }
         }
 
@@ -2560,8 +2581,9 @@ pub const Ui = struct {
     pub fn performUi(self: *Ui, action: actions.Action) !bool {
         const in_buffer = self.focus == .buffer;
         switch (action) {
+            // Ctrl+S is the plain `:w`: a read-only buffer refuses it.
             .save => {
-                self.save(null);
+                self.save(null, false);
                 self.status_dirty = true;
             },
             // The file finder, in every mode -- the chord every editor
@@ -2886,7 +2908,18 @@ pub const Ui = struct {
             while (!self.quit) {
                 const ev = try batch.next() orelse break;
                 if (t_input == null) t_input = self.prof.now();
-                try self.handleEvent(ev);
+                // The editor's own entry points turn a refused edit into
+                // a status line (`Editor.feedKey`); this catches the rest
+                // -- a paste, a completion, a fold -- so a read-only
+                // buffer never ends the loop.
+                self.handleEvent(ev) catch |err| switch (err) {
+                    error.ReadOnly => {
+                        _ = self.buf.ed.refuseReadOnly();
+                        self.grp.buffer_dirty = true;
+                        self.status_dirty = true;
+                    },
+                    else => |e| return e,
+                };
                 self.prof.events += 1;
             }
             if (t_input) |t| self.prof.add(.input, t);
@@ -3987,34 +4020,53 @@ pub const Ui = struct {
         return homepath.expandHome(a, self.environ.get("HOME"), buf);
     }
 
+    /// Quits zoe if it may. `force` (`:q!`, `:qa!`) throws every unsaved
+    /// edit away, backups and all, and leaves the workspace file as it
+    /// was, the way it leaves every other file. Otherwise every buffer's
+    /// unsaved edits must be backed up (`hotExitReady`) -- or, with
+    /// backups off, there must be none -- and the workspace is saved.
+    fn quitChecked(self: *Ui, force: bool) void {
+        if (force) {
+            self.discardBackups();
+        } else {
+            if (!self.hotExitReady()) return;
+            if (!self.autosaveWorkspace()) return;
+        }
+        self.quit = true;
+    }
+
     pub fn applyOutcome(self: *Ui, outcome: editor.Outcome) !void {
         var home_buf: [std.fs.max_path_bytes]u8 = undefined;
         switch (outcome) {
             .none => {},
-            .write => |target| self.save(self.expandArg(target, &home_buf)),
+            // The editor has already refused a plain `:w` on a read-only
+            // buffer (E45), so whatever arrives here is let through.
+            .write => |target| self.save(self.expandArg(target, &home_buf), true),
             .write_quit => |target| {
-                self.save(self.expandArg(target, &home_buf));
+                self.save(self.expandArg(target, &home_buf), true);
                 if (self.buf.ed.buf.dirty) return;
-                if (!self.hotExitReady()) return;
-                if (!self.autosaveWorkspace()) return;
-                self.quit = true;
+                self.quitChecked(false);
             },
-            // `:q!` leaves the workspace file as it was, the way it
-            // leaves every other file, and throws the unsaved edits away
-            // backups and all. A plain `:q` leaves them in their backups
-            // (`hotExitReady`) when backups are on.
-            .quit => |q| {
-                if (q.force) {
-                    self.discardBackups();
-                } else {
-                    if (!self.hotExitReady()) return;
-                    if (!self.autosaveWorkspace()) return;
-                }
-                self.quit = true;
-            },
+            // `:q` already quits zoe, not a tab, and already checks every
+            // buffer (`hotExitReady`), so `:qa` is the same command under
+            // the name people type when they have several open.
+            .quit => |q| self.quitChecked(q.force),
+            .quit_all => |q| self.quitChecked(q.force),
+            .write_all => _ = self.saveAll(),
+            .write_quit_all => if (self.saveAll()) self.quitChecked(false),
             // `:e <path>` opens a tab; a bare `:e` re-reads this one.
             .edit => |target| {
                 if (self.expandArg(target, &home_buf)) |t| try self.openFile(t) else try self.reloadCurrent();
+            },
+            // `:view <path>`: opened like `:e`, then made read-only --
+            // a tab already showing it included.
+            .view => |target| {
+                const path = self.expandArg(target, &home_buf).?;
+                try self.openFile(path);
+                const shown = self.buf.ed.path orelse return;
+                if (!std.mem.eql(u8, shown, path)) return; // refused: binary
+                self.buf.ed.buf.format.read_only = true;
+                self.grp.tabs_dirty = true;
             },
             .buffer_step => |b| self.stepBuffer(b.forward),
             .buffer_close => |b| try self.closeBuffer(self.grp.active, b.force),
@@ -4076,7 +4128,12 @@ pub const Ui = struct {
     /// Insert mode and the typed lines (`:`, `/`, the find widget, Ctrl+G's
     /// prompt) all want it *typed*, which is what `feedText` does for them
     /// -- a pasted search pattern belongs on the prompt, not in the buffer.
-    fn pasteIntoBuffer(self: *Ui, text: []const u8) !void {
+    fn pasteIntoBuffer(self: *Ui, raw: []const u8) !void {
+        // A paste from a Windows program carries CRLF; the buffer holds
+        // `\n` only, and a CRLF file gets its `\r`s back on save.
+        const owned = try fileformat.normalizeIncoming(self.alloc, raw);
+        defer if (owned) |o| self.alloc.free(o);
+        const text = owned orelse raw;
         const typed = switch (self.buf.ed.mode) {
             // Over a select-mode selection a paste is typing too: it
             // replaces the selection.
@@ -4111,10 +4168,13 @@ pub const Ui = struct {
     }
 
     pub fn pasteFromClipboard(self: *Ui, after: bool) !void {
-        const text = self.client.getClipboard() catch return;
-        defer self.alloc.free(text);
-        if (text.len == 0) return;
-        try self.buf.ed.putText(text, after);
+        const raw = self.client.getClipboard() catch return;
+        defer self.alloc.free(raw);
+        if (raw.len == 0) return;
+        // As `pasteIntoBuffer`: the buffer holds `\n` only.
+        const owned = try fileformat.normalizeIncoming(self.alloc, raw);
+        defer if (owned) |o| self.alloc.free(o);
+        try self.buf.ed.putText(owned orelse raw, after);
         // A paste can add lines and move the text origin; repaint the pane.
         self.buf.full_redraw = true;
         self.grp.buffer_dirty = true;
@@ -5121,6 +5181,7 @@ pub const Ui = struct {
 
         // `loadText` re-owns the path, freeing the string `path` points
         // at, so everything below reads it back off the editor.
+        self.buf.ed.default_line_ending = self.defaultLineEnding();
         try self.buf.ed.loadText(bytes, path);
         self.buf.doc.disk = self.diskStamp(self.buf.ed.path.?);
         self.buf.doc.disk_warned = null;
@@ -5134,7 +5195,8 @@ pub const Ui = struct {
         self.buf.left_col = 0;
         // Fresh contents -- nothing on screen carries over.
         self.buf.full_redraw = true;
-        self.buf.ed.setStatus("\"{s}\" {d}L", .{ self.buf.ed.path.?, self.buf.ed.buf.lineCount() });
+        var note_buf: [64]u8 = undefined;
+        self.buf.ed.setStatus("\"{s}\" {d}L{s}", .{ self.buf.ed.path.?, self.buf.ed.buf.lineCount(), formatNote(&note_buf, self.buf.ed.buf.format) });
         self.grp.buffer_dirty = true;
         self.grp.tabs_dirty = true;
         self.status_dirty = true;
@@ -5571,54 +5633,13 @@ pub const Ui = struct {
     pub const pickClick = pickglue.pickClick;
     pub const closePick = pickglue.closePick;
 
-    // ── Saving ──────────────────────────────────────────────────────────
-
-    pub fn save(self: *Ui, target: ?[]const u8) void {
-        const dest = target orelse self.buf.ed.path orelse {
-            self.buf.ed.setStatus("E32: No file name", .{});
-            return;
-        };
-        const bytes = self.buf.ed.buf.text(self.alloc) catch return;
-        defer self.alloc.free(bytes);
-
-        std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = dest, .data = bytes }) catch {
-            self.buf.ed.setStatus("E212: Can't open file for writing: {s}", .{dest});
-            return;
-        };
-        if (target) |t| {
-            // Every view of it: they are one file.
-            for (self.group_list.items) |g| {
-                for (g.buffers.items) |s| {
-                    if (s.doc == self.buf.doc and s != self.buf) s.ed.setPath(t) catch {};
-                }
-            }
-            self.buf.ed.setPath(t) catch {};
-            // The buffer is a different file now, so the cached absolute
-            // path and whatever the servers were told about the old name
-            // both stop being true.
-            self.invalidateAbs(self.buf);
-            self.buf.doc.lsp_opened = false;
-            // Saved under a new name, it may be another language now --
-            // unless one was picked by hand, which goes with it.
-            self.languageFollowsRename(self.buf);
-        }
-        self.buf.ed.markSaved();
-        // On disk for real now: the backup has nothing left to keep.
-        self.dropBackup(self.buf);
-        // Our own write moves the mtime too; this is the version on disk
-        // now, not an outside change to react to.
-        self.buf.doc.disk = self.diskStamp(self.buf.ed.path orelse dest);
-        self.buf.doc.disk_warned = null;
-        // A deleted file just came back.
-        self.buf.doc.gone = false;
-        self.lspDidSave();
-        // The tab loses its `+` (and any deleted mark), and a `:w <name>`
-        // also renamed it -- in every group showing the file.
-        for (self.group_list.items) |g| {
-            if (g.viewOf(self.buf.doc) != null) g.tabs_dirty = true;
-        }
-        self.buf.ed.setStatus("\"{s}\" {d}L written", .{ dest, self.buf.ed.buf.lineCount() });
-    }
+    // ── Saving (saveglue.zig) ──────────────────────────────────────────
+    pub const save = saveglue.save;
+    pub const saveSlot = saveglue.saveSlot;
+    pub const saveAll = saveglue.saveAll;
+    pub const saveFixupsFor = saveglue.saveFixupsFor;
+    pub const defaultLineEnding = saveglue.defaultLineEnding;
+    pub const writable = saveglue.writable;
 
     // ── Language servers ────────────────────────────────────────────────
     //

@@ -2296,12 +2296,18 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         // the left don't shift it around as they change length.
         // The language before it, so a file's detected (or hand-set)
         // language can be seen; nothing for plain text.
-        var right: [96]u8 = undefined;
+        // Ahead of that, only what differs from the usual: `RO` for a
+        // read-only buffer and `CRLF` for a file saved that way, like
+        // VS Code's status bar but quiet for the LF case.
+        const fmt = self.buf.ed.buf.format;
+        const ro: []const u8 = if (fmt.read_only) "RO  " else "";
+        const eol: []const u8 = if (fmt.line_ending == .crlf) "CRLF  " else "";
+        var right: [112]u8 = undefined;
         const tail = if (self.languageOf(self.buf)) |lang|
             // Capped, so a config's long name can't push the position out.
-            std.fmt.bufPrint(&right, "{s}  {d}:{d} ", .{ lang[0..@min(lang.len, 32)], pos.line + 1, pos.col + 1 }) catch ""
+            std.fmt.bufPrint(&right, "{s}{s}{s}  {d}:{d} ", .{ ro, eol, lang[0..@min(lang.len, 32)], pos.line + 1, pos.col + 1 }) catch ""
         else
-            std.fmt.bufPrint(&right, "{d}:{d} ", .{ pos.line + 1, pos.col + 1 }) catch "";
+            std.fmt.bufPrint(&right, "{s}{s}{d}:{d} ", .{ ro, eol, pos.line + 1, pos.col + 1 }) catch "";
         const used = glyphwire.stringWidth(line.items) + glyphwire.stringWidth(tail);
         if (used < b.cols) try line.appendNTimes(self.alloc, ' ', b.cols - used);
         try line.appendSlice(self.alloc, tail);

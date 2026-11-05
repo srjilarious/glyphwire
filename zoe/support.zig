@@ -4,6 +4,7 @@
 //! `zoe_support`: editor core, tree, tabs, UI. See CONTRIBUTING.md.
 
 pub const buffer = @import("buffer.zig");
+pub const fileformat = @import("fileformat.zig");
 pub const motion = @import("motion.zig");
 pub const search = @import("search.zig");
 pub const editor = @import("editor.zig");

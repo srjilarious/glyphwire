@@ -193,6 +193,28 @@
 --     -- Ctrl+Shift+[ and ]) works either way.
 --     fold_column = true,
 --
+--     -- The line ending for a new file, "lf" or "crlf". A file that
+--     -- already uses one keeps it through every edit; one that mixes
+--     -- them is saved with this. `:set ff=lf|crlf` converts a file.
+--     line_ending = "lf",
+--
+--     -- Saving strips spaces and tabs from the ends of lines (not the
+--     -- line being typed on). One undo step: `u` brings them back.
+--     -- `:set trim=on|off|default` changes it for one buffer.
+--     trim_trailing_whitespace = true,
+--
+--     -- Saving ends a file that doesn't with a newline. An empty file
+--     -- stays empty. `:set finalnewline=on|off|default` per buffer.
+--     insert_final_newline = false,
+--
+--     -- The two settings above per language, by the name `:syntax`
+--     -- shows. Only the fields given change; Markdown's trim is off
+--     -- built in, since two trailing spaces are a line break there.
+--     language_settings = {
+--         markdown = { trim_trailing_whitespace = false },
+--         -- python = { insert_final_newline = true },
+--     },
+--
 --     -- The mode every buffer opens in: "normal" (vim's) or "insert",
 --     -- for typing straight away the way a non-modal editor does. It
 --     -- covers files opened later too (`:e`, the tree, Ctrl+P, :enew).

@@ -21,6 +21,7 @@
 const std = @import("std");
 const syntax = @import("applib").syntax;
 const Buffer = @import("buffer.zig").Buffer;
+const LineEnding = @import("fileformat.zig").LineEnding;
 const SpanCache = @import("spancache.zig").SpanCache;
 const diskwatch = @import("diskwatch.zig");
 const remote = @import("remote.zig");
@@ -107,10 +108,13 @@ pub const Document = struct {
     /// showing it is, which is what lets them exit. Owned.
     waiters: std.ArrayList(i32) = .empty,
 
-    pub fn create(alloc: std.mem.Allocator, text: []const u8) !*Document {
+    /// `bytes` are the file's, as read: CRLF is detected and stripped
+    /// here (`Buffer.initFromFile`), `default` going to a file with no
+    /// line break or a mixed one.
+    pub fn create(alloc: std.mem.Allocator, bytes: []const u8, default: LineEnding) !*Document {
         const doc = try alloc.create(Document);
         errdefer alloc.destroy(doc);
-        doc.* = .{ .buf = try Buffer.initFromText(alloc, text) };
+        doc.* = .{ .buf = try Buffer.initFromFile(alloc, bytes, default) };
         return doc;
     }
 

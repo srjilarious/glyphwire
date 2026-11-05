@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.31.0. Every key is in the
+This page covers `zoe` 0.32.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -154,6 +154,30 @@ even with unsaved changes, and reopening the file brings them back as
 one undoable step, as VS Code's hot exit does. `:q!` throws them away and
 `:recover` opens every backup no tab has.
 
+`:wa` writes every modified buffer at once, and `:wqa` (or `:xa`) writes
+them and quits. `:qa` is `:q` under the name used with several files
+open: zoe quits as a whole either way.
+
+## Line endings, whitespace and read-only files
+
+A CRLF file stays CRLF. zoe notices the line ending as it reads a file,
+shows `CRLF` on the status line, and writes every line back that way,
+including the ones you add. A file that mixes the two is saved with
+`line_ending` from `zoe.conf.lua` (LF unless set), and the open says so.
+`:set ff=crlf` or `:set ff=lf` converts a file on purpose.
+
+Saving trims spaces and tabs from the ends of lines, except in Markdown,
+where two trailing spaces are a line break. While you're typing, the line
+the cursor is on is left alone. `insert_final_newline` (off by default)
+ends a file that doesn't with a newline. Both are one undo step, so `u`
+after a save puts the whitespace back. `:set trim=off` or
+`:set finalnewline=on` overrides them for one buffer.
+
+`zoe -R file`, `:view file` and `:set ro` open or make a buffer read-only:
+`RO` on the status line, no edits, and `:w` refused unless it is `:w!`.
+A file you can't write opens read-only by itself. `:set noro` makes it
+editable again.
+
 ## Language servers
 
 zoe starts a language server for a file when one is configured and its
@@ -196,6 +220,12 @@ config = {
     backups = true,
     file_watch = "poll",         -- "inotify", "off"
     theme = "tokyo-night",       -- zoe's own theme (`:theme config`); absent follows the window
+    line_ending = "lf",          -- "crlf": for new files, and mixed ones on save
+    trim_trailing_whitespace = true,
+    insert_final_newline = false,
+    language_settings = {        -- the two above, per language
+        markdown = { trim_trailing_whitespace = false },  -- built in
+    },
 }
 ```
 

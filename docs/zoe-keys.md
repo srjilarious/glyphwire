@@ -283,9 +283,14 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:[range]s/pat/rep/[flags]` | Substitute (see below) |
 | `:[range]s` | Repeat the last substitution on `range`, without its flags |
 | `:{a},{b}` `:'<,'>` | Jump to the range's last line |
-| `:w [path]` | Write (with a path: save as) |
+| `:w [path]` | Write (with a path: save as). A read-only buffer refuses a bare `:w` (E45) |
+| `:w!` | Write a read-only buffer anyway |
+| `:wa` (`:wall`) | Write every modified buffer; ones with no name or read-only are skipped and reported |
 | `:q` `:q!` `:wq` `:x` `:wq!` `:x!` | Quit / write and quit (`:q` keeps unsaved changes in their backups; `:q!` throws them away) |
+| `:qa` `:qa!` (`:qall`, `:quitall`) | Same as `:q` / `:q!`: zoe quits as a whole, and checks every buffer either way |
+| `:wqa` `:xa` (`:wqall`, `:xall`) | `:wa`, then quit if every write landed |
 | `:e path` | Open in a new tab (or focus it) |
+| `:view path` | Open read-only; bare `:view` makes this buffer read-only |
 | `:e` `:e!` | Reload from disk (`!` discards changes) |
 | `:bn` `:bp` | Next / previous tab |
 | `:bd` `:bd!` | Close the tab |
@@ -303,6 +308,10 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:set wrap=on\|off` (or `:set wrap` / `:set nowrap`) | Soft-wrap long lines at word breaks |
 | `:set autoindent=on\|off`, `autoclose=on\|off` | Auto-indent; closing brackets and quotes |
 | `:set foldcolumn=on\|off` | The fold markers' gutter column |
+| `:set ff=lf\|crlf` (`fileformat=`, also `unix` / `dos`) | Convert this file's line endings on the next save; bare `:set ff` shows them. This buffer only |
+| `:set ro` / `:set noro` (`readonly=on\|off`) | Read-only: no edits at all, and `:w` needs `!`. This buffer only |
+| `:set trim=on\|off\|default` | Trim trailing whitespace on save, for this buffer (`default` follows the config) |
+| `:set finalnewline=on\|off\|default` (`fixeol=`) | End the file with a newline on save, for this buffer |
 | `:theme [name]` (`:colo`) | Switch colour theme; alone, say which is showing and where it comes from |
 | `:theme window` | Follow the window's theme again, dropping zoe's own (a workspace's, `zoe.conf.lua`'s or an earlier `:theme`'s) |
 | `:theme config` | Go back to `zoe.conf.lua`'s `theme` (the window's when it sets none) |

@@ -159,6 +159,12 @@ pub fn main(init: std.process.Init) !void {
                 .maxNumParams = 0,
             },
             .{
+                .longName = "readonly",
+                .shortName = "R",
+                .description = "Open the file read-only, as :view does (:set noro to edit, :w! to write anyway).",
+                .maxNumParams = 0,
+            },
+            .{
                 .longName = "quiet",
                 .description = "Headless: don't print the buffer afterwards.",
                 .maxNumParams = 0,
@@ -266,7 +272,7 @@ pub fn main(init: std.process.Init) !void {
             std.process.setCurrentPath(io, p) catch cli.fail(io, "zoe: cannot change directory\n", .{});
             target = .directory;
         } else {
-            target = .{ .file = .{ .path = p, .line = start_line } };
+            target = .{ .file = .{ .path = p, .line = start_line, .read_only = args.hasOption("readonly") } };
         }
     }
 
@@ -297,8 +303,11 @@ pub fn main(init: std.process.Init) !void {
     // on what zoe will open (see applib/filetype.zig).
     if (zoe.filetype.looksBinary(text)) cli.fail(io, "zoe: not a text file\n", .{});
 
-    var ed = try zoe.Editor.initFromText(alloc, text, file_path);
+    // A file's bytes, so a CRLF file is read and written back as one.
+    var ed = try zoe.Editor.initFromText(alloc, "", file_path);
     defer ed.deinit();
+    try ed.loadText(text, null);
+    if (args.hasOption("readonly")) ed.buf.format.read_only = true;
     if (start_line) |line| ed.gotoStartLine(line);
 
     if (script) |s| {
@@ -337,6 +346,10 @@ pub fn main(init: std.process.Init) !void {
             .recover,
             .theme,
             .shell_position,
+            .write_all,
+            .quit_all,
+            .write_quit_all,
+            .view,
             => {},
             .write, .write_quit, .edit => |dest| try headlessSave(io, &ed, dest, init.environ_map.get("HOME")),
         }
@@ -479,7 +492,12 @@ fn headlessSave(io: std.Io, ed: *zoe.Editor, raw_target: ?[]const u8, home: ?[]c
         ed.setStatus("E32: No file name", .{});
         return;
     };
-    const bytes = try ed.buf.text(ed.alloc);
+    // In the file's own line ending. The save settings (trailing
+    // whitespace, final newline) are `zoe.conf.lua`'s, which the headless
+    // driver doesn't read: it writes the text as it stands.
+    const text = try ed.buf.text(ed.alloc);
+    defer ed.alloc.free(text);
+    const bytes = try zoe.fileformat.encode(ed.alloc, text, ed.buf.format.line_ending);
     defer ed.alloc.free(bytes);
 
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = dest, .data = bytes }) catch {

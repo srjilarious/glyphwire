@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const syntax = @import("applib").syntax;
+const fileformat = @import("fileformat.zig");
 
 /// A line/column pair. `col` is a **byte** offset within the line, not a
 /// display column -- `motion.zig` is what steps it by whole codepoints,
@@ -294,6 +295,10 @@ pub const Buffer = struct {
     alloc: std.mem.Allocator,
     gap: GapBuffer,
     line_starts: std.ArrayList(usize) = .empty,
+    /// The file's line ending, read-only flag and per-buffer save
+    /// overrides (`zoe/fileformat.zig`). The text itself only ever holds
+    /// `\n`; this is what puts a CRLF file's `\r` back on save.
+    format: fileformat.Format = .{},
     /// Set by every mutation, cleared by `markClean`. `:q` consults it.
     /// Undo and redo recompute it instead: landing back on the save
     /// point (`clean_depth`) clears it.
@@ -363,6 +368,19 @@ pub const Buffer = struct {
         return self;
     }
 
+    /// A file's bytes as a buffer: line endings detected and the `\r` of
+    /// each CRLF stripped (`fileformat.decode`), the convention kept in
+    /// `format` for the save. `default` is what a file with no line
+    /// break, or a mixed one, gets.
+    pub fn initFromFile(alloc: std.mem.Allocator, bytes: []const u8, default: fileformat.LineEnding) !Buffer {
+        const d = try fileformat.decode(alloc, bytes, default);
+        defer d.deinit(alloc);
+        var self = try initFromText(alloc, d.text);
+        self.format.line_ending = d.detected.ending;
+        self.format.mixed = d.detected.mixed;
+        return self;
+    }
+
     pub fn deinit(self: *Buffer) void {
         self.gap.deinit();
         self.line_starts.deinit(self.alloc);
@@ -390,6 +408,17 @@ pub const Buffer = struct {
         self.closeUndoGroup();
         self.dirty = false;
         self.clean_depth = self.undo_stack.items.len;
+    }
+
+    /// `:set ff=…` changed what a save writes without touching the text:
+    /// the buffer is modified, and no undo or redo makes it clean again
+    /// short of a save, since none of them puts the old ending back.
+    pub fn setLineEnding(self: *Buffer, ending: fileformat.LineEnding) void {
+        if (ending == self.format.line_ending and !self.format.mixed) return;
+        self.format.line_ending = ending;
+        self.format.mixed = false;
+        self.dirty = true;
+        self.clean_depth = null;
     }
 
     /// Rebuilds `line_starts` from scratch -- once, when the text is
@@ -484,6 +513,7 @@ pub const Buffer = struct {
 
     pub fn insert(self: *Buffer, offset: usize, bytes: []const u8) !void {
         if (bytes.len == 0) return;
+        if (self.format.read_only) return error.ReadOnly;
         const at = @min(offset, self.len());
         const start_point = if (self.track_edits) self.posOf(at) else Pos{};
         // Before the text changes: `lineAt` clamps to the current length.
@@ -511,6 +541,7 @@ pub const Buffer = struct {
 
     pub fn delete(self: *Buffer, offset: usize, count: usize) !void {
         if (count == 0 or offset >= self.len()) return;
+        if (self.format.read_only) return error.ReadOnly;
         const del = @min(count, self.len() - offset);
         const start_point = if (self.track_edits) self.posOf(offset) else Pos{};
         const old_end_point = if (self.track_edits) self.posOf(offset + del) else Pos{};
@@ -728,6 +759,8 @@ pub const Buffer = struct {
     /// Reverses the newest undo group and returns where the cursor
     /// belongs, or null when there is nothing left to undo.
     pub fn undo(self: *Buffer) !?usize {
+        // Before the pop: a refused replay would lose the group.
+        if (self.format.read_only) return error.ReadOnly;
         self.closeUndoGroup();
         if (self.undo_stack.pop()) |popped| {
             var group = popped;
@@ -742,6 +775,8 @@ pub const Buffer = struct {
     /// Re-applies the newest undone group. Null when the redo stack is
     /// empty -- including after any ordinary edit, which discards it.
     pub fn redo(self: *Buffer) !?usize {
+        // Before the pop: a refused replay would lose the group.
+        if (self.format.read_only) return error.ReadOnly;
         self.closeUndoGroup();
         if (self.redo_stack.pop()) |popped| {
             var group = popped;

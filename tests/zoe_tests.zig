@@ -5123,6 +5123,8 @@ pub fn excommandsSetRowsNameRealOptionsTest(_: std.Io, alloc: std.mem.Allocator)
             "relative"
         else if (std.mem.endsWith(u8, pre, "tabwidth="))
             "4"
+        else if (std.mem.endsWith(u8, pre, "ff="))
+            "crlf"
         else
             "on";
         const line = try std.fmt.allocPrint(alloc, "{s}{s}", .{ pre, value });
@@ -5133,7 +5135,7 @@ pub fn excommandsSetRowsNameRealOptionsTest(_: std.Io, alloc: std.mem.Allocator)
         try testz.expectFalse(std.mem.startsWith(u8, ed.status.items, "E518:"));
         try testz.expectFalse(std.mem.startsWith(u8, ed.status.items, "E474:"));
     }
-    try testz.expectEqual(n, 7);
+    try testz.expectEqual(n, 10);
 }
 
 pub fn openCommandLineLeavesInsertModeWithTheTextUpTest(_: std.Io, alloc: std.mem.Allocator) !void {
@@ -7863,4 +7865,361 @@ pub fn viewEditorDoesNotFreeABorrowedBufferTest(_: std.Io, alloc: std.mem.Alloca
     var ed = try Editor.initView(alloc, &buf, "x.txt");
     ed.deinit();
     try testz.expectEqual(buf.len(), 3);
+}
+
+// ─── File format: line endings, save fixups, read-only (fileformat.zig) ──
+
+const fileformat = zoe.fileformat;
+
+pub fn fileformatDetectsEachLineEndingTest(_: std.Io, _: std.mem.Allocator) !void {
+    const lf = fileformat.detect("a\nb\n", .crlf);
+    try testz.expectEqual(lf.ending, .lf);
+    try testz.expectFalse(lf.mixed);
+
+    const crlf = fileformat.detect("a\r\nb\r\n", .lf);
+    try testz.expectEqual(crlf.ending, .crlf);
+    try testz.expectFalse(crlf.mixed);
+
+    // No line break at all: nothing to go by, so the default.
+    const none = fileformat.detect("abc", .crlf);
+    try testz.expectEqual(none.ending, .crlf);
+    try testz.expectFalse(none.mixed);
+}
+
+pub fn fileformatMixedFileTakesTheDefaultTest(_: std.Io, _: std.mem.Allocator) !void {
+    // Two CRLF and one LF: not a vote. The configured default wins.
+    const d = fileformat.detect("a\r\nb\r\nc\n", .lf);
+    try testz.expectEqual(d.ending, .lf);
+    try testz.expectTrue(d.mixed);
+    const c = fileformat.detect("a\r\nb\nc\n", .crlf);
+    try testz.expectEqual(c.ending, .crlf);
+    try testz.expectTrue(c.mixed);
+}
+
+pub fn fileformatCrlfRoundTripsByteForByteTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const file = "one\r\ntwo\r\n\r\nthree";
+    const d = try fileformat.decode(alloc, file, .lf);
+    defer d.deinit(alloc);
+    try testz.expectEqualStr(d.text, "one\ntwo\n\nthree");
+    try testz.expectEqual(d.detected.ending, .crlf);
+
+    const back = try fileformat.encode(alloc, d.text, d.detected.ending);
+    defer alloc.free(back);
+    try testz.expectEqualStr(back, file);
+}
+
+pub fn fileformatLoneCarriageReturnIsTextTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    // A `\r` not followed by `\n` isn't a line ending and stays put, on
+    // the way in and the way out.
+    const file = "a\rb\nc\n";
+    const d = try fileformat.decode(alloc, file, .lf);
+    defer d.deinit(alloc);
+    try testz.expectTrue(d.owned == null);
+    try testz.expectEqualStr(d.text, file);
+    const back = try fileformat.encode(alloc, d.text, .lf);
+    defer alloc.free(back);
+    try testz.expectEqualStr(back, file);
+}
+
+pub fn fileformatNoteNamesWhatIsUnusualTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [64]u8 = undefined;
+    try testz.expectEqualStr(fileformat.note(&buf, .{}), "");
+    try testz.expectEqualStr(fileformat.note(&buf, .{ .line_ending = .crlf }), " [CRLF]");
+    try testz.expectEqualStr(fileformat.note(&buf, .{ .line_ending = .lf, .mixed = true }), " [mixed line endings: saving as lf]");
+    try testz.expectEqualStr(fileformat.note(&buf, .{ .line_ending = .crlf, .read_only = true }), " [CRLF] [RO]");
+}
+
+/// The buffer as a file would be written: in its own line ending.
+fn expectFileBytes(alloc: std.mem.Allocator, ed: *Editor, want: []const u8) !void {
+    const text = try ed.buf.text(alloc);
+    defer alloc.free(text);
+    const bytes = try fileformat.encode(alloc, text, ed.buf.format.line_ending);
+    defer alloc.free(bytes);
+    try testz.expectEqualStr(bytes, want);
+}
+
+pub fn crlfFileStaysCrlfThroughEditsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "", null);
+    defer ed.deinit();
+    try ed.loadText("one\r\ntwo\r\n", null);
+    // The buffer never sees a `\r`.
+    try expectText(alloc, ed.buf, "one\ntwo\n");
+    try testz.expectEqual(ed.buf.format.line_ending, .crlf);
+
+    // A line opened, one joined, one split: every break comes out CRLF.
+    _ = try keys.feed(&ed, "onew<esc>ggJ");
+    _ = try keys.feed(&ed, "ggjO<esc>");
+    try expectFileBytes(alloc, &ed, "one new\r\n\r\ntwo\r\n");
+}
+
+pub fn mixedFileNormalisesToTheDefaultTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "", null);
+    defer ed.deinit();
+    ed.default_line_ending = .crlf;
+    try ed.loadText("a\r\nb\nc\r\n", null);
+    try testz.expectTrue(ed.buf.format.mixed);
+    try expectText(alloc, ed.buf, "a\nb\nc\n");
+    try expectFileBytes(alloc, &ed, "a\r\nb\r\nc\r\n");
+}
+
+pub fn setFileformatConvertsAndMarksModifiedTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "a\nb\n", null);
+    defer ed.deinit();
+    try testz.expectFalse(ed.buf.dirty);
+
+    _ = try keys.feed(&ed, ":set ff=crlf<cr>");
+    try testz.expectEqual(ed.buf.format.line_ending, .crlf);
+    try testz.expectTrue(ed.buf.dirty);
+    try testz.expectEqualStr(ed.status.items, "fileformat=crlf");
+    try expectFileBytes(alloc, &ed, "a\r\nb\r\n");
+
+    // vim's names work too, and a bare `:set ff` reports.
+    _ = try keys.feed(&ed, ":set ff=unix<cr>");
+    try testz.expectEqual(ed.buf.format.line_ending, .lf);
+    _ = try keys.feed(&ed, ":set ff<cr>");
+    try testz.expectEqualStr(ed.status.items, "fileformat=lf");
+
+    _ = try keys.feed(&ed, ":set ff=mac<cr>");
+    try testz.expectTrue(std.mem.startsWith(u8, ed.status.items, "E474:"));
+}
+
+pub fn reloadKeepsTheUsersFormatChoicesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "", null);
+    defer ed.deinit();
+    try ed.loadText("x\n", null);
+    _ = try keys.feed(&ed, ":set ro<cr>:set trim=off<cr>");
+    // A re-read takes the line ending from the new bytes, and keeps what
+    // the user set.
+    try ed.loadText("y\r\n", null);
+    try testz.expectEqual(ed.buf.format.line_ending, .crlf);
+    try testz.expectTrue(ed.buf.format.read_only);
+    try testz.expectEqual(ed.buf.format.trim_trailing_whitespace, false);
+}
+
+// ─── Save fixups (Editor.applySaveFixups) ───────────────────────────────
+
+pub fn saveFixupsTrimTrailingWhitespaceTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "a  \nb\t\n  \nc", null);
+    defer ed.deinit();
+    try testz.expectTrue(try ed.applySaveFixups(.{ .trim_trailing_whitespace = true }));
+    try expectText(alloc, ed.buf, "a\nb\n\nc");
+
+    // Nothing left to trim: no change, and no empty undo step.
+    try testz.expectFalse(try ed.applySaveFixups(.{ .trim_trailing_whitespace = true }));
+}
+
+pub fn saveFixupsAreOneUndoStepTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "a \nb ", null);
+    defer ed.deinit();
+    _ = try ed.applySaveFixups(.{ .trim_trailing_whitespace = true, .insert_final_newline = true });
+    try expectText(alloc, ed.buf, "a\nb\n");
+    _ = try keys.feed(&ed, "u");
+    try expectText(alloc, ed.buf, "a \nb ");
+}
+
+pub fn saveFixupsSpareTheLineBeingTypedTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "x \ny", null);
+    defer ed.deinit();
+    // Insert mode on line 2, a space just typed: Ctrl+S mid-word keeps
+    // it, and the cursor where it was.
+    _ = try keys.feed(&ed, "jA <esc>A");
+    try testz.expectEqual(ed.mode, .insert);
+    const before = ed.cursor;
+    _ = try ed.applySaveFixups(.{ .trim_trailing_whitespace = true });
+    try expectText(alloc, ed.buf, "x\ny ");
+    try testz.expectEqual(ed.cursor, before - 1);
+}
+
+pub fn saveFixupsClampTheCursorTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "ab   ", null);
+    defer ed.deinit();
+    _ = try keys.feed(&ed, "$");
+    _ = try ed.applySaveFixups(.{ .trim_trailing_whitespace = true });
+    try expectText(alloc, ed.buf, "ab");
+    try testz.expectEqual(ed.cursor, 1);
+}
+
+pub fn saveFixupsFinalNewlineTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "a", null);
+    defer ed.deinit();
+    try testz.expectTrue(try ed.applySaveFixups(.{ .insert_final_newline = true }));
+    try expectText(alloc, ed.buf, "a\n");
+    // Already ends in one: left alone.
+    try testz.expectFalse(try ed.applySaveFixups(.{ .insert_final_newline = true }));
+
+    // An empty file stays empty.
+    var empty = try Editor.initFromText(alloc, "", null);
+    defer empty.deinit();
+    try testz.expectFalse(try empty.applySaveFixups(.{ .insert_final_newline = true }));
+    try testz.expectEqual(empty.buf.len(), 0);
+}
+
+pub fn setTrimAndFinalNewlineOverridePerBufferTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "x", null);
+    defer ed.deinit();
+    _ = try keys.feed(&ed, ":set trim=off<cr>:set finalnewline=on<cr>");
+    try testz.expectEqual(ed.buf.format.trim_trailing_whitespace, false);
+    try testz.expectEqual(ed.buf.format.insert_final_newline, true);
+    _ = try keys.feed(&ed, ":set trim=default<cr>:set fixeol=default<cr>");
+    try testz.expectTrue(ed.buf.format.trim_trailing_whitespace == null);
+    try testz.expectTrue(ed.buf.format.insert_final_newline == null);
+    _ = try keys.feed(&ed, ":set trim=maybe<cr>");
+    try testz.expectTrue(std.mem.startsWith(u8, ed.status.items, "E474:"));
+}
+
+// ─── Read-only buffers ──────────────────────────────────────────────────
+
+pub fn readOnlyRefusesEveryEditTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "one\ntwo\n", null);
+    defer ed.deinit();
+    // Fed apart: `x` yanks, and `feed` stops at the first outcome.
+    _ = try keys.feed(&ed, "x");
+    _ = try keys.feed(&ed, ":set ro<cr>");
+    try expectText(alloc, ed.buf, "ne\ntwo\n");
+
+    // Insert mode isn't entered at all.
+    _ = try keys.feed(&ed, "i");
+    try testz.expectEqual(ed.mode, .normal);
+    try testz.expectEqualStr(ed.status.items, Editor.read_only_msg);
+
+    // Deletes, a visual change, a paste, and undo all refuse, and leave
+    // the editor in normal mode with the text as it was.
+    _ = try keys.feed(&ed, "dd");
+    _ = try keys.feed(&ed, "vlc");
+    try testz.expectEqual(ed.mode, .normal);
+    _ = try keys.feed(&ed, "u");
+    try expectText(alloc, ed.buf, "ne\ntwo\n");
+    try testz.expectEqualStr(ed.status.items, Editor.read_only_msg);
+    try testz.expectError(ed.putText("z", true), error.ReadOnly);
+
+    // Back to editable, and the undo history survived the refusal.
+    _ = try keys.feed(&ed, ":set noro<cr>u");
+    try expectText(alloc, ed.buf, "one\ntwo\n");
+}
+
+pub fn readOnlyStillMovesAndYanksTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "one two\n", null);
+    defer ed.deinit();
+    ed.buf.format.read_only = true;
+    _ = try keys.feed(&ed, "w");
+    try testz.expectEqual(ed.cursor, 4);
+    switch (try keys.feed(&ed, "yw")) {
+        .set_clipboard => |t| try testz.expectEqualStr(t, "two"),
+        else => try testz.fail(),
+    }
+}
+
+pub fn readOnlyWriteNeedsBangTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "x", "f.txt");
+    defer ed.deinit();
+    _ = try keys.feed(&ed, ":set readonly=on<cr>");
+
+    switch (try keys.feed(&ed, ":w<cr>")) {
+        .none => {},
+        else => try testz.fail(),
+    }
+    try testz.expectEqualStr(ed.status.items, Editor.read_only_write_msg);
+    switch (try keys.feed(&ed, ":w!<cr>")) {
+        .write => |p| try testz.expectTrue(p == null),
+        else => try testz.fail(),
+    }
+    // `:w <name>` writes a copy, which is allowed.
+    switch (try keys.feed(&ed, ":w copy.txt<cr>")) {
+        .write => |p| try testz.expectEqualStr(p.?, "copy.txt"),
+        else => try testz.fail(),
+    }
+    // An untouched read-only buffer: `:wq` / `:x` just quit.
+    switch (try keys.feed(&ed, ":x<cr>")) {
+        .quit => |q| try testz.expectFalse(q.force),
+        else => try testz.fail(),
+    }
+}
+
+pub fn viewCommandTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "x", null);
+    defer ed.deinit();
+    switch (try keys.feed(&ed, ":view other.txt<cr>")) {
+        .view => |p| try testz.expectEqualStr(p, "other.txt"),
+        else => try testz.fail(),
+    }
+    try testz.expectFalse(ed.buf.format.read_only);
+    // Bare: this buffer.
+    _ = try keys.feed(&ed, ":view<cr>");
+    try testz.expectTrue(ed.buf.format.read_only);
+}
+
+// ─── :wa / :qa / :wqa ───────────────────────────────────────────────────
+
+pub fn allBufferCommandsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "x", null);
+    defer ed.deinit();
+    // Modified: `:qa` still gets through -- the UI checks every buffer.
+    _ = try keys.feed(&ed, "iy<esc>");
+
+    for ([_][]const u8{ ":wa<cr>", ":wall<cr>" }) |s| switch (try keys.feed(&ed, s)) {
+        .write_all => {},
+        else => try testz.fail(),
+    };
+    for ([_][]const u8{ ":qa<cr>", ":qall<cr>", ":quitall<cr>" }) |s| switch (try keys.feed(&ed, s)) {
+        .quit_all => |q| try testz.expectFalse(q.force),
+        else => try testz.fail(),
+    };
+    switch (try keys.feed(&ed, ":qa!<cr>")) {
+        .quit_all => |q| try testz.expectTrue(q.force),
+        else => try testz.fail(),
+    }
+    for ([_][]const u8{ ":wqa<cr>", ":wqall<cr>", ":xa<cr>", ":xall<cr>" }) |s| switch (try keys.feed(&ed, s)) {
+        .write_quit_all => {},
+        else => try testz.fail(),
+    };
+}
+
+// ─── config: line_ending, trim, final newline, language_settings ────────
+
+pub fn fileFormatConfigDefaultsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parseConf(alloc, "config = {}");
+    defer cfg.deinit();
+    try testz.expectEqual(cfg.line_ending, .lf);
+    try testz.expectTrue(cfg.trim_trailing_whitespace);
+    try testz.expectFalse(cfg.insert_final_newline);
+    // Markdown keeps its two-space line breaks; everything else trims.
+    try testz.expectFalse(cfg.saveFixups("markdown").trim_trailing_whitespace);
+    try testz.expectTrue(cfg.saveFixups("zig").trim_trailing_whitespace);
+    try testz.expectTrue(cfg.saveFixups(null).trim_trailing_whitespace);
+}
+
+pub fn fileFormatConfigParsesAndMergesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parseConf(alloc,
+        \\config = {
+        \\  line_ending = "crlf",
+        \\  trim_trailing_whitespace = false,
+        \\  insert_final_newline = true,
+        \\  language_settings = {
+        \\    markdown = { insert_final_newline = false },
+        \\    zig = { trim_trailing_whitespace = true },
+        \\  },
+        \\}
+    );
+    defer cfg.deinit();
+    try testz.expectEqual(cfg.line_ending, .crlf);
+
+    // Global, with nothing for the language.
+    const py = cfg.saveFixups("python");
+    try testz.expectFalse(py.trim_trailing_whitespace);
+    try testz.expectTrue(py.insert_final_newline);
+    // A language turning one back on.
+    try testz.expectTrue(cfg.saveFixups("zig").trim_trailing_whitespace);
+    // Merged over the built-in markdown entry: its trim stays off.
+    const md = cfg.saveFixups("markdown");
+    try testz.expectFalse(md.trim_trailing_whitespace);
+    try testz.expectFalse(md.insert_final_newline);
+}
+
+pub fn fileFormatConfigIgnoresBadValuesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parseConf(alloc,
+        \\config = { line_ending = "cr", language_settings = { markdown = 3 } }
+    );
+    defer cfg.deinit();
+    try testz.expectEqual(cfg.line_ending, .lf);
+    try testz.expectFalse(cfg.saveFixups("markdown").trim_trailing_whitespace);
 }
