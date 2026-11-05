@@ -1442,36 +1442,33 @@ pub fn paneLinesRingClipsToThePaneTest(_: std.Io, alloc: std.mem.Allocator) !voi
     try testz.expectEqual(hl.w, 1);
 }
 
-/// An outward glow fades away from the pane on its divider sides only,
-/// and stops short of the line however wide it is asked to be.
-pub fn paneLinesOutwardGlowStopsAtTheLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
+/// An outward glow starts right outside each divider line, on the far
+/// side from the pane, and fades away from it. It runs along its side
+/// out to the neighbouring side's line where that one glows too.
+pub fn paneLinesOutwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
     defer out.deinit(alloc);
     try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .outward, 6, &out);
-    var left: usize = 0;
-    var bottom: usize = 0;
-    for (out.items) |st| {
-        if (st.rect.w == 1) {
-            left += 1;
-            // Left of the pane (x 110), right of the line (x 104).
-            try testz.expectTrue(st.rect.x < 110 and st.rect.x > 104);
-            try testz.expectEqual(st.rect.h, 180);
-        } else {
-            bottom += 1;
-            try testz.expectTrue(st.rect.y >= 180 and st.rect.y < 189);
-            try testz.expectEqual(st.rect.x, 110);
-            try testz.expectEqual(st.rect.w, 190);
-        }
-        try testz.expectTrue(st.alpha > 0);
-    }
-    // 5 px of room between the pane and the vertical line; the
-    // horizontal band has more than the 6 asked for.
-    try testz.expectEqual(left, 5);
-    try testz.expectEqual(bottom, 6);
-    // Each strip of a side is fainter than the one nearer the pane.
+    try testz.expectEqual(out.items.len, 12);
     var prev_alpha: f32 = 1;
-    for (out.items[0..left]) |st| {
-        try testz.expectTrue(st.alpha < prev_alpha);
+    for (out.items, 0..) |st, n| {
+        const i: f32 = @floatFromInt(n % 6);
+        if (n % 6 == 0) prev_alpha = 1;
+        if (st.rect.w == 1) {
+            // The vertical line is x 104; the first strip is 103.
+            try testz.expectEqual(st.rect.x, 103 - i);
+            try testz.expectEqual(st.rect.y, 0);
+            // Down to the horizontal line (y 189), which glows too.
+            try testz.expectEqual(st.rect.h, 189);
+        } else {
+            // The horizontal line is y 189; the first strip is 190.
+            try testz.expectEqual(st.rect.y, 190 + i);
+            // From the vertical line's inner edge to the window's side.
+            try testz.expectEqual(st.rect.x, 105);
+            try testz.expectEqual(st.rect.x + st.rect.w, 300);
+        }
+        // Each strip is fainter than the one nearer the line.
+        try testz.expectTrue(st.alpha > 0 and st.alpha < prev_alpha);
         prev_alpha = st.alpha;
     }
     // No glow at all with it turned off.
@@ -1479,9 +1476,10 @@ pub fn paneLinesOutwardGlowStopsAtTheLineTest(_: std.Io, alloc: std.mem.Allocato
     try testz.expectEqual(out.items.len, 0);
 }
 
-/// An inward glow lies over the pane's own edge, and the bottom strips
-/// are mitred where the glowing left side meets them.
-pub fn paneLinesInwardGlowMitresCornersTest(_: std.Io, alloc: std.mem.Allocator) !void {
+/// An inward glow starts right inside each divider line and fades
+/// toward the pane, and the bottom strips are mitred where the glowing
+/// left side meets them.
+pub fn paneLinesInwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
     defer out.deinit(alloc);
     try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .inward, 6, &out);
@@ -1489,11 +1487,30 @@ pub fn paneLinesInwardGlowMitresCornersTest(_: std.Io, alloc: std.mem.Allocator)
     for (out.items, 0..) |st, n| {
         const i: f32 = @floatFromInt(n % 6);
         if (st.rect.w == 1) {
-            try testz.expectEqual(st.rect.x, 110 + i);
+            try testz.expectEqual(st.rect.x, 105 + i);
         } else {
-            try testz.expectEqual(st.rect.y, 179 - i);
-            try testz.expectEqual(st.rect.x, 111 + i);
+            try testz.expectEqual(st.rect.y, 188 - i);
+            try testz.expectEqual(st.rect.x, 106 + i);
             try testz.expectEqual(st.rect.x + st.rect.w, 300);
         }
     }
 }
+
+/// A thicker line moves the glow out with it: the strips start against
+/// the line's own edge, not its centre.
+pub fn paneLinesGlowFollowsLineThicknessTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var lines_out: std.ArrayList(geometry.RectPx) = .empty;
+    defer lines_out.deinit(alloc);
+    try hs.pane_lines.lines(alloc, &lines_bands, lines_grid, 3, &lines_out);
+    const v = lines_out.items[0];
+    try testz.expectEqual(v.x, 103);
+    try testz.expectEqual(v.w, 3);
+
+    var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
+    defer out.deinit(alloc);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 3, .inward, 6, &out);
+    try testz.expectEqual(out.items[0].rect.x, v.x + v.w);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 3, .outward, 6, &out);
+    try testz.expectEqual(out.items[0].rect.x, v.x - 1);
+}
+

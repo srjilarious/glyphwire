@@ -12,7 +12,7 @@
 //!   over the same again.
 //!
 //! `pane_focus_glow` adds a soft fade in the same colour along those
-//! sides, outward into the band or inward over the pane's edge; its
+//! sides, from the line outward (away from the pane) or inward; its
 //! geometry is `host/pane_lines.zig`'s.
 //!
 //! The host draws it, not the window manager: the dividers are the
@@ -46,8 +46,8 @@ pub const Config = struct {
     /// Milliseconds for one leg of a pulse, `color` to `pulse_color`.
     pulse_ms: f64 = pulse_ms_default,
     /// `pane_focus_glow`: a soft fade in the highlight's colour along
-    /// the focused pane's divider sides, outward into the band or inward
-    /// over the pane's edge (`host/pane_lines.zig`). Follows the pulse.
+    /// the focused pane's divider sides, fading away from the line,
+    /// outward or inward (`host/pane_lines.zig`). Follows the pulse.
     glow: pane_lines.Glow = .none,
     /// `pane_focus_glow_px`: how far the glow reaches, in pixels.
     glow_px: f32 = pane_lines.glow_px_default,

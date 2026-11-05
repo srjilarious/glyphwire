@@ -177,13 +177,12 @@
 --     pane_focus_pulse_seconds = 1.5,
 --
 --     -- A soft glow along the focused pane's divider sides, in the
---     -- highlight's colour (so it pulses with it): "none", "outward"
---     -- (fading from the pane's edge into the divider band, stopping
---     -- at the line), or "inward" (fading from the edge over the pane's
---     -- own content). pane_focus_glow_px is how far it reaches,
---     -- clamped to 1..32; an outward glow is also capped by the room
---     -- between the pane and the line. Works with any divider style,
---     -- best with "line".
+--     -- highlight's colour (so it pulses with it), starting right
+--     -- against the divider line: "none", "outward" (fading away from
+--     -- the pane, over the neighbour's edge), or "inward" (fading
+--     -- toward the pane, over its own edge). pane_focus_glow_px is how
+--     -- far it reaches, clamped to 1..32. Works with any divider
+--     -- style, best with "line".
 --     pane_focus_glow = "none",
 --     pane_focus_glow_px = 6,
 --

@@ -12,9 +12,10 @@
 //! a glyph.
 //!
 //! The glow is a soft fade in the focus highlight's colour along each
-//! side of the focused pane that has a divider: `outward` into the band,
-//! stopping at the line, or `inward` over the pane's own edge. It is
-//! built from 1px strips, each a little fainter than the one before.
+//! side of the focused pane that has a divider, starting right against
+//! that side's line: `outward` away from the pane, `inward` toward it.
+//! It is built from 1px strips, each a little fainter than the one
+//! before.
 //!
 //! Pure: `overlays.zig` hands in the band rects and the cell size and
 //! draws what comes back, so the geometry has unit tests.
@@ -27,7 +28,7 @@ const dividers = @import("dividers.zig");
 const CellRect = glyphwire.CellRect;
 const RectPx = geometry.RectPx;
 
-/// Which way the focused pane's glow fades.
+/// Which way the focused pane's glow fades from the line.
 pub const Glow = enum { none, outward, inward };
 
 pub const line_px_default: f32 = 1;
@@ -38,7 +39,7 @@ pub const glow_px_default: f32 = 6;
 pub const glow_px_min: f32 = 1;
 pub const glow_px_max: f32 = 32;
 
-/// The glow's opacity at the pane's edge, before the fade.
+/// The glow's opacity against the line, before the fade.
 pub const glow_peak_alpha: f32 = 0.55;
 
 /// Cell size and window offset: what turns a `CellRect` into pixels.
@@ -127,9 +128,10 @@ pub fn lines(
     }
 }
 
-/// The rect running through the centre of the lines all round `pane`
-/// (as if every side had one). A line clipped to it is the part that
-/// borders the pane: the focus highlight's stretch of it.
+/// The rect running along the outer edge of the lines all round `pane`
+/// (as if every side had one): each side's line is its innermost
+/// `px`. A line clipped to it is the part that borders the pane, the
+/// focus highlight's stretch of it.
 pub fn ring(pane: CellRect, grid: Grid, px: f32) RectPx {
     const p = grid.rectPx(pane);
     const in_w = centred(grid.cell_w, px);
@@ -141,7 +143,7 @@ pub fn ring(pane: CellRect, grid: Grid, px: f32) RectPx {
     return .{ .x = left, .y = top, .w = right - left, .h = bottom - top };
 }
 
-/// `line` clipped to `ring`, or null when they don't meet.
+/// `line` clipped to `area`, or null when they don't meet.
 pub fn clip(line: RectPx, area: RectPx) ?RectPx {
     const c = geometry.intersect(line, area);
     if (c.w <= 0 or c.h <= 0) return null;
@@ -163,12 +165,10 @@ const Segment = struct {
     side: Side,
     start: usize,
     end: usize,
-    /// How deep an outward glow may go before it reaches the line.
-    room_px: f32,
 };
 
-/// How opaque the strip `i` pixels from the pane's edge is: full at the
-/// edge, easing to nothing at `glow_px`.
+/// How opaque the strip `i` pixels from the line is: full against it,
+/// easing to nothing at `glow_px`.
 pub fn falloff(i: f32, glow_px: f32) f32 {
     const t = std.math.clamp((i + 0.5) / glow_px, 0, 1);
     return glow_peak_alpha * (1 - t) * (1 - t);
@@ -176,36 +176,35 @@ pub fn falloff(i: f32, glow_px: f32) f32 {
 
 /// Which side of `pane` the band `b` lies along, and the stretch of that
 /// side it covers, or null for a band that doesn't border the pane.
-fn segment(b: dividers.Line, pane: CellRect, grid: Grid, line_px: f32) ?Segment {
+fn segment(b: dividers.Line, pane: CellRect) ?Segment {
     const r = b.rect;
-    const band = grid.rectPx(r);
     if (b.vertical) {
         const start = @max(r.row, pane.row);
         const end = @min(r.row + r.rows, pane.row + pane.rows);
         if (start >= end) return null;
-        const into = centred(band.w, line_px);
-        if (r.col == pane.col + pane.cols)
-            return .{ .side = .right, .start = start, .end = end, .room_px = into };
-        if (r.col + r.cols == pane.col)
-            return .{ .side = .left, .start = start, .end = end, .room_px = band.w - into - line_px };
+        if (r.col == pane.col + pane.cols) return .{ .side = .right, .start = start, .end = end };
+        if (r.col + r.cols == pane.col) return .{ .side = .left, .start = start, .end = end };
     } else {
         const start = @max(r.col, pane.col);
         const end = @min(r.col + r.cols, pane.col + pane.cols);
         if (start >= end) return null;
-        const into = centred(band.h, line_px);
-        if (r.row == pane.row + pane.rows)
-            return .{ .side = .bottom, .start = start, .end = end, .room_px = into };
-        if (r.row + r.rows == pane.row)
-            return .{ .side = .top, .start = start, .end = end, .room_px = band.h - into - line_px };
+        if (r.row == pane.row + pane.rows) return .{ .side = .bottom, .start = start, .end = end };
+        if (r.row + r.rows == pane.row) return .{ .side = .top, .start = start, .end = end };
     }
     return null;
 }
 
 /// The glow round `pane`, as 1px strips, on each side that has a
-/// divider in `bands`. `outward` stops at the line (it never crosses
-/// into the next pane); `inward` stops halfway across the pane. Inward
-/// strips along the top and bottom are mitred where a glowing side
-/// meets them, so a corner isn't painted twice.
+/// divider in `bands`. It starts right against that side's line (see
+/// `ring`), at its strongest, and fades away from it: `inward` toward
+/// the pane, across the rest of the band and over the pane's edge,
+/// `outward` past the line, over the band's far half and into the
+/// neighbouring pane. Inward stops halfway across the pane.
+///
+/// Along its side a strip runs out to the lines of the neighbouring
+/// sides where those glow too, so the glow follows the lines into the
+/// corners. Inward strips along the top and bottom are mitred there, so
+/// a corner isn't painted twice.
 pub fn glow(
     alloc: std.mem.Allocator,
     bands: []const dividers.Line,
@@ -219,65 +218,79 @@ pub fn glow(
     out.clearRetainingCapacity();
     if (dir == .none) return;
     const p = grid.rectPx(pane);
+    // The rect inside the lines: each side's line lies just outside it.
+    const r = ring(pane, grid, line_px);
+    const in_l = r.x + line_px;
+    const in_t = r.y + line_px;
+    const in_r = r.x + r.w - line_px;
+    const in_b = r.y + r.h - line_px;
 
-    // Whether a glowing left/right side reaches the pane's top or bottom
-    // corner, for the mitre.
+    // Which sides glow at all, and whether a glowing left/right side
+    // reaches the pane's top or bottom corner, for the mitre.
+    var glows = struct { top: bool = false, bottom: bool = false, left: bool = false, right: bool = false }{};
     var corner = struct { tl: bool = false, tr: bool = false, bl: bool = false, br: bool = false }{};
     for (bands) |b| {
-        const s = segment(b, pane, grid, line_px) orelse continue;
+        const s = segment(b, pane) orelse continue;
         const at_top = s.start == pane.row;
         const at_bottom = s.end == pane.row + pane.rows;
         switch (s.side) {
+            .top => glows.top = true,
+            .bottom => glows.bottom = true,
             .left => {
+                glows.left = true;
                 corner.tl = corner.tl or at_top;
                 corner.bl = corner.bl or at_bottom;
             },
             .right => {
+                glows.right = true;
                 corner.tr = corner.tr or at_top;
                 corner.br = corner.br or at_bottom;
             },
-            else => {},
         }
     }
 
     for (bands) |b| {
-        const s = segment(b, pane, grid, line_px) orelse continue;
+        const s = segment(b, pane) orelse continue;
+        const vertical_side = s.side == .left or s.side == .right;
         const depth_limit: f32 = switch (dir) {
-            .outward => s.room_px,
-            .inward => switch (s.side) {
-                .left, .right => @floor(p.w / 2),
-                .top, .bottom => @floor(p.h / 2),
-            },
+            .outward => glow_px,
+            .inward => if (vertical_side) @floor((in_r - in_l) / 2) else @floor((in_b - in_t) / 2),
             .none => unreachable,
         };
         const depth: usize = @intFromFloat(@max(0, @min(@ceil(glow_px), depth_limit)));
-        const vertical_side = s.side == .left or s.side == .right;
+
+        // The strip's extent along its side: the segment's cells, out to
+        // the neighbouring sides' lines at a pane corner they glow along,
+        // or to the pane's own edge where they don't.
+        const at_lo = if (vertical_side) s.start == pane.row else s.start == pane.col;
+        const at_hi = if (vertical_side) s.end == pane.row + pane.rows else s.end == pane.col + pane.cols;
+        const lo_glows = if (vertical_side) glows.top else glows.left;
+        const hi_glows = if (vertical_side) glows.bottom else glows.right;
         const cell = if (vertical_side) grid.cell_h else grid.cell_w;
-        const along0 = (if (vertical_side) grid.y else grid.x) + @as(f32, @floatFromInt(s.start)) * cell;
-        const along1 = (if (vertical_side) grid.y else grid.x) + @as(f32, @floatFromInt(s.end)) * cell;
+        const base = if (vertical_side) grid.y else grid.x;
+        var along0 = base + @as(f32, @floatFromInt(s.start)) * cell;
+        var along1 = base + @as(f32, @floatFromInt(s.end)) * cell;
+        if (at_lo) along0 = if (lo_glows) (if (vertical_side) in_t else in_l) else (if (vertical_side) p.y else p.x);
+        if (at_hi) along1 = if (hi_glows) (if (vertical_side) in_b else in_r) else (if (vertical_side) p.y + p.h else p.x + p.w);
 
         for (0..depth) |i_usize| {
             const i: f32 = @floatFromInt(i_usize);
             const a = falloff(i, glow_px);
             if (a <= 0) break;
-            // Mitre only the inward top/bottom strips, at a corner
-            // where the side next to it glows too.
             var lo = along0;
             var hi = along1;
             if (dir == .inward and !vertical_side) {
-                const at_left = s.start == pane.col;
-                const at_right = s.end == pane.col + pane.cols;
                 const left_glows = if (s.side == .top) corner.tl else corner.bl;
                 const right_glows = if (s.side == .top) corner.tr else corner.br;
-                if (at_left and left_glows) lo += i + 1;
-                if (at_right and right_glows) hi -= i + 1;
-                if (hi <= lo) continue;
+                if (at_lo and left_glows) lo += i + 1;
+                if (at_hi and right_glows) hi -= i + 1;
             }
+            if (hi <= lo) continue;
             const rect: RectPx = switch (s.side) {
-                .right => .{ .x = if (dir == .outward) p.x + p.w + i else p.x + p.w - 1 - i, .y = lo, .w = 1, .h = hi - lo },
-                .left => .{ .x = if (dir == .outward) p.x - 1 - i else p.x + i, .y = lo, .w = 1, .h = hi - lo },
-                .bottom => .{ .x = lo, .y = if (dir == .outward) p.y + p.h + i else p.y + p.h - 1 - i, .w = hi - lo, .h = 1 },
-                .top => .{ .x = lo, .y = if (dir == .outward) p.y - 1 - i else p.y + i, .w = hi - lo, .h = 1 },
+                .right => .{ .x = if (dir == .outward) in_r + line_px + i else in_r - 1 - i, .y = lo, .w = 1, .h = hi - lo },
+                .left => .{ .x = if (dir == .outward) in_l - line_px - 1 - i else in_l + i, .y = lo, .w = 1, .h = hi - lo },
+                .bottom => .{ .x = lo, .y = if (dir == .outward) in_b + line_px + i else in_b - 1 - i, .w = hi - lo, .h = 1 },
+                .top => .{ .x = lo, .y = if (dir == .outward) in_t - line_px - 1 - i else in_t + i, .w = hi - lo, .h = 1 },
             };
             try out.append(alloc, .{ .rect = rect, .alpha = a });
         }
