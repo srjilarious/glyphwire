@@ -1372,11 +1372,13 @@ pub fn paneLinesConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(none.pane_divider_line_px, hs.pane_lines.line_px_default);
     try testz.expectTrue(none.pane_focus.glow == .none);
     try testz.expectEqual(none.pane_focus.glow_px, hs.pane_lines.glow_px_default);
+    try testz.expectEqual(none.pane_focus.glow_alpha, hs.pane_lines.glow_alpha_default);
 
     const set = parse(arena, alloc,
         \\config = { pane_divider_style = "line", pane_divider_line_px = 3,
-        \\  pane_focus_glow = "inward", pane_focus_glow_px = 4 }
+        \\  pane_focus_glow = "inward", pane_focus_glow_px = 4, pane_focus_glow_alpha = 0.9 }
     );
+    try testz.expectTrue(@abs(set.pane_focus.glow_alpha - 0.9) < 0.0001);
     try testz.expectTrue(set.pane_divider_line);
     try testz.expectTrue(set.pane_divider == .glyphs);
     try testz.expectEqualStr("│", set.pane_divider.glyphs.v);
@@ -1385,8 +1387,10 @@ pub fn paneLinesConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(set.pane_focus.glow_px, 4);
 
     const bad = parse(arena, alloc,
-        \\config = { pane_focus_glow = "sideways", pane_divider_line_px = 100, pane_focus_glow_px = 0 }
+        \\config = { pane_focus_glow = "sideways", pane_divider_line_px = 100, pane_focus_glow_px = 0,
+        \\  pane_focus_glow_alpha = 3 }
     );
+    try testz.expectEqual(bad.pane_focus.glow_alpha, hs.pane_lines.glow_alpha_max);
     try testz.expectTrue(bad.pane_focus.glow == .none);
     try testz.expectEqual(bad.pane_divider_line_px, hs.pane_lines.line_px_max);
     try testz.expectEqual(bad.pane_focus.glow_px, hs.pane_lines.glow_px_min);
@@ -1448,7 +1452,7 @@ pub fn paneLinesRingClipsToThePaneTest(_: std.Io, alloc: std.mem.Allocator) !voi
 pub fn paneLinesOutwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
     defer out.deinit(alloc);
-    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .outward, 6, &out);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .outward, 6, hs.pane_lines.glow_alpha_default, &out);
     // One frame per depth, each a left strip then a bottom strip.
     try testz.expectEqual(out.items.len, 12);
     var prev_alpha: f32 = 1;
@@ -1478,7 +1482,7 @@ pub fn paneLinesOutwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) 
         }
     }
     // No glow at all with it turned off.
-    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .none, 6, &out);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .none, 6, hs.pane_lines.glow_alpha_default, &out);
     try testz.expectEqual(out.items.len, 0);
 }
 
@@ -1488,7 +1492,7 @@ pub fn paneLinesOutwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) 
 pub fn paneLinesInwardGlowHugsTheLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
     defer out.deinit(alloc);
-    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .inward, 6, &out);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .inward, 6, hs.pane_lines.glow_alpha_default, &out);
     try testz.expectEqual(out.items.len, 12);
     for (out.items, 0..) |st, n| {
         const i: f32 = @floatFromInt(n / 2);
@@ -1517,9 +1521,27 @@ pub fn paneLinesGlowFollowsLineThicknessTest(_: std.Io, alloc: std.mem.Allocator
 
     var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
     defer out.deinit(alloc);
-    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 3, .inward, 6, &out);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 3, .inward, 6, hs.pane_lines.glow_alpha_default, &out);
     try testz.expectEqual(out.items[0].rect.x, v.x + v.w);
-    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 3, .outward, 6, &out);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 3, .outward, 6, hs.pane_lines.glow_alpha_default, &out);
     try testz.expectEqual(out.items[0].rect.x, v.x - 1);
+}
+
+/// `pane_focus_glow_alpha` scales every strip: doubling it doubles each
+/// one's opacity, and the shape of the fade stays the same.
+pub fn paneLinesGlowAlphaScalesTheFadeTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var soft: std.ArrayList(hs.pane_lines.Strip) = .empty;
+    defer soft.deinit(alloc);
+    var strong: std.ArrayList(hs.pane_lines.Strip) = .empty;
+    defer strong.deinit(alloc);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .outward, 6, 0.4, &soft);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .outward, 6, 0.8, &strong);
+    try testz.expectEqual(soft.items.len, strong.items.len);
+    for (soft.items, strong.items) |s, t| {
+        try testz.expectTrue(@abs(t.alpha - 2 * s.alpha) < 0.0001);
+    }
+    // Against the line it is just under the peak (the first strip is
+    // sampled half a pixel in).
+    try testz.expectTrue(strong.items[0].alpha < 0.8 and strong.items[0].alpha > 0.6);
 }
 

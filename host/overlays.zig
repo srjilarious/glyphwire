@@ -670,7 +670,7 @@ fn drawFocusGlow(self: *Renderer, eng: *Engine, focus: ?FocusHighlight) void {
     // thickness even under a glyph style, where a box-drawing stroke is
     // about a pixel.
     const px = if (self.pane_divider_line) self.pane_divider_line_px else pane_lines.line_px_default;
-    pane_lines.glow(self.app.alloc, self.pane_line_bands.items, f.rect, paneGrid(), px, cfg.glow, cfg.glow_px, &self.pane_glow_strips) catch return;
+    pane_lines.glow(self.app.alloc, self.pane_line_bands.items, f.rect, paneGrid(), px, cfg.glow, cfg.glow_px, cfg.glow_alpha, &self.pane_glow_strips) catch return;
     for (self.pane_glow_strips.items) |st| {
         fillPx(eng, st.rect, .{ .r = f.color.r, .g = f.color.g, .b = f.color.b, .a = f.color.a * st.alpha });
     }

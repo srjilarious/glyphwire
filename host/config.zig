@@ -266,7 +266,7 @@ pub const HostConfig = struct {
     /// The focused pane's highlight on the dividers around it:
     /// `pane_focus_highlight`, `pane_focus_color`,
     /// `pane_focus_pulse_color`, `pane_focus_pulse_seconds`,
-    /// `pane_focus_glow` and `pane_focus_glow_px`.
+    /// `pane_focus_glow`, `pane_focus_glow_px` and `pane_focus_glow_alpha`.
     pane_focus: pane_focus.Config = .{},
     /// `default_program`: the argv the root pane's gw-shell execs into
     /// (`gmux`, `{ "zoe", "notes.md" }`) when the command line forwards

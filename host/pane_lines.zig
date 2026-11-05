@@ -39,8 +39,11 @@ pub const glow_px_default: f32 = 6;
 pub const glow_px_min: f32 = 1;
 pub const glow_px_max: f32 = 128;
 
-/// The glow's opacity against the line, before the fade.
-pub const glow_peak_alpha: f32 = 0.55;
+/// The glow's default opacity against the line, before the fade
+/// (`pane_focus_glow_alpha`), and the range that is clamped to.
+pub const glow_alpha_default: f32 = 0.55;
+pub const glow_alpha_min: f32 = 0.05;
+pub const glow_alpha_max: f32 = 1;
 
 /// Cell size and window offset: what turns a `CellRect` into pixels.
 /// `geometry.cellRectPx` reads the same from globals; this keeps the
@@ -167,11 +170,11 @@ const Segment = struct {
     end: usize,
 };
 
-/// How opaque the strip `i` pixels from the line is: full against it,
+/// How opaque the strip `i` pixels from the line is: `peak` against it,
 /// easing to nothing at `glow_px`.
-pub fn falloff(i: f32, glow_px: f32) f32 {
+pub fn falloff(i: f32, glow_px: f32, peak: f32) f32 {
     const t = std.math.clamp((i + 0.5) / glow_px, 0, 1);
-    return glow_peak_alpha * (1 - t) * (1 - t);
+    return peak * (1 - t) * (1 - t);
 }
 
 /// Which side of `pane` the band `b` lies along, and the stretch of that
@@ -212,6 +215,7 @@ pub fn glow(
     line_px: f32,
     dir: Glow,
     glow_px: f32,
+    glow_alpha: f32,
     out: *std.ArrayList(Strip),
 ) !void {
     out.clearRetainingCapacity();
@@ -277,7 +281,7 @@ pub fn glow(
     // strip stops at its segment's end.
     for (0..depth) |i_usize| {
         const i: f32 = @floatFromInt(i_usize);
-        const a = falloff(i, glow_px);
+        const a = falloff(i, glow_px, glow_alpha);
         if (a <= 0) break;
         const frame: RectPx = switch (dir) {
             .outward => blk: {

@@ -51,6 +51,9 @@ pub const Config = struct {
     glow: pane_lines.Glow = .none,
     /// `pane_focus_glow_px`: how far the glow reaches, in pixels.
     glow_px: f32 = pane_lines.glow_px_default,
+    /// `pane_focus_glow_alpha`: the glow's opacity against the line, as
+    /// a fraction of the highlight colour's own, before it fades.
+    glow_alpha: f32 = pane_lines.glow_alpha_default,
 };
 
 pub const pulse_ms_default: f64 = 1500;

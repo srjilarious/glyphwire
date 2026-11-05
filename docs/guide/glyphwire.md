@@ -186,7 +186,7 @@ Every option, grouped:
 | `pane_divider_style`, `pane_divider_chars` | `"single"` | How lines between panes are drawn: `"single"`, `"heavy"`, `"double"`, `"block"`, or your own glyphs. `"line"` draws thin pixel lines instead of glyphs (pane bands only; bands inside programs use `"single"`) |
 | `pane_divider_line_px` | `1` | Thickness of `"line"` dividers in pixels (1 to 8) |
 | `pane_focus_highlight`, `pane_focus_color`, `pane_focus_pulse_color`, `pane_focus_pulse_seconds` | `"pulse"` | The focused pane's highlight on its dividers: `"none"`, `"solid"` or `"pulse"` |
-| `pane_focus_glow`, `pane_focus_glow_px` | `"none"`, `6` | A soft glow in the highlight colour along the focused pane's divider sides: starting against the line and fading `"outward"` (away from the pane) or `"inward"` (over the pane's edge) |
+| `pane_focus_glow`, `pane_focus_glow_px`, `pane_focus_glow_alpha` | `"none"`, `6`, `0.55` | A soft glow in the highlight colour along the focused pane's divider sides: starting against the line and fading `"outward"` (away from the pane) or `"inward"` (over the pane's edge), with its reach in pixels (1 to 128) and its opacity against the line (0.05 to 1) |
 | `drop_target_opacity` | `0.25` | How strongly a drag's drop target is washed |
 | `grid_cols`, `grid_rows` | `120`, `50` | Starting size in cells |
 | `scrollback_rows` | `1000` | The shell's scrollback depth |

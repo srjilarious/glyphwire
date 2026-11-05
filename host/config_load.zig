@@ -145,6 +145,8 @@ const Apply = struct {
         }
         if (conf.number(lua, f32, "pane_focus_glow_px", .{ .min = pane_lines.glow_px_min, .max = pane_lines.glow_px_max })) |v|
             cfg.pane_focus.glow_px = @round(v);
+        if (conf.number(lua, f32, "pane_focus_glow_alpha", .{ .min = pane_lines.glow_alpha_min, .max = pane_lines.glow_alpha_max })) |v|
+            cfg.pane_focus.glow_alpha = v;
 
         if (conf.string(lua, "cursor_shape")) |v| {
             if (config.cursorShapeFromStr(v)) |shape| {
