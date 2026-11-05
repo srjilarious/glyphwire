@@ -1354,3 +1354,146 @@ pub fn wheelConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(bad.plain.lines, 3);
     try testz.expectEqual(bad.alt.pages, 1);
 }
+
+// ─── pane_lines ───────────────────────────────────────────────────────
+
+/// `pane_divider_style = "line"` is the host's own: it switches the pane
+/// bands to pixel lines and leaves `pane_divider` (the layer bands'
+/// style) at `single`. The glow is off by default; bad values keep the
+/// defaults and sizes are clamped.
+pub fn paneLinesConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parse = hs.config_load.parseSource;
+
+    const none = parse(arena, alloc, "config = {}");
+    try testz.expectFalse(none.pane_divider_line);
+    try testz.expectEqual(none.pane_divider_line_px, hs.pane_lines.line_px_default);
+    try testz.expectTrue(none.pane_focus.glow == .none);
+    try testz.expectEqual(none.pane_focus.glow_px, hs.pane_lines.glow_px_default);
+
+    const set = parse(arena, alloc,
+        \\config = { pane_divider_style = "line", pane_divider_line_px = 3,
+        \\  pane_focus_glow = "inward", pane_focus_glow_px = 4 }
+    );
+    try testz.expectTrue(set.pane_divider_line);
+    try testz.expectTrue(set.pane_divider == .glyphs);
+    try testz.expectEqualStr("│", set.pane_divider.glyphs.v);
+    try testz.expectEqual(set.pane_divider_line_px, 3);
+    try testz.expectTrue(set.pane_focus.glow == .inward);
+    try testz.expectEqual(set.pane_focus.glow_px, 4);
+
+    const bad = parse(arena, alloc,
+        \\config = { pane_focus_glow = "sideways", pane_divider_line_px = 100, pane_focus_glow_px = 0 }
+    );
+    try testz.expectTrue(bad.pane_focus.glow == .none);
+    try testz.expectEqual(bad.pane_divider_line_px, hs.pane_lines.line_px_max);
+    try testz.expectEqual(bad.pane_focus.glow_px, hs.pane_lines.glow_px_min);
+}
+
+// A 10x20 px cell grid split into a left pane (cols 0-9), a vertical
+// band at col 10, and on the right a top pane (rows 0-8) over a bottom
+// one, with a horizontal band at row 9 between them.
+const lines_grid: hs.pane_lines.Grid = .{ .cell_w = 10, .cell_h = 20 };
+const lines_bands = [_]hs.dividers.Line{
+    .{ .rect = .{ .row = 0, .col = 10, .rows = 20, .cols = 1 }, .vertical = true },
+    .{ .rect = .{ .row = 9, .col = 11, .rows = 1, .cols = 19 }, .vertical = false },
+};
+const lines_top_right: glyphwire.CellRect = .{ .row = 0, .col = 11, .rows = 9, .cols = 19 };
+
+/// Lines are centred in their bands, and one ending against a band the
+/// other way is stretched to meet that band's line (the `├` junction).
+pub fn paneLinesMeetAtJunctionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var out: std.ArrayList(geometry.RectPx) = .empty;
+    defer out.deinit(alloc);
+    try hs.pane_lines.lines(alloc, &lines_bands, lines_grid, 1, &out);
+    try testz.expectEqual(out.items.len, 2);
+    const v = out.items[0];
+    try testz.expectEqual(v.x, 104);
+    try testz.expectEqual(v.w, 1);
+    try testz.expectEqual(v.y, 0);
+    try testz.expectEqual(v.h, 400);
+    const h = out.items[1];
+    try testz.expectEqual(h.y, 189);
+    try testz.expectEqual(h.h, 1);
+    // Reaches left to the vertical line, not just the band's edge (110).
+    try testz.expectEqual(h.x, 104);
+    try testz.expectEqual(h.x + h.w, 300);
+}
+
+/// The focus ring runs through the lines around a pane, so a line
+/// clipped to it stops at the junction instead of overshooting it.
+pub fn paneLinesRingClipsToThePaneTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var out: std.ArrayList(geometry.RectPx) = .empty;
+    defer out.deinit(alloc);
+    try hs.pane_lines.lines(alloc, &lines_bands, lines_grid, 1, &out);
+    const ring = hs.pane_lines.ring(lines_top_right, lines_grid, 1);
+    const v = hs.pane_lines.clip(out.items[0], ring).?;
+    try testz.expectEqual(v.y, 0);
+    try testz.expectEqual(v.y + v.h, 190);
+    const h = hs.pane_lines.clip(out.items[1], ring).?;
+    try testz.expectEqual(h.x, 104);
+    try testz.expectEqual(h.w, 196);
+    // The left pane's ring holds the vertical line but only a single
+    // junction pixel of the horizontal one beyond it.
+    const left = hs.pane_lines.ring(.{ .row = 0, .col = 0, .rows = 20, .cols = 10 }, lines_grid, 1);
+    const hl = hs.pane_lines.clip(out.items[1], left).?;
+    try testz.expectEqual(hl.w, 1);
+}
+
+/// An outward glow fades away from the pane on its divider sides only,
+/// and stops short of the line however wide it is asked to be.
+pub fn paneLinesOutwardGlowStopsAtTheLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
+    defer out.deinit(alloc);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .outward, 6, &out);
+    var left: usize = 0;
+    var bottom: usize = 0;
+    for (out.items) |st| {
+        if (st.rect.w == 1) {
+            left += 1;
+            // Left of the pane (x 110), right of the line (x 104).
+            try testz.expectTrue(st.rect.x < 110 and st.rect.x > 104);
+            try testz.expectEqual(st.rect.h, 180);
+        } else {
+            bottom += 1;
+            try testz.expectTrue(st.rect.y >= 180 and st.rect.y < 189);
+            try testz.expectEqual(st.rect.x, 110);
+            try testz.expectEqual(st.rect.w, 190);
+        }
+        try testz.expectTrue(st.alpha > 0);
+    }
+    // 5 px of room between the pane and the vertical line; the
+    // horizontal band has more than the 6 asked for.
+    try testz.expectEqual(left, 5);
+    try testz.expectEqual(bottom, 6);
+    // Each strip of a side is fainter than the one nearer the pane.
+    var prev_alpha: f32 = 1;
+    for (out.items[0..left]) |st| {
+        try testz.expectTrue(st.alpha < prev_alpha);
+        prev_alpha = st.alpha;
+    }
+    // No glow at all with it turned off.
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .none, 6, &out);
+    try testz.expectEqual(out.items.len, 0);
+}
+
+/// An inward glow lies over the pane's own edge, and the bottom strips
+/// are mitred where the glowing left side meets them.
+pub fn paneLinesInwardGlowMitresCornersTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var out: std.ArrayList(hs.pane_lines.Strip) = .empty;
+    defer out.deinit(alloc);
+    try hs.pane_lines.glow(alloc, &lines_bands, lines_top_right, lines_grid, 1, .inward, 6, &out);
+    try testz.expectEqual(out.items.len, 12);
+    for (out.items, 0..) |st, n| {
+        const i: f32 = @floatFromInt(n % 6);
+        if (st.rect.w == 1) {
+            try testz.expectEqual(st.rect.x, 110 + i);
+        } else {
+            try testz.expectEqual(st.rect.y, 179 - i);
+            try testz.expectEqual(st.rect.x, 111 + i);
+            try testz.expectEqual(st.rect.x + st.rect.w, 300);
+        }
+    }
+}

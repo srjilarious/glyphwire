@@ -17,6 +17,7 @@ const config = @import("config.zig");
 const geometry = @import("geometry.zig");
 const dividers = @import("dividers.zig");
 const pane_focus = @import("pane_focus.zig");
+const pane_lines = @import("pane_lines.zig");
 const shadow_mod = @import("shadow.zig");
 const scroll = @import("scroll.zig");
 const selection = @import("selection.zig");
@@ -539,7 +540,10 @@ pub fn renderDividers(self: *Renderer, eng: *Engine) void {
             focusHighlight(self),
         };
     };
-    switch (self.pane_divider) {
+    syncPaneLineBands(self);
+    if (self.pane_divider_line) {
+        drawPaneLines(self, eng, color, bg, focus);
+    } else switch (self.pane_divider) {
         .block => for (self.app.panes.bands.items) |d| {
             if (d.level != .pane) continue;
             const r = geometry.cellRectPx(d.rect);
@@ -570,12 +574,16 @@ pub fn renderDividers(self: *Renderer, eng: *Engine) void {
                     bg,
                 );
             }
+            drawFocusGlow(self, eng, focus);
             for (self.divider_cells.items) |c| {
                 const lit = if (focus) |f| pane_focus.touches(c.row, c.col, f.rect) else false;
                 _ = drawCellText(eng, c.glyph, c.col, c.row, 1, if (lit) focus.?.color else color);
             }
         },
     }
+    // A solid band would hide an outward glow, so `block` gets it over
+    // the bands; the other styles draw it under their lines.
+    if (!self.pane_divider_line and self.pane_divider == .block) drawFocusGlow(self, eng, focus);
     // The drag ghost, over the top: the real dividers above are still
     // at their pre-drag positions until the drag ends.
     if (self.app.panes.preview) |p| {
@@ -605,6 +613,70 @@ pub fn focusHighlight(self: *Renderer) ?FocusHighlight {
     const pane = session.panePtr(focused) orelse return null;
     if (!pane.mapped) return null;
     return .{ .rect = pane.rect, .color = host_eng.Color.from(c.r, c.g, c.b, c.a) };
+}
+
+/// The pane grid's cell size and window offset, for `pane_lines`.
+fn paneGrid() pane_lines.Grid {
+    const origin: geometry.Origin = .{};
+    return .{
+        .cell_w = @floatFromInt(geometry.cell_w),
+        .cell_h = @floatFromInt(geometry.cell_h),
+        .x = @floatFromInt(origin.x),
+        .y = @floatFromInt(origin.y),
+    };
+}
+
+/// Copies this frame's pane bands into `pane_line_bands`, the form
+/// `pane_lines` takes. A failed append (out of memory) leaves the list
+/// short, so a line or glow goes missing for a frame.
+fn syncPaneLineBands(self: *Renderer) void {
+    self.pane_line_bands.clearRetainingCapacity();
+    for (self.app.panes.bands.items) |d| {
+        if (d.level != .pane) continue;
+        self.pane_line_bands.append(self.app.alloc, .{ .rect = d.rect, .vertical = d.axis == .row }) catch return;
+    }
+}
+
+/// `pane_divider_style = "line"`: each band's cells get the window
+/// background, then the focus glow, then a thin line through the band's
+/// middle, with the stretch around the focused pane in its highlight
+/// colour.
+fn drawPaneLines(self: *Renderer, eng: *Engine, color: host_eng.Color, bg: host_eng.Color, focus: ?FocusHighlight) void {
+    const alloc = self.app.alloc;
+    const grid = paneGrid();
+    const px = self.pane_divider_line_px;
+    for (self.pane_line_bands.items) |b| {
+        const r = grid.rectPx(b.rect);
+        eng.renderer.drawFilledRect(host_eng.RectF{ .l = r.x, .t = r.y, .r = r.x + r.w, .b = r.y + r.h }, bg);
+    }
+    drawFocusGlow(self, eng, focus);
+    pane_lines.lines(alloc, self.pane_line_bands.items, grid, px, &self.pane_line_rects) catch return;
+    for (self.pane_line_rects.items) |l| fillPx(eng, l, color);
+    const f = focus orelse return;
+    const ring = pane_lines.ring(f.rect, grid, px);
+    for (self.pane_line_rects.items) |l| {
+        if (pane_lines.clip(l, ring)) |lit| fillPx(eng, lit, f.color);
+    }
+}
+
+/// The focused pane's glow (`pane_focus_glow`), in this frame's
+/// highlight colour, so it pulses with it. Nothing for `"none"`, or with
+/// no highlight at all.
+fn drawFocusGlow(self: *Renderer, eng: *Engine, focus: ?FocusHighlight) void {
+    const f = focus orelse return;
+    const cfg = &self.app.pane_focus.cfg;
+    if (cfg.glow == .none) return;
+    // The glow stops at the line, so it needs the line's thickness even
+    // under a glyph style, where a box-drawing stroke is about a pixel.
+    const px = if (self.pane_divider_line) self.pane_divider_line_px else pane_lines.line_px_default;
+    pane_lines.glow(self.app.alloc, self.pane_line_bands.items, f.rect, paneGrid(), px, cfg.glow, cfg.glow_px, &self.pane_glow_strips) catch return;
+    for (self.pane_glow_strips.items) |st| {
+        fillPx(eng, st.rect, .{ .r = f.color.r, .g = f.color.g, .b = f.color.b, .a = f.color.a * st.alpha });
+    }
+}
+
+fn fillPx(eng: *Engine, r: geometry.RectPx, color: host_eng.Color) void {
+    eng.renderer.drawFilledRect(host_eng.RectF{ .l = r.x, .t = r.y, .r = r.x + r.w, .b = r.y + r.h }, color);
 }
 
 /// Rebuilds `divider_cells` when the pane bands moved since the last

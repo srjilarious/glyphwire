@@ -9,6 +9,7 @@ const host_eng = @import("host_eng");
 const keybind = @import("keybind");
 const dividers = @import("dividers.zig");
 const pane_focus = @import("pane_focus.zig");
+const pane_lines = @import("pane_lines.zig");
 
 // Font defaults. `host.conf.lua` (a global `config` table with
 // `font_face` / `font_face_name` / `font_fallback` / `font_size` -- any
@@ -250,13 +251,22 @@ pub const HostConfig = struct {
     /// preset, with any `pane_divider_chars` glyphs laid over it. Glyph
     /// strings are `arena`-owned when set from `host.conf.lua`.
     pane_divider: dividers.Style = dividers.default_style,
+    /// `pane_divider_style = "line"`: the bands between panes are drawn
+    /// as thin pixel lines (`host/pane_lines.zig`) instead of glyphs.
+    /// Host-only: `pane_divider` stays `single` for the bands inside a
+    /// program's split tree.
+    pane_divider_line: bool = false,
+    /// `pane_divider_line_px`: how thick those lines are, clamped to
+    /// `[pane_lines.line_px_min, pane_lines.line_px_max]`.
+    pane_divider_line_px: f32 = pane_lines.line_px_default,
     /// `drop_target_opacity`: how strongly a `set_drop_target` washes a
     /// pane or cell block in the theme's `drop_target` colour, already
     /// clamped to `[drop_target_opacity_min, 1]`.
     drop_target_opacity: f32 = drop_target_opacity_default,
     /// The focused pane's highlight on the dividers around it:
     /// `pane_focus_highlight`, `pane_focus_color`,
-    /// `pane_focus_pulse_color` and `pane_focus_pulse_seconds`.
+    /// `pane_focus_pulse_color`, `pane_focus_pulse_seconds`,
+    /// `pane_focus_glow` and `pane_focus_glow_px`.
     pane_focus: pane_focus.Config = .{},
     /// `default_program`: the argv the root pane's gw-shell execs into
     /// (`gmux`, `{ "zoe", "notes.md" }`) when the command line forwards

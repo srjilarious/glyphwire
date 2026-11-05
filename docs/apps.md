@@ -157,7 +157,10 @@ raised over the window only while the palette or layout mode is open.
 - Dividers are host-drawn and draggable, and keep their ratios when panes
   split or close. The host highlights the dividers around the focused
   pane, solid or slowly pulsing (`pane_focus_highlight` in
-  `host.conf.lua`).
+  `host.conf.lua`). `pane_divider_style = "line"` draws them as thin
+  pixel lines instead of box-drawing glyphs, and `pane_focus_glow`
+  (`"outward"` or `"inward"`) adds a soft glow in the highlight colour
+  along the focused pane's divider sides.
 - The first pane starts where gmux was started, and a split starts in
   the directory of the shell in the pane it was split from.
 - `default_program = "gmux"` in `host.conf.lua` opens every window in

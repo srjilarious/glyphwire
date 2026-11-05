@@ -139,7 +139,15 @@
 --     -- line, salacommander's middle) use it too, in the dimmer
 --     -- `divider` colour, unless that program's own config sets
 --     -- `divider_style` / `divider_chars`.
+--     --
+--     -- "line" draws the bands between panes as thin pixel lines
+--     -- through the middle of the band instead of glyphs, joined where
+--     -- they meet. It applies to the pane bands only: the bands inside
+--     -- programs fall back to "single".
 --     pane_divider_style = "single",
+--
+--     -- How thick a "line" divider is, in pixels. Clamped to 1..8.
+--     pane_divider_line_px = 1,
 --
 --     -- Override any of the style's glyphs, each one cell wide. Keys:
 --     -- h, v, cross, t_down (┬), t_up (┴), t_left (┤), t_right (├),
@@ -167,6 +175,17 @@
 --     pane_focus_color = "pane_focus",
 --     pane_focus_pulse_color = "pane_focus_pulse",
 --     pane_focus_pulse_seconds = 1.5,
+--
+--     -- A soft glow along the focused pane's divider sides, in the
+--     -- highlight's colour (so it pulses with it): "none", "outward"
+--     -- (fading from the pane's edge into the divider band, stopping
+--     -- at the line), or "inward" (fading from the edge over the pane's
+--     -- own content). pane_focus_glow_px is how far it reaches,
+--     -- clamped to 1..32; an outward glow is also capped by the room
+--     -- between the pane and the line. Works with any divider style,
+--     -- best with "line".
+--     pane_focus_glow = "none",
+--     pane_focus_glow_px = 6,
 --
 --     ---- Grid --------------------------------------------------------
 --

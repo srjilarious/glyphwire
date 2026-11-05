@@ -10,6 +10,7 @@ const geometry = @import("geometry.zig");
 const key_repeat = @import("key_repeat.zig");
 const dividers = @import("dividers.zig");
 const pane_focus = @import("pane_focus.zig");
+const pane_lines = @import("pane_lines.zig");
 
 const HostConfig = config.HostConfig;
 
@@ -107,13 +108,19 @@ const Apply = struct {
         readChordField(lua, arena, "theme_switcher_key", &cfg.theme_switcher);
 
         if (conf.string(lua, "pane_divider_style")) |v| {
-            if (dividers.preset(v)) |style| {
+            // "line" is the host's own, for the pane bands alone: the
+            // bands inside a program's split tree keep `single`.
+            if (std.mem.eql(u8, v, "line")) {
+                cfg.pane_divider_line = true;
+            } else if (dividers.preset(v)) |style| {
                 cfg.pane_divider = style;
             } else {
-                conf.warn("pane_divider_style '{s}' unknown (single, heavy, double, block); keeping the default", .{v});
+                conf.warn("pane_divider_style '{s}' unknown (single, heavy, double, block, line); keeping the default", .{v});
             }
         }
         readDividerChars(lua, arena, &cfg.pane_divider);
+        if (conf.number(lua, f32, "pane_divider_line_px", .{ .min = pane_lines.line_px_min, .max = pane_lines.line_px_max })) |v|
+            cfg.pane_divider_line_px = @round(v);
 
         if (conf.number(lua, f32, "drop_target_opacity", .{ .min = config.drop_target_opacity_min, .max = 1.0 })) |v|
             cfg.drop_target_opacity = v;
@@ -129,6 +136,15 @@ const Apply = struct {
         readRoleValue(lua, "pane_focus_pulse_color", &cfg.pane_focus.pulse_color);
         if (conf.number(lua, f64, "pane_focus_pulse_seconds", .{ .min = pane_focus.pulse_ms_min / 1000, .max = pane_focus.pulse_ms_max / 1000 })) |v|
             cfg.pane_focus.pulse_ms = v * 1000;
+        if (conf.string(lua, "pane_focus_glow")) |v| {
+            if (std.meta.stringToEnum(pane_lines.Glow, v)) |g| {
+                cfg.pane_focus.glow = g;
+            } else {
+                conf.warn("pane_focus_glow '{s}' unknown (none, outward, inward); keeping '{t}'", .{ v, cfg.pane_focus.glow });
+            }
+        }
+        if (conf.number(lua, f32, "pane_focus_glow_px", .{ .min = pane_lines.glow_px_min, .max = pane_lines.glow_px_max })) |v|
+            cfg.pane_focus.glow_px = @round(v);
 
         if (conf.string(lua, "cursor_shape")) |v| {
             if (config.cursorShapeFromStr(v)) |shape| {

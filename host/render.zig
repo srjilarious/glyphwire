@@ -9,6 +9,7 @@ const app_mod = @import("app.zig");
 const config = @import("config.zig");
 const geometry = @import("geometry.zig");
 const dividers = @import("dividers.zig");
+const pane_lines = @import("pane_lines.zig");
 const shadow_mod = @import("shadow.zig");
 const scroll = @import("scroll.zig");
 const selection = @import("selection.zig");
@@ -487,6 +488,17 @@ pub const Renderer = struct {
     /// a program's split tree unless it sent `set_divider_style`. Set by
     /// `main`.
     pane_divider: dividers.Style = dividers.default_style,
+    /// `pane_divider_style = "line"`: the pane bands are thin pixel
+    /// lines `pane_divider_line_px` thick (`host/pane_lines.zig`), and
+    /// `pane_divider` only styles the bands inside programs. Set by
+    /// `main`.
+    pane_divider_line: bool = false,
+    pane_divider_line_px: f32 = pane_lines.line_px_default,
+    /// Scratch for `overlays.renderDividers`' line and glow geometry,
+    /// kept so a frame doesn't allocate.
+    pane_line_bands: std.ArrayList(dividers.Line) = .empty,
+    pane_line_rects: std.ArrayList(geometry.RectPx) = .empty,
+    pane_glow_strips: std.ArrayList(pane_lines.Strip) = .empty,
     /// How opaque a `set_drop_target` wash of a pane or cell block is
     /// (`host.conf.lua`'s `drop_target_opacity`). Set by `main`. The
     /// insertion bar ignores it: a two-pixel line has to be solid to be
@@ -508,6 +520,9 @@ pub const Renderer = struct {
     pub fn deinit(self: *Renderer) void {
         const alloc = self.app.alloc;
         self.divider_cells.deinit(alloc);
+        self.pane_line_bands.deinit(alloc);
+        self.pane_line_rects.deinit(alloc);
+        self.pane_glow_strips.deinit(alloc);
         self.divider_lines.deinit(alloc);
         self.layer_divider_cells.deinit(alloc);
         self.layer_divider_lines.deinit(alloc);

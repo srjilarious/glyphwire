@@ -118,8 +118,9 @@ keyboard layout types it; anything else is a chord (`"left"`,
 
 How the dividers look (single, heavy, double or solid lines) and the
 focused-pane highlight are the host's to draw, so they are set in
-`host.conf.lua`: `pane_divider_style`, `pane_divider_chars` and
-`pane_focus_highlight`.
+`host.conf.lua`: `pane_divider_style` (including `"line"` for thin
+pixel lines), `pane_divider_chars`, `pane_focus_highlight` and
+`pane_focus_glow`.
 
 ## Not there yet
 

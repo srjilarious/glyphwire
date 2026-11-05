@@ -557,6 +557,8 @@ pub fn main(init: std.process.Init) !void {
     app.switcher.chord = host_cfg.context_switcher;
     app.theme_switcher.chord = host_cfg.theme_switcher;
     app.renderer.pane_divider = host_cfg.pane_divider;
+    app.renderer.pane_divider_line = host_cfg.pane_divider_line;
+    app.renderer.pane_divider_line_px = host_cfg.pane_divider_line_px;
     app.renderer.drop_target_opacity = host_cfg.drop_target_opacity;
     app.pane_focus.cfg = host_cfg.pane_focus;
     app.scroll.wheel = host_cfg.wheel;

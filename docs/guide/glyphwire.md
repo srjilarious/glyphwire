@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.22.2.
+This page covers `glyphwire` 0.23.0.
 
 ![glyphwire-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -165,7 +165,7 @@ config = {
     theme_switcher_key = "super+f10",
 
     -- How pane dividers look, and the focused pane's highlight.
-    pane_divider_style = "single",  -- "heavy", "double", "block"
+    pane_divider_style = "single",  -- "heavy", "double", "block", "line"
     pane_focus_highlight = "pulse", -- "solid", "none"
 
     icon_theme = "oxygen",          -- "material", "papirus"
@@ -183,8 +183,10 @@ Every option, grouped:
 | `cursor_shape`, `cursor_blink`, `cursor_blink_ms` | `"line"`, `true`, `530` | The caret |
 | `key_repeat_delay_ms`, `key_repeat_interval_ms` | `500`, `40` | Held-key repeat; programs like zoe ask for their own while focused |
 | `context_switcher_key`, `theme_switcher_key` | `"super+f12"`, `"super+f10"` | The switchers' chords; `false` turns one off |
-| `pane_divider_style`, `pane_divider_chars` | `"single"` | How lines between panes are drawn: `"single"`, `"heavy"`, `"double"`, `"block"`, or your own glyphs |
+| `pane_divider_style`, `pane_divider_chars` | `"single"` | How lines between panes are drawn: `"single"`, `"heavy"`, `"double"`, `"block"`, or your own glyphs. `"line"` draws thin pixel lines instead of glyphs (pane bands only; bands inside programs use `"single"`) |
+| `pane_divider_line_px` | `1` | Thickness of `"line"` dividers in pixels (1 to 8) |
 | `pane_focus_highlight`, `pane_focus_color`, `pane_focus_pulse_color`, `pane_focus_pulse_seconds` | `"pulse"` | The focused pane's highlight on its dividers: `"none"`, `"solid"` or `"pulse"` |
+| `pane_focus_glow`, `pane_focus_glow_px` | `"none"`, `6` | A soft glow in the highlight colour along the focused pane's divider sides: `"outward"` into the band (stopping at the line) or `"inward"` over the pane's edge |
 | `drop_target_opacity` | `0.25` | How strongly a drag's drop target is washed |
 | `grid_cols`, `grid_rows` | `120`, `50` | Starting size in cells |
 | `scrollback_rows` | `1000` | The shell's scrollback depth |
