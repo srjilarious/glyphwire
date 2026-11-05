@@ -6102,3 +6102,34 @@ pub fn protocolSpecCoversEveryMessageTest(io: std.Io, alloc: std.mem.Allocator) 
     }
     try testz.expectEqual(missing, 0);
 }
+
+/// Review G2: a `create_layer` with a width or height of 0 used to panic
+/// the host on `height - 1` in `Layer.init`. It is clamped to 1, as
+/// `set_property "size"` already did; a side past `max_side` (or a cell
+/// count that would overflow) fails as `LayerTooLarge`, for both.
+pub fn createLayerClampsZeroAndRejectsOversizeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+
+    const mk = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_layer","params":{"width":0,"height":0}}
+    );
+    alloc.free(mk.response.?);
+    const layer = ctx.layerPtr(@enumFromInt(1)).?;
+    try testz.expectEqual(layer.width, 1);
+    try testz.expectEqual(layer.height, 1);
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_layer","params":{"width":100000,"height":4}}
+    ), error.LayerTooLarge);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":3,"method":"create_layer","params":{"width":4,"height":4,"scrollback_rows":18446744073709551615}}
+    ), error.LayerTooLarge);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_property","params":{"layer":1,"property":"size","cols":4,"rows":70000}}
+    ), error.LayerTooLarge);
+    // The failed resize left the layer as it was.
+    try testz.expectEqual(layer.height, 1);
+}

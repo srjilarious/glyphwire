@@ -564,7 +564,14 @@ pub const Context = struct {
     /// window resize (`Layer.tracks_context_size` / `Context.resize`);
     /// one created with an explicit size keeps that size.
     pub fn createLayer(self: *Context, width: ?usize, height: ?usize, scrollback_rows: usize) !LayerHandle {
-        var layer = try Layer.init(self.alloc, width orelse self.root.width, height orelse self.root.height, scrollback_rows);
+        // A 0 is clamped to 1, as `set_layer_property`'s `.size` does: a
+        // zero-sized grid has no representation (`Layer.init` needs a row
+        // to seat the scroll region in), and before this clamp a client
+        // asking for one crashed the host on `height - 1`. An oversize
+        // request still fails, as `LayerTooLarge`.
+        const w = @max(width orelse self.root.width, 1);
+        const h = @max(height orelse self.root.height, 1);
+        var layer = try Layer.init(self.alloc, w, h, scrollback_rows);
         layer.tracks_context_size = (width == null and height == null);
         errdefer layer.deinit();
 
@@ -728,7 +735,7 @@ pub const Context = struct {
         } };
     }
 
-    pub const SetPropertyError = LayerError || PropertyError || std.mem.Allocator.Error;
+    pub const SetPropertyError = LayerError || PropertyError || core.LayerSizeError || std.mem.Allocator.Error;
 
     /// `set_property` with the context in scope -- the single entry point
     /// the dispatcher uses. Owns the three things a `Layer` can't decide

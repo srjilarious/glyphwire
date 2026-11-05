@@ -1109,6 +1109,7 @@ pub const tab_width: usize = 8;
 
 /// A layer's cell grid: `layer.zig`.
 pub const Layer = @import("layer.zig").Layer;
+pub const LayerSizeError = @import("layer.zig").SizeError;
 
 /// Per-layer object storage and the context-wide handle index that
 /// addresses it: `object_map.zig`.

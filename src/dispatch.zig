@@ -1657,6 +1657,9 @@ pub const Dispatcher = struct {
             error.ReadOnlyProperty => DispatchError.ReadOnlyProperty,
             error.WrongScrollMode => DispatchError.WrongScrollMode,
             error.UnknownProperty => DispatchError.UnknownProperty,
+            // Answered as invalid params (`errorCode`'s default): the
+            // client asked for a size no layer can have.
+            error.EmptyLayer, error.LayerTooLarge => |e| e,
             error.OutOfMemory => error.OutOfMemory,
         };
     }

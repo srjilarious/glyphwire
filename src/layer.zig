@@ -57,6 +57,41 @@ const scaledPitch = core.scaledPitch;
 const shiftRowByHeightDelta = core.shiftRowByHeightDelta;
 const tab_width = core.tab_width;
 
+/// The most columns, or rows, a layer may have. Far past any window
+/// (a 8K screen at a 4-pixel font is about 1,900 columns); it is here so
+/// a size a client got wrong fails as `LayerTooLarge` instead of
+/// overflowing `width * rows` or asking for terabytes.
+pub const max_side: usize = 1 << 16;
+
+/// The most cells (`width * (height + scrollback_rows)`) a layer may
+/// hold: 256M. The host's own ceiling (100,000 rows of scrollback,
+/// `host/config.zig`) on a 2,600-column window still fits. Two maximal
+/// sides (4G cells) would not, and under overcommit that allocation can
+/// succeed only for the OOM killer to find the host while the cells are
+/// blanked.
+pub const max_cells: usize = 1 << 28;
+
+pub const SizeError = error{
+    /// A width or height of 0: the grid needs at least one cell, and the
+    /// scroll region a last row. `Context.createLayer` and
+    /// `set_layer_property` clamp to 1 before they get here.
+    EmptyLayer,
+    /// A side past `max_side`, or more than `max_cells` cells.
+    LayerTooLarge,
+};
+
+/// Checks a grid's size and returns its total rows (`height` plus
+/// `scrollback_rows`), so the caller's `width * rows` is known not to
+/// overflow.
+pub fn checkSize(width: usize, height: usize, scrollback_rows: usize) SizeError!usize {
+    if (width == 0 or height == 0) return error.EmptyLayer;
+    if (width > max_side or height > max_side) return error.LayerTooLarge;
+    const rows = std.math.add(usize, height, scrollback_rows) catch return error.LayerTooLarge;
+    const cells = std.math.mul(usize, width, rows) catch return error.LayerTooLarge;
+    if (cells > max_cells) return error.LayerTooLarge;
+    return rows;
+}
+
 /// A layer's cell grid is a fixed-capacity ring buffer of
 /// `height + scrollback_rows` physical rows, one contiguous allocation.
 /// The visible viewport is always the most recently written `height`
@@ -309,7 +344,7 @@ pub const Layer = struct {
     connection_owned: bool = false,
 
     pub fn init(alloc: std.mem.Allocator, width: usize, height: usize, scrollback_rows: usize) !Layer {
-        const total_rows = height + scrollback_rows;
+        const total_rows = try checkSize(width, height, scrollback_rows);
         const buf = try alloc.alloc(Cell, width * total_rows);
         for (buf) |*c| c.* = .{};
 
@@ -1039,7 +1074,7 @@ pub const Layer = struct {
     /// size is unchanged. Rebuilds the ring buffer from scratch; the only
     /// failure mode is the new allocation itself.
     pub fn resize(self: *Layer, new_width: usize, new_height: usize) !void {
-        std.debug.assert(new_width > 0 and new_height > 0);
+        _ = try checkSize(new_width, new_height, self.scrollback_rows);
         if (new_width == self.width and new_height == self.height) return;
         // The ring buffer is rebuilt below, so any selection's row math is
         // about to be meaningless -- drop it rather than try to re-anchor.
