@@ -33,6 +33,9 @@ pub const Timer = enum {
     disk_check,
     /// The backups catching up with the buffers (`armBackup`).
     backup,
+    /// Find in files waiting for the pattern to sit still
+    /// (`grepsearch.debounce_ms`) before running ripgrep.
+    grep,
 };
 
 pub const Timers = struct {

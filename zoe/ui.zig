@@ -88,6 +88,9 @@ const remote = @import("remote.zig");
 const askRecover = @import("backupglue.zig").askRecover;
 const backupglue = @import("backupglue.zig");
 const saveglue = @import("saveglue.zig");
+const grepglue = @import("grepglue.zig");
+const greppopup = @import("greppopup.zig");
+const grepsearch = @import("grepsearch.zig");
 const fileformat = @import("fileformat.zig");
 const formatNote = fileformat.note;
 const jump_mod = @import("jump.zig");
@@ -436,6 +439,9 @@ pub const TreeClip = struct {
 /// text that comes with it) and nothing below it runs. See
 /// `Ui.activeModal`.
 pub const Modal = enum {
+    /// Ctrl+Shift+F: find in files (`zoe/grepglue.zig`). Opening it
+    /// closes every popup below, like `pick`.
+    grep,
     /// `:syntax` and Alt+P: the palette's popup over the languages or
     /// the focused group's files (`zoe/pickglue.zig`). Opening it closes
     /// every popup below, so it is first only for tidiness.
@@ -1024,6 +1030,10 @@ pub const Ui = struct {
     /// popup (`zoe/pickglue.zig`); `pick_kind` says which is up.
     pick: palette_mod.Popup,
     pick_kind: pickglue.Kind = .syntax,
+    /// Find in files (Ctrl+Shift+F, `:grep`): the popup, modal like the
+    /// palette, and the ripgrep run behind it (`zoe/grepglue.zig`).
+    grep: greppopup.Popup,
+    grep_search: grepsearch.Search,
     /// The language picker's rows by id: null is auto-detect. Owned;
     /// the names borrow from the languages config. Empty while closed.
     pick_langs: []?[]const u8 = &.{},
@@ -1371,6 +1381,8 @@ pub const Ui = struct {
         // Restyled per list on every open (`pickglue.prepare`).
         var pick = try palette_mod.Popup.init(alloc, client, paletteStyle(&th));
         errdefer pick.deinit();
+        var grep = try greppopup.Popup.init(alloc, io, client, paletteStyle(&th));
+        errdefer grep.deinit();
         // The single-layer floats, in stacking order (`zoe/popup.zig`).
         const popups: popup_mod.Popups = .{
             // Placed against the cursor rather than the pane: `hoverRect`.
@@ -1419,6 +1431,8 @@ pub const Ui = struct {
             .ext_list = ext_list,
             .theme_picker = theme_picker,
             .pick = pick,
+            .grep = grep,
+            .grep_search = grepsearch.Search.init(alloc, io, listener),
             .popups = popups,
             .diags = diag.Store.init(alloc),
             .shell = shellpanel.Panel.init(alloc, io, client, opened.grant, shell_layers, environ),
@@ -2009,6 +2023,10 @@ pub const Ui = struct {
         if (self.pick_before) |b| self.alloc.free(b);
         if (self.pick_slots.len > 0) self.alloc.free(self.pick_slots);
         self.pick.deinit();
+        // The search first: its reader thread may still be filling an
+        // inbox the popup knows nothing about.
+        self.grep_search.deinit();
+        self.grep.deinit();
         self.syntax_memo.deinit();
         if (self.syntax_dir) |p| self.alloc.free(p);
         if (self.find) |*f| f.deinit(self.alloc);
@@ -2596,6 +2614,7 @@ pub const Ui = struct {
             .selectTheme => try self.openThemePicker(),
             .selectSyntax => try self.openSyntaxPicker(),
             .findInGroup => try self.openGroupFiles(),
+            .findInFiles => try self.openGrep(),
             .toggleTree => try self.toggleTree(),
             // Dotfiles and everything `.gitignore` excludes, in one flag --
             // the sidebar, both tree searches and Ctrl+P alike. Global so
@@ -2856,6 +2875,9 @@ pub const Ui = struct {
             // And whatever `zoe <file>` in the shell panel asked for, which
             // wakes this the same way.
             self.drainRemote();
+            // And find in files' hits, which ripgrep's reader thread wakes
+            // this for as each file finishes.
+            self.drainGrep();
             self.syncViews();
             if (self.anyDirty()) try self.render();
             if (self.quit) break;
@@ -2943,6 +2965,7 @@ pub const Ui = struct {
                 try self.checkTreeDisk();
             }
             if (self.timers.take(self.io, .backup)) _ = self.syncBackups();
+            if (self.timers.take(self.io, .grep)) self.runGrep();
             // After the events, before the frame they produced: a mode
             // change in that batch retimes the host's key repeat before
             // the user can hold anything down in the new mode.
@@ -2997,6 +3020,7 @@ pub const Ui = struct {
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
                 if (self.theme_picker.isOpen()) self.theme_picker.dirty = true;
                 if (self.pick.isOpen()) self.pick.dirty = true;
+                if (self.grep.isOpen()) self.grep.dirty = true;
                 self.replaceShell();
             },
             // The shell panel's top edge was dragged. It floats over the
@@ -3031,6 +3055,7 @@ pub const Ui = struct {
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
                 if (self.theme_picker.isOpen()) self.theme_picker.dirty = true;
                 if (self.pick.isOpen()) self.pick.dirty = true;
+                if (self.grep.isOpen()) self.grep.dirty = true;
                 self.replaceShell();
             },
             .scroll_offset => |so| {
@@ -3041,6 +3066,7 @@ pub const Ui = struct {
                 _ = self.ext_list.scrolled(so);
                 _ = self.theme_picker.scrolled(so);
                 _ = self.pick.scrolled(so);
+                _ = self.grep.scrolled(so);
                 if (so.layer == self.tree_layer) self.tree_scroll = .{ .row = so.row, .col = so.col };
                 // A wheel or thumb drag over the buffer pane: the host moved
                 // the virtual offset and told us where. Follow it, and drag
@@ -3112,6 +3138,7 @@ pub const Ui = struct {
     /// The modal that has the keyboard, if any (see `Modal` for the
     /// order).
     pub fn activeModal(self: *Ui) ?Modal {
+        if (self.grep.isOpen()) return .grep;
         if (self.pick.isOpen()) return .pick;
         if (self.theme_picker.isOpen()) return .theme_picker;
         if (self.ext_list.isOpen()) return .ext_list;
@@ -3168,6 +3195,7 @@ pub const Ui = struct {
                 // so nothing below here runs. The backup question lets a
                 // bare modifier by: it is on the way to the answer.
                 if (self.activeModal()) |m| switch (m) {
+                    .grep => return self.grepKey(k),
                     .pick => return self.pickKey(k),
                     .theme_picker => return self.themePickerKey(k),
                     .ext_list => return self.extListKey(k),
@@ -3275,6 +3303,7 @@ pub const Ui = struct {
                 // Typing with no key behind it (an input method) doesn't
                 // answer the backup question.
                 if (self.activeModal()) |m| switch (m) {
+                    .grep => return self.grepText(t.text),
                     .pick => return self.pickText(t.text),
                     .theme_picker => return self.themePickerText(t.text),
                     .ext_list, .recover => return,
@@ -3296,6 +3325,7 @@ pub const Ui = struct {
             .paste => |t| {
                 if (self.shell.isFocused()) return;
                 if (self.activeModal()) |m| switch (m) {
+                    .grep => return self.grepText(t.text),
                     .pick => return self.pickText(t.text),
                     .theme_picker => return self.themePickerText(t.text),
                     .ext_list, .recover => return,
@@ -3517,6 +3547,10 @@ pub const Ui = struct {
         // The jump labels and the backup question don't take the
         // pointer; the list popups do.
         if (self.activeModal()) |m| switch (m) {
+            .grep => {
+                if (ev.pressed) try self.grepClick(ev.cell);
+                return;
+            },
             .pick => {
                 if (ev.pressed) try self.pickClick(ev.cell);
                 return;
@@ -3851,7 +3885,7 @@ pub const Ui = struct {
         var over_group: ?*Group = null;
         const over: ?usize = blk: {
             // A drag and the modal popups own the pointer while they last.
-            if (self.drag != null or self.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext_list.isOpen() or self.theme_picker.isOpen() or self.pick.isOpen()) break :blk null;
+            if (self.drag != null or self.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext_list.isOpen() or self.theme_picker.isOpen() or self.pick.isOpen() or self.grep.isOpen()) break :blk null;
             const g = self.groupAt(cell) orelse break :blk null;
             const h = tabAt(g, cell) orelse break :blk null;
             if (h.index >= g.buffers.items.len) break :blk null;
@@ -4058,6 +4092,7 @@ pub const Ui = struct {
             .edit => |target| {
                 if (self.expandArg(target, &home_buf)) |t| try self.openFile(t) else try self.reloadCurrent();
             },
+            .grep => |pattern| if (pattern) |p| try self.openGrepWith(p) else try self.openGrep(),
             // `:view <path>`: opened like `:e`, then made read-only --
             // a tab already showing it included.
             .view => |target| {
@@ -5633,6 +5668,17 @@ pub const Ui = struct {
     pub const pickClick = pickglue.pickClick;
     pub const closePick = pickglue.closePick;
 
+    // ── Find in files (grepglue.zig) ───────────────────────────────────
+    pub const openGrep = grepglue.openGrep;
+    pub const openGrepWith = grepglue.openGrepWith;
+    pub const closeGrep = grepglue.closeGrep;
+    pub const runGrep = grepglue.runGrep;
+    pub const drainGrep = grepglue.drainGrep;
+    pub const grepKey = grepglue.grepKey;
+    pub const grepText = grepglue.grepText;
+    pub const grepClick = grepglue.grepClick;
+    pub const grepHighlighting = grepglue.grepHighlighting;
+
     // ── Saving (saveglue.zig) ──────────────────────────────────────────
     pub const save = saveglue.save;
     pub const saveSlot = saveglue.saveSlot;
@@ -5985,6 +6031,9 @@ pub const Ui = struct {
         try self.palette.setStyle(paletteStyle(&self.th));
         try self.ext_list.setStyle(extListStyle(&self.th));
         try self.theme_picker.setStyle(themepicker.style(paletteStyle(&self.th)));
+        // Its preview's highlighter goes too: the colours were the old
+        // theme's.
+        try self.grep.setStyle(paletteStyle(&self.th));
         // Restyled per list as it opens; one up now closes like the hover.
         self.closePick();
 

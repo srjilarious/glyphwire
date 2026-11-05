@@ -393,6 +393,8 @@ pub fn build(b: *std.Build) void {
     zoe_support_mod.addImport("applib", applib_mod);
     zoe_support_mod.addImport("themeconf", themeconf_mod);
     zoe_support_mod.addImport("dividerconf", dividerconf_mod);
+    // gw-grep's `rg --json` parser, for find in files (`zoe/grepsearch.zig`).
+    zoe_support_mod.addImport("grep_support", grep_support_mod);
 
     const gmux_support_mod = b.addModule("gmux_support", .{
         .root_source_file = b.path("gmux/support.zig"),

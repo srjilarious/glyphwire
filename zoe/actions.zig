@@ -54,6 +54,10 @@ pub const Action = enum {
     /// The focused group's files, most recently shown first, in the
     /// palette's popup: a finder over just its tabs (`zoe/pickglue.zig`).
     findInGroup,
+    /// Every line in the sidebar's folders matching a pattern, searched
+    /// by ripgrep as it is typed, with the file shown around the
+    /// selected hit (`zoe/grepglue.zig`); `:grep [pattern]` too.
+    findInFiles,
     toggleTree,
     /// Dotfiles and `.gitignore`d paths, in the tree and the finder.
     toggleHidden,
@@ -252,6 +256,7 @@ pub const Action = enum {
             .selectTheme => "Select Color Theme",
             .selectSyntax => "Change Syntax Language",
             .findInGroup => "Go to File in Group",
+            .findInFiles => "Find in Files",
             .fileStart => "Go to Start of File",
             .fileEnd => "Go to End of File",
             .gotoLine => "Go to Line",
@@ -284,6 +289,8 @@ pub const global_defaults = [_]Default{
     .{ .chord = "ctrl+p", .action = .findFile },
     // Ctrl+P narrowed to the focused group's tabs.
     .{ .chord = "alt+p", .action = .findInGroup },
+    // VS Code's.
+    .{ .chord = "ctrl+shift+f", .action = .findInFiles },
     .{ .chord = "ctrl+b", .action = .toggleTree },
     // A second chord for the same thing: gmux's prefix is Ctrl+B, and
     // the session hands it to gmux before zoe ever sees it.

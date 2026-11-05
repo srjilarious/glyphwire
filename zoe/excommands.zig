@@ -60,6 +60,7 @@ pub const commands = [_]ExCommand{
     .{ .name = "zoom", .label = "", .action = .zoomGroup },
     .{ .name = "N", .label = "Go to Line", .prefill = "" },
     .{ .name = "%s", .label = "Substitute in File", .prefill = "%s/" },
+    .{ .name = "grep", .label = "", .action = .findInFiles },
     .{ .name = "noh", .label = "Clear Search Highlight" },
     .{ .name = "set", .label = "Set Option", .prefill = "set " },
     // `:set`'s options one row each, so they can be found by what they

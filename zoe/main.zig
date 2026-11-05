@@ -350,6 +350,7 @@ pub fn main(init: std.process.Init) !void {
             .quit_all,
             .write_quit_all,
             .view,
+            .grep,
             => {},
             .write, .write_quit, .edit => |dest| try headlessSave(io, &ed, dest, init.environ_map.get("HOME")),
         }

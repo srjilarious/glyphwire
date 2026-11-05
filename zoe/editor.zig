@@ -174,6 +174,9 @@ pub const Outcome = union(enum) {
     /// `:view <path>` -- `:e <path>`, the buffer read-only. Borrows
     /// `Editor.cmd_arg`.
     view: []const u8,
+    /// `:grep [pattern]` -- find in files, searching `pattern` at once
+    /// or (null) opening on the last one. Borrows `Editor.cmd_arg`.
+    grep: ?[]const u8,
     /// `:e <path>` -- replace the buffer with that file. Borrows
     /// `Editor.cmd_arg` like `write` does. A bare `:e` (reload the
     /// current file) carries null.
@@ -1125,6 +1128,7 @@ pub const Editor = struct {
             .selectTheme,
             .selectSyntax,
             .findInGroup,
+            .findInFiles,
             .toggleTree,
             .toggleHidden,
             .revealInTree,
@@ -3828,6 +3832,7 @@ pub const Editor = struct {
             return .{ .quit_all = .{ .force = true } };
         if (eq(u8, name, "wqa") or eq(u8, name, "wqall") or eq(u8, name, "xa") or eq(u8, name, "xall"))
             return .write_quit_all;
+        if (eq(u8, name, "grep") or eq(u8, name, "gr")) return .{ .grep = arg_opt };
         // `:view <path>` is `:e <path>` opening the file read-only; a
         // bare `:view` makes this buffer read-only.
         if (eq(u8, name, "view") or eq(u8, name, "vie")) {
