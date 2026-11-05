@@ -112,6 +112,7 @@ pub const cli = @import("cli.zig");
 pub const fullscreen = @import("fullscreen.zig");
 pub const splittree = @import("splittree.zig");
 pub const walk = @import("walk.zig");
+pub const imagefolder = @import("imagefolder.zig");
 pub const listcursor = @import("listcursor");
 pub const fsops = @import("fsops.zig");
 pub const fileops = @import("fileops.zig");

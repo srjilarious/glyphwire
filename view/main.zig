@@ -65,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
             .{
                 .longName = "interactive",
                 .shortName = "i",
-                .description = "Open the image on a context of its own, with zooming and panning, instead of drawing it at the cursor and exiting",
+                .description = "Open the image on a context of its own, with zooming, panning and stepping through the other images in its folder, instead of drawing it at the cursor and exiting",
                 .maxNumParams = 0,
             },
             .{ .longName = "help", .shortName = "h", .description = "Print this help and exit" },

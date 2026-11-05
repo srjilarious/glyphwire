@@ -52,6 +52,7 @@ const all_tests = blk: {
         testz.Group{ .name = "Split Tree Tests", .tag = "splittree", .mod = @import("./splittree_tests.zig") },
         testz.Group{ .name = "Tab Strip Tests", .tag = "tabstrip", .mod = @import("./tabstrip_tests.zig") },
         testz.Group{ .name = "Walk Tests", .tag = "walk", .mod = @import("./walk_tests.zig") },
+        testz.Group{ .name = "Image Folder Tests", .tag = "imagefolder", .mod = @import("./imagefolder_tests.zig") },
         testz.Group{ .name = "List Cursor Tests", .tag = "listcursor", .mod = @import("./listcursor_tests.zig") },
         testz.Group{ .name = "Line Edit Tests", .tag = "lineedit", .mod = @import("./lineedit_tests.zig") },
         testz.Group{ .name = "Finder Popup Tests", .tag = "finderpopup", .mod = @import("./finderpopup_tests.zig") },

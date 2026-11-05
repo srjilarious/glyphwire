@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # glyphwire
 
-![Version Badge](https://img.shields.io/badge/Version-0.43.1-brightgreen)
+![Version Badge](https://img.shields.io/badge/Version-0.44.0-brightgreen)
 ![Zig Version Badge](https://img.shields.io/badge/Zig%20Version-0.17.0-%23f7a41d?logo=zig)
 ![Protocol Badge](https://img.shields.io/badge/Protocol-0.17.0-blueviolet)
 [![License](https://img.shields.io/badge/License-MPL--2.0%20%7C%20GPL--3.0%20%7C%20CC--BY--4.0-blue)](#license)
@@ -111,7 +111,7 @@ what its config file can change.
 | **`gw-ls`** | 0.9.1 | `ls` as an icon grid, or a long listing in a table that stays sortable after it exits. |
 | **`gw-grep`** | 0.9.0 | ripgrep hits as a collapsible, highlighted outline in the scrollback. |
 | **`gw-hist`** | 0.9.0 | Fuzzy history and frecent-directory search for `gw-shell`. |
-| **`gw-view`** | 0.9.0 | Image viewer, inline or interactive. |
+| **`gw-view`** | 0.10.0 | Image viewer, inline or interactive. |
 | **`gw-agent`** | 0.9.0 | The remote end of an ssh session; bridges remote clients onto one trunk. |
 
 Developer tools: `glyphwire-probe` drives and inspects a live session
@@ -157,7 +157,7 @@ Each program also has its own run step (`zig build zoe`, `zig build gwmd`,
 
 Every program answers `--version` (or `-V`) with its own version, the
 glyphwire release and the `git describe` it was built from, e.g. `zoe
-0.31.0 (glyphwire 0.43.1, 1b122a9)`. Each program's number is a line in
+0.31.0 (glyphwire 0.44.0, 1b122a9)`. Each program's number is a line in
 the `.version` of its row in `build.zig`'s `apps` table, bumped when that program
 changes in a release, and the release's own number is `build.zig.zon`'s
 `version`. The numbers quoted in this README, the website and the spec's

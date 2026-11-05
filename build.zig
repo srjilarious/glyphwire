@@ -155,7 +155,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-view",
-        .version = "0.9.0",
+        .version = "0.10.0",
         .root = "view/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "applib" },
         .shipped = true,

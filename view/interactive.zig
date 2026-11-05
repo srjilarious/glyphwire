@@ -19,12 +19,26 @@
 //!
 //! The keys are `gw-read`'s, minus everything about pages: `f`/`w`/`t`
 //! fit the screen, the width or the height, `1` is one image pixel per
-//! screen pixel, `+`/`-` step the zoom, `hjkl` and the arrows pan, and
-//! `q` or Escape quits. A drag pans too.
+//! screen pixel, `+`/`-` step the zoom, `hjkl` and the arrows pan, Space
+//! and Shift+Space pan a screenful, and `q` or Escape quits. A drag pans
+//! too.
+//!
+//! The other images in the file's folder (`applib.imagefolder`, natural
+//! name order) are a keystroke away. PageDown/PageUp step to the next or
+//! previous one and stop at either end, so holding the key can't spin
+//! you round the folder past where you started; `]`/`n` and `[`/`p` do
+//! the same but wrap from the last image to the first and back. Each
+//! image keeps the size and pan you left it at for as long as the viewer
+//! is open (`Ui.remembered`); one you haven't seen yet opens at the
+//! startup size, top-left, like the first. Only the image on screen is
+//! loaded on the server: the one you leave is destroyed, and coming back
+//! reads the file again.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
-const fullscreen = @import("applib").fullscreen;
+const applib = @import("applib");
+const fullscreen = applib.fullscreen;
+const imagefolder = applib.imagefolder;
 const zoom = glyphwire.zoom;
 
 const Color = glyphwire.Color;
@@ -43,14 +57,26 @@ const fg_name = rgb(229, 192, 123);
 /// there's no gw-view config file to put it in yet.
 const pan_step: i64 = 3;
 
+/// The same cap `main.zig` reads the first file with.
+const max_image_bytes = 64 * 1024 * 1024;
+
 pub const Options = struct {
-    /// The file being shown, for the status row. Borrowed.
+    /// The file being shown. Borrowed; its folder is listed from it.
     path: []const u8,
     /// Its container format, as `load_image` names it ("png", ...).
     format: []const u8,
     /// The file's bytes, borrowed for the length of `init`.
     bytes: []const u8,
     mode: zoom.Mode = .fit_screen,
+};
+
+/// How one image was being looked at, kept when you step away from it so
+/// coming back puts you where you were.
+const ImageView = struct {
+    mode: zoom.Mode,
+    free_scale: f32,
+    pan_row: usize,
+    pan_col: usize,
 };
 
 pub const Ui = struct {
@@ -66,7 +92,20 @@ pub const Ui = struct {
     win: struct { cols: usize, rows: usize },
     cell: zoom.Size,
 
-    path: []const u8,
+    /// The images in the shown file's folder; `folder.index` is the one
+    /// on screen.
+    folder: imagefolder.Folder,
+    /// Every image stepped away from this session, by base name (owned
+    /// keys). Names rather than indexes, since `Folder.remove` shifts
+    /// indexes when a file turns out to be unloadable.
+    remembered: std.StringHashMapUnmanaged(ImageView) = .empty,
+    /// The size an image not in `remembered` opens at: the one the
+    /// viewer started with (`--size`), not whatever the last image had.
+    start_mode: zoom.Mode,
+    /// A one-off message for the status row ("last image"), cleared by
+    /// the next key.
+    notice: ?[]const u8 = null,
+
     handle: glyphwire.ImageHandle,
     image: zoom.Size,
 
@@ -113,6 +152,9 @@ pub const Ui = struct {
         const handle = try client.loadImage(opts.format, opts.bytes);
         const info = try client.getImageInfo(handle);
 
+        var folder = try imagefolder.Folder.open(io, alloc, opts.path);
+        errdefer folder.deinit();
+
         const size = opened.size;
         const metrics = opened.metrics;
 
@@ -132,7 +174,8 @@ pub const Ui = struct {
             .status_layer = status_layer,
             .win = .{ .cols = size.cols, .rows = size.rows },
             .cell = .{ .w = metrics.w, .h = metrics.h },
-            .path = opts.path,
+            .folder = folder,
+            .start_mode = opts.mode,
             .handle = handle,
             .image = .{ .w = info.width, .h = info.height },
             .mode = opts.mode,
@@ -142,6 +185,10 @@ pub const Ui = struct {
 
     pub fn deinit(self: *Ui) void {
         self.client.destroyContext(self.context) catch {};
+        var it = self.remembered.keyIterator();
+        while (it.next()) |k| self.alloc.free(k.*);
+        self.remembered.deinit(self.alloc);
+        self.folder.deinit();
         self.alloc.destroy(self);
     }
 
@@ -190,15 +237,26 @@ pub const Ui = struct {
             self.quit = true;
             return;
         }
+        if (self.notice != null) {
+            self.notice = null;
+            self.status_dirty = true;
+        }
+
+        // Through the folder: PgUp/PgDn stop at the ends, the bracket and
+        // letter pairs wrap round.
+        if (key == .page_down) return self.stepImage(.next, false);
+        if (key == .page_up) return self.stepImage(.prev, false);
+        if (key == .right_bracket or key == .n) return self.stepImage(.next, true);
+        if (key == .left_bracket or key == .p) return self.stepImage(.prev, true);
 
         if (key == .h or key == .left) return self.panBy(0, -pan_step);
         if (key == .l or key == .right) return self.panBy(0, pan_step);
         if (key == .k or key == .up) return self.panBy(-pan_step, 0);
         if (key == .j or key == .down) return self.panBy(pan_step, 0);
-        // A screenful at a time, the way a viewer's PgUp/PgDn should read.
+        // A screenful at a time (PgUp/PgDn did this too before they moved
+        // between images).
         const screenful: i64 = @intCast(self.win.rows -| 2);
-        if (key == .page_down or key == .space) return self.panBy(screenful, 0);
-        if (key == .page_up) return self.panBy(-screenful, 0);
+        if (key == .space) return self.panBy(if (k.shift()) -screenful else screenful, 0);
         if (key == .home) return self.setPan(0, 0);
         if (key == .end) return self.setPan(self.layout.max_pan_row, self.pan.col);
 
@@ -277,6 +335,88 @@ pub const Ui = struct {
         self.status_dirty = true;
     }
 
+    // ── The folder ──────────────────────────────────────────────────────
+
+    /// Shows the image one step away in `dir`. At an end without `wrap`
+    /// it stays put and says so. A file that won't load (gone since the
+    /// folder was listed, or not really an image) is dropped from the
+    /// list and the step carries on past it.
+    fn stepImage(self: *Ui, dir: imagefolder.Direction, wrap: bool) !void {
+        while (self.folder.neighbor(dir, wrap)) |i| {
+            if (self.showImage(i)) |_| {
+                return;
+            } else |err| switch (err) {
+                // Anything else is about this file (unreadable, not an
+                // image, refused by `load_image`). A dead connection
+                // lands here too and costs one entry, but the event loop
+                // fails on it next anyway.
+                error.OutOfMemory => return err,
+                else => self.folder.remove(i),
+            }
+        }
+        self.notice = if (self.folder.count() < 2)
+            "only image"
+        else switch (dir) {
+            .next => "last image",
+            .prev => "first image",
+        };
+        self.status_dirty = true;
+    }
+
+    /// Loads folder entry `i` and puts it on screen, keeping the outgoing
+    /// image's view in `remembered`. On error nothing has changed: the
+    /// old image is still loaded and showing.
+    fn showImage(self: *Ui, i: usize) !void {
+        const path = try self.folder.pathAt(self.alloc, i);
+        defer self.alloc.free(path);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(self.io, path, self.alloc, .limited(max_image_bytes));
+        defer self.alloc.free(bytes);
+        const format = glyphwire.detectImageFormat(bytes) orelse return error.NotAnImage;
+
+        const c = self.client;
+        const handle = try c.loadImage(format.name(), bytes);
+        errdefer c.destroyImage(handle) catch {};
+        const info = try c.getImageInfo(handle);
+
+        try self.rememberCurrent();
+        c.destroyImage(self.handle) catch {};
+        self.handle = handle;
+        self.image = .{ .w = info.width, .h = info.height };
+        self.folder.index = i;
+
+        if (self.remembered.get(self.folder.currentName())) |v| {
+            self.mode = v.mode;
+            self.free_scale = v.free_scale;
+            // `renderPage` clamps these to the new layout, so a window
+            // resized since then can't leave the pan past the edge.
+            self.pan = .{ .row = v.pan_row, .col = v.pan_col };
+        } else {
+            self.mode = self.start_mode;
+            self.free_scale = 1.0;
+            self.pan = .{};
+        }
+        self.drag = null;
+        self.page_dirty = true;
+    }
+
+    /// Records the image on screen's size and pan under its name.
+    fn rememberCurrent(self: *Ui) !void {
+        const name = self.folder.currentName();
+        const gop = try self.remembered.getOrPut(self.alloc, name);
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.alloc.dupe(u8, name) catch |err| {
+                self.remembered.removeByPtr(gop.key_ptr);
+                return err;
+            };
+        }
+        gop.value_ptr.* = .{
+            .mode = self.mode,
+            .free_scale = self.free_scale,
+            .pan_row = self.pan.row,
+            .pan_col = self.pan.col,
+        };
+    }
+
     // ── Rendering ───────────────────────────────────────────────────────
 
     fn flush(self: *Ui) !void {
@@ -323,15 +463,19 @@ pub const Ui = struct {
         defer b.deinit();
         try b.clear(.{ .layer = layer, .bg = bg_status });
 
-        const name = std.fs.path.basename(self.path);
+        const name = self.folder.currentName();
         try b.writeText(name, .{ .layer = layer, .row = 0, .col = 1, .fg = fg_name, .bg = bg_status, .max_cols = self.win.cols -| 2 });
 
-        var buf: [96]u8 = undefined;
-        const detail = std.fmt.bufPrint(&buf, "{d}x{d}  {s} {d}%  q quit  f/w/t/1 size  +/- zoom", .{
+        // Where in the folder, the size, then the notice or the key hints.
+        var buf: [160]u8 = undefined;
+        const detail = std.fmt.bufPrint(&buf, "{d}/{d}  {d}x{d}  {s} {d}%  {s}", .{
+            self.folder.index + 1,
+            self.folder.count(),
             self.image.w,
             self.image.h,
             self.mode.label(),
             @as(u32, @intFromFloat(@round(self.layout.scale * 100))),
+            self.notice orelse "q quit  f/w/t/1 size  +/- zoom  PgUp/PgDn [/] image",
         }) catch "";
         const detail_w = glyphwire.stringWidth(detail);
         if (detail_w > 0 and self.win.cols >= detail_w + glyphwire.stringWidth(name) + 4) {

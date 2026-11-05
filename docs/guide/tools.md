@@ -6,7 +6,7 @@ interactive output into the scrollback, the history picker behind
 Ctrl+R, an image viewer, and the remote end of an ssh session.
 
 This page covers `gw-ls` 0.9.1, `gw-grep` 0.9.0, `gw-hist` 0.9.0,
-`gw-view` 0.9.0 and `gw-agent` 0.9.0.
+`gw-view` 0.10.0 and `gw-agent` 0.9.0.
 
 ## gw-ls
 
@@ -95,10 +95,18 @@ An image viewer for PNG, JPEG, BMP and GIF.
 | `gw-view -s full photo.png` | Draw it at its natural size |
 | `gw-view -i photo.png` | Open it on a screen of its own with zoom and pan |
 
-In the interactive view: `hjkl` or arrows pan, Space / PageUp / PageDown
-move a screenful, Home / End go to the top and bottom, `f` / `w` / `t` /
+In the interactive view: `hjkl` or arrows pan, Space / Shift+Space move
+a screenful, Home / End go to the top and bottom, `f` / `w` / `t` /
 `1` fit the image, its width, its height, or show it at natural size,
 `+` / `-` zoom, and `q` or Escape quit. No config file.
+
+PageDown / PageUp show the next or previous image in the same folder
+(names in natural order, so `img2` comes before `img10`) and stop at
+the first and last. `]` / `n` and `[` / `p` do the same but wrap around
+the folder. Each image keeps its zoom and position while the viewer is
+open, so going back to one puts you where you left it; one you haven't
+seen yet opens at the starting size. The status row shows where you are
+in the folder (`3/17`).
 
 ## gw-agent
 
