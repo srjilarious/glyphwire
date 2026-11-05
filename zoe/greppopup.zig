@@ -401,9 +401,12 @@ pub const Popup = struct {
                 at = m.end;
             }
             if (at < t.len) try runs.append(self.alloc, .{ .text = t[at..], .fg = fg });
+            // On screen row `row`, not `top + row`: the list layer scrolls
+            // in `client` mode, where the host only reports the offset and
+            // the grid itself never moves.
             try b.writeSpans(runs.items, .{
                 .layer = layer,
-                .row = self.top + row,
+                .row = row,
                 .col = 0,
                 .fg = fg,
                 .bg = bg,
