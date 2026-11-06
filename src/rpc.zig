@@ -251,5 +251,5 @@ pub fn copyRequestNotification(alloc: std.mem.Allocator) ![]u8 {
 /// `text` typing stream so a client can treat it differently (e.g. not
 /// auto-executing a multi-line paste).
 pub fn pasteNotification(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
-    return notification(alloc, "paste", protocol.ClipboardTextParams{ .text = text });
+    return notification(alloc, "paste", protocol.PasteParams{ .text = text });
 }

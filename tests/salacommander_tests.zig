@@ -1536,6 +1536,25 @@ pub fn tabChordsAreTotalCommandersTest(_: std.Io, alloc: std.mem.Allocator) !voi
     try testz.expectEqual(km.lookup(.tab, .{}).?, actions.Action.switchPane);
 }
 
+/// The desktop's clipboard keys copy, cut and paste files, and zoom is
+/// Ctrl+Shift+Z (not Ctrl+Z, which reads as undo). Ctrl+V no longer
+/// toggles the view: Ctrl+1 / Ctrl+2 still pick one.
+pub fn fileClipboardAndZoomChordsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var km = try actions.Keymap.initDefaults(alloc, &actions.defaults);
+    defer km.deinit(alloc);
+    try testz.expectEqual(km.lookup(.c, .{ .ctrl = true }).?, actions.Action.copyFiles);
+    try testz.expectEqual(km.lookup(.x, .{ .ctrl = true }).?, actions.Action.cutFiles);
+    try testz.expectEqual(km.lookup(.v, .{ .ctrl = true }).?, actions.Action.pasteFiles);
+    try testz.expectEqual(km.lookup(.z, .{ .ctrl = true, .shift = true }).?, actions.Action.zoomPane);
+    try testz.expectTrue(km.lookup(.z, .{ .ctrl = true }) == null);
+    try testz.expectTrue(km.chordFor(.toggleView) == null);
+    try testz.expectEqual(km.lookup(.one, .{ .ctrl = true }).?, actions.Action.viewSmall);
+    // None of them redraws the listing by itself.
+    for ([_]actions.Action{ .copyFiles, .cutFiles, .pasteFiles, .zoomPane }) |a| {
+        try testz.expectEqual(sala.ui.Ui.dirtyFor(a), .none);
+    }
+}
+
 pub fn defaultBindingsCoverTheBasicsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var km = try actions.Keymap.initDefaults(alloc, &actions.defaults);
     defer km.deinit(alloc);

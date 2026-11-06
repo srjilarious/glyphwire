@@ -6,6 +6,7 @@ const glyphwire = @import("glyphwire");
 const host_eng = @import("host_eng");
 
 const app_mod = @import("app.zig");
+const clipboard_files = @import("clipboard_files.zig");
 const geometry = @import("geometry.zig");
 const scroll_mod = @import("scroll.zig");
 
@@ -493,17 +494,100 @@ pub const Selection = struct {
 
     /// Pushes `session.clipboard` to the OS clipboard when its serial has
     /// moved since the last push -- called once per frame on the main
-    /// thread (SDL clipboard writes are main-thread-only).
+    /// thread (SDL clipboard writes are main-thread-only). A clipboard
+    /// holding files goes out in the file managers' formats as well as
+    /// text (`offerFiles`).
     pub fn syncClipboardToOs(self: *Selection) void {
         const server = self.app.server;
+        const alloc = self.app.alloc;
         const serial = server.clipboardSerial();
         if (serial == self.clipboard_serial_pushed) return;
-        const text = server.clipboardText(self.app.alloc) catch return;
-        defer self.app.alloc.free(text);
-        const z = std.mem.concatWithSentinel(self.app.alloc, u8, &.{text}, 0) catch return;
-        defer self.app.alloc.free(z);
-        self.app.window.setClipboardString(z);
+        const text = server.clipboardText(alloc) catch return;
+        defer alloc.free(text);
+        const files = server.clipboardFiles(alloc) catch return;
+        defer files.deinit(alloc);
         self.clipboard_serial_pushed = serial;
+
+        if (files.paths.len > 0) {
+            self.offerFiles(text, files.paths, files.cut) catch |err| {
+                std.log.err("glyphwire-host: clipboard file offer failed: {t}", .{err});
+            };
+            return;
+        }
+        const z = std.mem.concatWithSentinel(alloc, u8, &.{text}, 0) catch return;
+        defer alloc.free(z);
+        self.app.window.setClipboardString(z);
+    }
+
+    /// Takes the OS clipboard with `paths` as files: `text/uri-list` and
+    /// the GNOME/KDE verb formats (see `clipboard_files`), and `text`
+    /// under the plain-text types for anything that only takes text.
+    fn offerFiles(self: *Selection, text: []const u8, paths: []const []const u8, cut: bool) !void {
+        const alloc = self.app.alloc;
+        const uris = try clipboard_files.uriList(alloc, paths);
+        defer alloc.free(uris);
+        const gnome = try clipboard_files.gnomeCopiedFiles(alloc, paths, cut);
+        defer alloc.free(gnome);
+
+        const MimeData = host_eng.input.Window.MimeData;
+        var entries: [clipboard_files.text_mimes.len + 3]MimeData = undefined;
+        var n: usize = 0;
+        entries[n] = .{ .mime = clipboard_files.mime_uri_list, .data = uris };
+        n += 1;
+        entries[n] = .{ .mime = clipboard_files.mime_gnome, .data = gnome };
+        n += 1;
+        if (cut) {
+            entries[n] = .{ .mime = clipboard_files.mime_kde_cut, .data = "1" };
+            n += 1;
+        }
+        for (clipboard_files.text_mimes) |m| {
+            entries[n] = .{ .mime = m, .data = text };
+            n += 1;
+        }
+        self.app.window.setClipboardOffer(entries[0..n]);
+    }
+
+    /// Reads the OS clipboard into the session once another program has
+    /// taken it (`WindowState.clipboard_changed`), so `get_clipboard`
+    /// answers with what is really there: a file manager's copied files
+    /// included, which a program pastes with its own key (salacommander's
+    /// Ctrl+V) rather than through the host's Ctrl+Shift+V. Main thread,
+    /// once per frame, before key events go out, so a paste key pressed
+    /// in the same frame already sees the new contents.
+    pub fn syncClipboardFromOs(self: *Selection, eng: *Engine) void {
+        if (!eng.window_state.clipboard_changed) return;
+        eng.window_state.clipboard_changed = false;
+        const alloc = self.app.alloc;
+        const window = self.app.window;
+        const server = self.app.server;
+
+        // SDL's own text read, which knows each backend's text types
+        // (X11's UTF8_STRING among them). Borrowed from the window until
+        // its next text read, so copied.
+        const text: ?[]u8 = if (window.getClipboardString()) |s| alloc.dupe(u8, s) catch null else null;
+        defer if (text) |t| alloc.free(t);
+
+        var paths: [][]u8 = &.{};
+        defer if (paths.len > 0) clipboard_files.freePaths(alloc, paths);
+        var cut = false;
+        if (window.getClipboardMime(alloc, clipboard_files.mime_uri_list)) |uris| {
+            defer alloc.free(uris);
+            paths = clipboard_files.parseUriList(alloc, uris) catch &.{};
+            const gnome = window.getClipboardMime(alloc, clipboard_files.mime_gnome);
+            defer if (gnome) |g| alloc.free(g);
+            const kde = window.getClipboardMime(alloc, clipboard_files.mime_kde_cut);
+            defer if (kde) |k| alloc.free(k);
+            cut = clipboard_files.isCut(gnome, kde);
+        }
+
+        const const_paths: []const []const u8 = @ptrCast(paths);
+        // Already what the OS holds: recorded as pushed, so it isn't
+        // written straight back out (which would also take the clipboard
+        // away from the program that owns it).
+        self.clipboard_serial_pushed = server.setClipboardFiles(text orelse "", const_paths, cut) catch |err| {
+            std.log.err("glyphwire-host: clipboard read failed: {t}", .{err});
+            return;
+        };
     }
 
     /// Mouse drag-selection. Returns true when the left button this frame

@@ -18,6 +18,65 @@ pub fn sdlError(err: anyerror) anyerror {
     return err;
 }
 
+/// What `Window.setClipboardOffer` hands SDL: the MIME names (an array
+/// of C strings, as `SDL_SetClipboardData` wants them) and each one's
+/// bytes, all owned here until SDL calls `cleanup`.
+const ClipboardOffer = struct {
+    allocator: std.mem.Allocator,
+    mimes: []?[*:0]const u8,
+    entries: []Window.MimeData,
+    /// How many of `entries` hold allocations, for a `create` that
+    /// failed partway.
+    filled: usize = 0,
+
+    fn create(allocator: std.mem.Allocator, src: []const Window.MimeData) !*ClipboardOffer {
+        const self = try allocator.create(ClipboardOffer);
+        self.* = .{ .allocator = allocator, .mimes = &.{}, .entries = &.{} };
+        errdefer self.destroy();
+        self.mimes = try allocator.alloc(?[*:0]const u8, src.len);
+        @memset(self.mimes, null);
+        self.entries = try allocator.alloc(Window.MimeData, src.len);
+        for (src, 0..) |s, i| {
+            const mime = try allocator.dupeSentinel(u8, s.mime, 0);
+            const data = allocator.dupe(u8, s.data) catch |err| {
+                allocator.free(mime);
+                return err;
+            };
+            self.entries[i] = .{ .mime = mime, .data = data };
+            self.mimes[i] = mime.ptr;
+            self.filled = i + 1;
+        }
+        return self;
+    }
+
+    fn destroy(self: *ClipboardOffer) void {
+        for (self.entries[0..self.filled]) |e| {
+            self.allocator.free(e.mime);
+            self.allocator.free(e.data);
+        }
+        self.allocator.free(self.entries);
+        self.allocator.free(self.mimes);
+        self.allocator.destroy(self);
+    }
+
+    fn callback(userdata: ?*anyopaque, mime_type: [*c]const u8, size: [*c]usize) callconv(.c) ?*const anyopaque {
+        const self: *ClipboardOffer = @ptrCast(@alignCast(userdata orelse return null));
+        if (mime_type == null) return null;
+        const want = std.mem.span(mime_type);
+        for (self.entries) |e| {
+            if (!std.mem.eql(u8, e.mime, want)) continue;
+            size.* = e.data.len;
+            return e.data.ptr;
+        }
+        return null;
+    }
+
+    fn cleanup(userdata: ?*anyopaque) callconv(.c) void {
+        const self: *ClipboardOffer = @ptrCast(@alignCast(userdata orelse return));
+        self.destroy();
+    }
+};
+
 pub const Window = struct {
     allocator: std.mem.Allocator,
     handle: *sdl.SDL_Window,
@@ -157,6 +216,40 @@ pub const Window = struct {
         if (!sdl.SDL_SetClipboardText(text.ptr)) {
             std.log.warn("SDL_SetClipboardText failed: {s}", .{sdl.SDL_GetError()});
         }
+    }
+
+    /// One MIME type the clipboard offers and the bytes behind it.
+    pub const MimeData = struct {
+        mime: [:0]const u8,
+        data: []const u8,
+    };
+
+    /// Takes the OS clipboard with several MIME types at once (a file
+    /// copy is `text/uri-list` and its desktop variants beside the plain
+    /// text). Everything is copied into one block that SDL frees through
+    /// `offerCleanup` when the clipboard changes hands, since the paste
+    /// may be asked for long after this returns.
+    pub fn setClipboardOffer(self: *Window, entries: []const MimeData) void {
+        const offer = ClipboardOffer.create(self.allocator, entries) catch |err| {
+            std.log.warn("clipboard offer: {t}", .{err});
+            return;
+        };
+        if (!sdl.SDL_SetClipboardData(ClipboardOffer.callback, ClipboardOffer.cleanup, offer, @ptrCast(offer.mimes.ptr), offer.mimes.len)) {
+            std.log.warn("SDL_SetClipboardData failed: {s}", .{sdl.SDL_GetError()});
+            offer.destroy();
+        }
+    }
+
+    /// The OS clipboard's bytes for `mime`, or null when it offers none.
+    /// Caller owns the result.
+    pub fn getClipboardMime(self: *Window, alloc: std.mem.Allocator, mime: [:0]const u8) ?[]u8 {
+        _ = self;
+        if (!sdl.SDL_HasClipboardData(mime.ptr)) return null;
+        var size: usize = 0;
+        const raw = sdl.SDL_GetClipboardData(mime.ptr, &size) orelse return null;
+        defer sdl.SDL_free(raw);
+        const bytes: [*]const u8 = @ptrCast(raw);
+        return alloc.dupe(u8, bytes[0..size]) catch null;
     }
 
     pub fn getClipboardString(self: *Window) ?[]const u8 {

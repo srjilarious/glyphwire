@@ -407,6 +407,14 @@ pub const Ui = struct {
 
     context: glyphwire.ContextHandle,
     pane_layers: [2]glyphwire.LayerHandle,
+    /// The row split holding the two pane layers, which `zoomPane`
+    /// narrows to one.
+    pane_split: glyphwire.SplitHandle,
+    /// Ctrl+Shift+Z: only the active pane is in `pane_split` (the other
+    /// hidden), and `zoom_weights` are the two weights to put back,
+    /// a dragged band included.
+    zoomed: bool = false,
+    zoom_weights: [2]f32 = .{ 1, 1 },
     /// Each pane's tab strip, a one-row layer laid over the pane's own
     /// top row while it has two or more tabs (`stripRows`). A layer of
     /// its own so it can scroll sideways: the host turns a wheel over it
@@ -722,6 +730,7 @@ pub const Ui = struct {
             .profile = opts.profile,
             .context = context,
             .pane_layers = .{ left_layer, right_layer },
+            .pane_split = undefined,
             .strip_layers = .{ left_strip, right_strip },
             .bar_layer = bar_layer,
             .dialog_layer = dialog_layer,
@@ -759,6 +768,7 @@ pub const Ui = struct {
             glyphwire.SplitChildInput.layerFixed(bar_layer, 1),
         });
         try client.setRootSplit(root_split);
+        self.pane_split = pane_split;
         if (!self.cfg.divider_style.inherits()) try client.setDividerStyle(&self.cfg.divider_style);
         self.shell.setPosition(self.cfg.shell_position, self.cfg.shell_float_percent, .{ .cols = self.win.cols, .rows = self.win.rows });
         self.shell.setFrameStyle(self.th.panelStyle());
@@ -1137,7 +1147,13 @@ pub const Ui = struct {
             .switchPane => {
                 self.active = 1 - i;
                 self.pane_dirty = .{ .full, .full };
+                // Zoomed, the other pane takes the window instead.
+                if (self.zoomed) try self.showZoomed();
             },
+            .zoomPane => try self.toggleZoom(),
+            .copyFiles => try self.clipboardPut(false),
+            .cutFiles => try self.clipboardPut(true),
+            .pasteFiles => try self.clipboardPaste(),
             .otherPaneToSameDir => try self.otherPaneToSameDir(),
             // `panes[0]` is always the left side (Ctrl+U swaps contents,
             // not positions), so the arrow only reaches across from 0 or 1.
@@ -1240,8 +1256,66 @@ pub const Ui = struct {
             // a result marks the pane itself (`acceptFinder`), and a
             // palette pick goes back through here.
             .find, .commandPalette, .showHistory => .none,
+            // Only the bar's message; a paste rereads the pane when
+            // its job finishes, and a zoom marks what it moved.
+            .copyFiles, .cutFiles, .pasteFiles, .zoomPane => .none,
             else => .full,
         };
+    }
+
+    // ── Zoom ────────────────────────────────────────────────────────────
+
+    /// Ctrl+Shift+Z: the active pane alone in the row split, or both
+    /// back. The weights are read from the split as the host holds them,
+    /// so a band the user dragged comes back where it was.
+    fn toggleZoom(self: *Ui) !void {
+        if (self.zoomed) {
+            self.zoomed = false;
+            var b = self.client.batch();
+            defer b.deinit();
+            try b.setSplitChildren(self.pane_split, &.{
+                glyphwire.SplitChildInput.layerWeighted(self.pane_layers[0], self.zoom_weights[0]),
+                glyphwire.SplitChildInput.layerWeighted(self.pane_layers[1], self.zoom_weights[1]),
+            });
+            for (self.pane_layers) |l| try b.setLayerVisible(l, true);
+            var sent = try b.send();
+            sent.deinit();
+            // The strips come back with the redraw (`renderPane`).
+            self.markAllDirty();
+            return;
+        }
+
+        var st = try self.client.getSplit(self.pane_split);
+        defer st.deinit();
+        const children = st.value().children;
+        if (children.len == 2) {
+            for (children, 0..) |c, k| self.zoom_weights[k] = c.weight orelse 1;
+        }
+        self.zoomed = true;
+        try self.showZoomed();
+    }
+
+    /// While zoomed: the active pane fills the split and the other one,
+    /// strip and all, is hidden. Also what Tab runs then.
+    fn showZoomed(self: *Ui) !void {
+        const shown = self.active;
+        const hidden = 1 - shown;
+        var b = self.client.batch();
+        defer b.deinit();
+        try b.setSplitChildren(self.pane_split, &.{glyphwire.SplitChildInput.layerWeighted(self.pane_layers[shown], 1)});
+        try b.setLayerVisible(self.pane_layers[hidden], false);
+        try b.setLayerVisible(self.strip_layers[hidden], false);
+        try b.setLayerVisible(self.pane_layers[shown], true);
+        var sent = try b.send();
+        sent.deinit();
+        self.markAllDirty();
+    }
+
+    /// Whether pane `i` is on screen: both are, except while zoomed.
+    /// A hidden pane is neither drawn nor hit by the mouse; its bounds
+    /// still hold where it was, over the zoomed one.
+    fn paneShown(self: *const Ui, i: usize) bool {
+        return !self.zoomed or i == self.active;
     }
 
     /// Alt+O, and Ctrl+Left/Right toward the other side: the other pane
@@ -2232,6 +2306,13 @@ pub const Ui = struct {
             .ignored => {
                 if (typesText(k.key, k.mods)) return;
                 const action = self.keymap.lookup(k.key, k.mods) orelse return;
+                // In a text field Ctrl+C/X/V read as text keys: copying
+                // or pasting files out from under the rename would
+                // surprise. The host's Ctrl+Shift+V pastes text here.
+                switch (action) {
+                    .copyFiles, .cutFiles, .pasteFiles => return,
+                    else => {},
+                }
                 self.endNameEdit();
                 try self.perform(action);
             },
@@ -2691,6 +2772,62 @@ pub const Ui = struct {
 
         try self.client.setClipboard(line);
         try self.setMessage("copied {d} path{s}", .{ sel.len, if (sel.len == 1) "" else "s" });
+    }
+
+    // ── File clipboard ──────────────────────────────────────────────────
+
+    /// Ctrl+C / Ctrl+X: the selection (`Pane.selection`, what F5 would
+    /// copy) onto the clipboard as files, with the same paths line
+    /// Ctrl+Shift+C gives as the text half, so a text paste still gets
+    /// the paths. Marks stay: the paste is somewhere else.
+    fn clipboardPut(self: *Ui, cut: bool) !void {
+        if (self.remoteSession()) return self.refuseRemoteClipboard();
+        const alloc = self.alloc;
+        const sel = try self.panes[self.active].selection(alloc);
+        defer alloc.free(sel);
+        if (sel.len == 0) return;
+
+        const line = try pathsLine(alloc, sel);
+        defer alloc.free(line);
+        try self.client.setClipboardFiles(line, sel, cut);
+
+        const what = try describeSelection(alloc, sel);
+        defer alloc.free(what);
+        var kbuf: [48]u8 = undefined;
+        const key = if (self.keymap.chordFor(.pasteFiles)) |chord| chord.format(&kbuf) else "paste";
+        try self.setMessage("{s} {s}; {s} in another folder {s} it", .{ if (cut) "cut" else "copied", what, key, if (cut) "moves" else "copies" });
+    }
+
+    /// Ctrl+V: whatever files are on the clipboard, ours or a desktop
+    /// file manager's, into the active pane's directory. A cut moves
+    /// them and is used up, so a second paste can't move them again from
+    /// where they no longer are.
+    fn clipboardPaste(self: *Ui) !void {
+        if (self.remoteSession()) return self.refuseRemoteClipboard();
+        var clip = try self.client.getClipboardFiles();
+        defer clip.deinit();
+        const files = clip.files();
+        if (files.len == 0) return self.setMessage("no files on the clipboard", .{});
+
+        const dest = self.panes[self.active].path;
+        const cut = clip.cut();
+        const from = std.fs.path.dirname(files[0]) orelse dest;
+        if (!try self.submitOp(.{ .kind = if (cut) .move else .copy, .sources = files, .dest = dest, .from = from })) return;
+        if (cut) try self.client.setClipboard("");
+    }
+
+    /// Run by `gw-agent` on another machine (`$GLYPHWIRE_REMOTE`), the
+    /// panes list that machine's files, but the clipboard is the local
+    /// desktop's: a path put there would name a local file, and a cut
+    /// pasted in Dolphin would move it.
+    fn remoteSession(self: *const Ui) bool {
+        const env = self.environ orelse return false;
+        const remote = env.get("GLYPHWIRE_REMOTE") orelse return false;
+        return remote.len > 0;
+    }
+
+    fn refuseRemoteClipboard(self: *Ui) !void {
+        try self.setMessage("files can't go through the clipboard from a remote machine; F5/F6 copy and move", .{});
     }
 
     // ── File operations ─────────────────────────────────────────────────
@@ -3842,6 +3979,7 @@ pub const Ui = struct {
     /// them (the host takes a press there for the drag anyway).
     fn paneAtCol(self: *const Ui, col: usize) ?usize {
         for (self.pane_bounds, 0..) |b, i| {
+            if (!self.paneShown(i)) continue;
             if (col >= b.col and col < b.col + b.cols) return i;
         }
         return null;
@@ -3953,6 +4091,9 @@ pub const Ui = struct {
     fn flush(self: *Ui) !void {
         self.syncTitle();
         for (0..2) |i| {
+            // Drawn when it comes back (`toggleZoom` marks it); drawing
+            // it now would show its tab strip over the zoomed pane.
+            if (!self.paneShown(i)) continue;
             switch (self.pane_dirty[i]) {
                 .none => {},
                 .bg, .rows => |level| try self.renderPaneRows(i, level),

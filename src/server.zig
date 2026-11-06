@@ -1084,4 +1084,7 @@ pub const Server = struct {
     pub const broadcastPaste = host_api.broadcastPaste;
     pub const clipboardSerial = host_api.clipboardSerial;
     pub const clipboardText = host_api.clipboardText;
+    pub const clipboardFiles = host_api.clipboardFiles;
+    pub const setClipboardFiles = host_api.setClipboardFiles;
+    pub const ClipboardFiles = host_api.ClipboardFiles;
 };

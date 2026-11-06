@@ -318,6 +318,9 @@ pub const App = struct {
 
         self.syncWindowFocus(eng);
         self.syncWindowTitle(eng);
+        // Another program's copy, into the session clipboard before this
+        // frame's keys go out (a paste key may be among them).
+        self.selection.syncClipboardFromOs(eng);
         self.window_sizing.syncWindowSize(eng, deltaTimeMs);
         // After syncWindowSize: a font change commits its own grid for the
         // current framebuffer, and only when it had to grow the window

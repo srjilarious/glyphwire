@@ -521,6 +521,7 @@ pub const Client = struct {
     pub const updateSelection = ops.updateSelection;
     pub const clearSelection = ops.clearSelection;
     pub const setClipboard = ops.setClipboard;
+    pub const setClipboardFiles = ops.setClipboardFiles;
 
     /// Everything `write_text` can take besides the text, as one options
     /// struct, so one write call covers placement, colours, metadata and
@@ -1792,13 +1793,20 @@ pub const Client = struct {
         return .{ .parsed = try self.request(protocol.HighlightState, "get_highlight", .{ .layer = layer }) };
     }
 
-    /// `get_clipboard()` -- a request. Returns the session clipboard
-    /// buffer (see `core.Context.clipboard` for its freshness caveat on
-    /// glyphwire-host); caller owns the result.
+    /// `get_clipboard()` -- a request. Returns the session clipboard's
+    /// text (see `core.Session.clipboard`); caller owns the result.
     pub fn getClipboard(self: *Client) ![]u8 {
         var parsed = try self.request(protocol.ClipboardResult, "get_clipboard", .{});
         defer parsed.deinit();
         return try self.alloc.dupe(u8, parsed.value.result.text);
+    }
+
+    /// `get_clipboard()` -- a request, for the files half: what a file
+    /// manager's copy or cut put there, ours or another program's (on
+    /// glyphwire-host, Dolphin's and Nautilus's too). `files` is empty
+    /// for a plain-text clipboard. Caller `deinit`s the result.
+    pub fn getClipboardFiles(self: *Client) !ClipboardContents {
+        return .{ .parsed = try self.request(protocol.ClipboardResult, "get_clipboard", .{}) };
     }
 
     /// `get_errors()` -- a request. Returns, and drains, this connection's
@@ -2073,6 +2081,7 @@ pub const Client = struct {
         pub const updateSelection = batch_ops.updateSelection;
         pub const clearSelection = batch_ops.clearSelection;
         pub const setClipboard = batch_ops.setClipboard;
+        pub const setClipboardFiles = batch_ops.setClipboardFiles;
 
         // -- Requests --
         //
@@ -2503,6 +2512,27 @@ pub const HostVersion = struct {
 };
 
 /// `getSplit`'s answer. The child list lives as long as this does.
+/// `getClipboardFiles`'s answer. The slices live as long as this does.
+pub const ClipboardContents = struct {
+    parsed: std.json.Parsed(ResponseOf(protocol.ClipboardResult)),
+
+    pub fn deinit(self: *ClipboardContents) void {
+        self.parsed.deinit();
+    }
+
+    pub fn text(self: *const ClipboardContents) []const u8 {
+        return self.parsed.value.result.text;
+    }
+
+    pub fn files(self: *const ClipboardContents) []const []const u8 {
+        return self.parsed.value.result.files;
+    }
+
+    pub fn cut(self: *const ClipboardContents) bool {
+        return self.parsed.value.result.cut;
+    }
+};
+
 pub const SplitState = struct {
     parsed: std.json.Parsed(ResponseOf(protocol.GetSplitResult)),
 
@@ -3417,7 +3447,7 @@ pub const InputListener = struct {
             },
             .text, .window_text, .paste => {
                 const text = if (event == .paste) blk: {
-                    const p = try self.parseParams(protocol.ClipboardTextParams, params);
+                    const p = try self.parseParams(protocol.PasteParams, params);
                     defer p.deinit();
                     break :blk try self.alloc.dupe(u8, p.value.text);
                 } else blk: {

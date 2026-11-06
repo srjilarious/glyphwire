@@ -32,6 +32,10 @@ pub const WindowState = struct {
     /// that has just been created and shown normally has it, and SDL does
     /// not always send a gained event for that first focus.
     focused: bool = true,
+    /// Set by `Engine.pollEvents` when another program took the OS
+    /// clipboard (never for our own writes). The host clears it once it
+    /// has read the new contents.
+    clipboard_changed: bool = false,
 
     /// Initialises state from the current window metrics.
     pub fn init(window: *sdl_window.Window) WindowState {

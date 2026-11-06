@@ -108,6 +108,9 @@ pub const DispatchError = error{
     /// `replace_split_child` named a slot past the end of the split's
     /// child list.
     SplitChildOutOfRange,
+    /// `set_clipboard`'s `files` held a path that isn't absolute: the
+    /// host hands them to other programs as `file://` URIs.
+    InvalidClipboardFiles,
     /// `create_context` / `destroy_context` / `activate_context` /
     /// `adopt_context` named a context that doesn't exist.
     UnknownContext,
@@ -4082,15 +4085,23 @@ pub const Dispatcher = struct {
     }
 
     fn handleSetClipboard(self: *Dispatcher, alloc: std.mem.Allocator, params_value: codec.Params) !void {
-        const parsed = try codec.parseParams(protocol.ClipboardTextParams, alloc, params_value);
+        const parsed = try codec.parseParams(protocol.SetClipboardParams, alloc, params_value);
         defer parsed.deinit();
         const session = self.session orelse return DispatchError.NoContextSession;
-        try session.setClipboard(parsed.value.text);
+        const files = parsed.value.files orelse &.{};
+        for (files) |f| {
+            if (!std.fs.path.isAbsolute(f)) return DispatchError.InvalidClipboardFiles;
+        }
+        try session.setClipboardFiles(parsed.value.text, files, parsed.value.cut);
     }
 
     fn handleGetClipboard(self: *Dispatcher, alloc: std.mem.Allocator, id: std.json.Value) ![]u8 {
         const session = self.session orelse return DispatchError.NoContextSession;
-        return try self.respond(alloc, id, protocol.ClipboardResult{ .text = session.clipboardText() });
+        return try self.respond(alloc, id, protocol.ClipboardResult{
+            .text = session.clipboardText(),
+            .files = session.clipboardFiles(),
+            .cut = session.clipboard_cut,
+        });
     }
 
     /// `get_errors`: returns this connection's buffered failed-notification

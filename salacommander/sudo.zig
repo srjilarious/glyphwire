@@ -412,6 +412,11 @@ pub fn runWith(io: std.Io, alloc: std.mem.Allocator, exe: []const u8, args: []co
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .pipe,
+        // A group of its own: Ctrl+C is the copy key here, and the
+        // SIGINT gw-shell sends our group for it would reach the helper
+        // through sudo and kill a root copy halfway. Pause, resume and
+        // cancel go to sudo's pid (`opqueue.syncHelper`), not the group.
+        .pgid = 0,
     }) catch |err| return .{ .failed = try std.fmt.allocPrint(alloc, "can't run sudo: {t}", .{err}) };
 
     const driven = blk: {

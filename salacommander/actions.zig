@@ -48,6 +48,10 @@ pub const Action = enum {
     rightPaneToSameDir,
     leftPaneToSameDir,
     swapPanes,
+    /// The active pane takes the whole width, the other hidden; again
+    /// puts both back at the split they had. Tab while zoomed swaps
+    /// which one fills the window.
+    zoomPane,
 
     /// A new tab in the active pane, showing its directory, right after
     /// the shown one (see `tabs.zig`).
@@ -57,6 +61,17 @@ pub const Action = enum {
     /// The active pane's next / previous tab, wrapping.
     nextTab,
     prevTab,
+
+    /// The selection onto the desktop clipboard as files, the way a
+    /// file manager's Ctrl+C / Ctrl+X does: Dolphin or Nautilus can paste
+    /// them, and so can `pasteFiles` here, in any pane or tab. A cut is
+    /// moved by whoever pastes it.
+    copyFiles,
+    cutFiles,
+    /// The clipboard's files into the active pane's directory: copied,
+    /// or moved after a cut (which the paste uses up). Through the
+    /// background queue, with its usual questions on a name clash.
+    pasteFiles,
 
     toggleMark,
     toggleMarkAndDown,
@@ -162,11 +177,19 @@ pub const defaults = [_]keybind.Default(Action){
     .{ .chord = "ctrl+right", .action = .rightPaneToSameDir },
     .{ .chord = "ctrl+left", .action = .leftPaneToSameDir },
     .{ .chord = "ctrl+u", .action = .swapPanes },
+    // Not plain Ctrl+Z, which reads as undo.
+    .{ .chord = "ctrl+shift+z", .action = .zoomPane },
     // Total Commander's tab keys.
     .{ .chord = "ctrl+t", .action = .newTab },
     .{ .chord = "ctrl+w", .action = .closeTab },
     .{ .chord = "ctrl+tab", .action = .nextTab },
     .{ .chord = "ctrl+shift+tab", .action = .prevTab },
+
+    // The desktop's clipboard keys. Ctrl+Shift+C stays the host's: the
+    // selected paths as text, for a command line.
+    .{ .chord = "ctrl+c", .action = .copyFiles },
+    .{ .chord = "ctrl+x", .action = .cutFiles },
+    .{ .chord = "ctrl+v", .action = .pasteFiles },
 
     .{ .chord = "space", .action = .toggleMark },
     .{ .chord = "insert", .action = .toggleMarkAndDown },
@@ -213,7 +236,6 @@ pub const defaults = [_]keybind.Default(Action){
 
     .{ .chord = "ctrl+1", .action = .viewSmall },
     .{ .chord = "ctrl+2", .action = .viewLarge },
-    .{ .chord = "ctrl+v", .action = .toggleView },
     .{ .chord = "ctrl+h", .action = .toggleHidden },
     .{ .chord = "ctrl+r", .action = .refresh },
     .{ .chord = "F10", .action = .quit },
@@ -262,6 +284,10 @@ pub fn barLabel(action: Action) []const u8 {
         .rightPaneToSameDir => "Same>",
         .leftPaneToSameDir => "<Same",
         .swapPanes => "Swap",
+        .zoomPane => "Zoom",
+        .copyFiles => "Copy",
+        .cutFiles => "Cut",
+        .pasteFiles => "Paste",
         .newTab => "NewTab",
         .closeTab => "Close",
         .nextTab => "Next",
@@ -321,6 +347,10 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
         .editPath => "Edit Path",
         .prevTab => "Previous Tab",
         .find => "Find Below This Directory",
+        .zoomPane => "Zoom Pane (Toggle)",
+        .copyFiles => "Copy Files to Clipboard",
+        .cutFiles => "Cut Files to Clipboard",
+        .pasteFiles => "Paste Files Here",
         .copy => "Copy to Other Pane",
         .move => "Move to Other Pane",
         .makeDir => "Make Directory",
@@ -363,7 +393,7 @@ pub fn isRoot(action: Action) bool {
 /// The actions the function-key bar shows, in order, when no modifier
 /// is held. With one held it shows whatever each F-key is bound to
 /// under it instead (`Ui.renderBar`).
-pub const bar_actions = [_]Action{ .fileOpsMenu, .rename, .find, .edit, .copy, .move, .makeDir, .trash, .toggleView, .toggleHidden, .refresh, .quit };
+pub const bar_actions = [_]Action{ .fileOpsMenu, .rename, .find, .edit, .copy, .move, .makeDir, .trash, .pasteFiles, .toggleHidden, .refresh, .quit };
 
 /// What a pick in the F1 menu means: an entry's unmodified chord key
 /// pressed again with `held`, looked up in the menu keymap, else the

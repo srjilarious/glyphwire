@@ -1578,3 +1578,58 @@ pub fn paneLinesGlowAlphaScalesTheFadeTest(_: std.Io, alloc: std.mem.Allocator) 
     try testz.expectTrue(strong.items[0].alpha < 0.8 and strong.items[0].alpha > 0.6);
 }
 
+
+// ─── clipboard_files ──────────────────────────────────────────────────
+
+const clipboard_files = hs.clipboard_files;
+
+/// A file copy goes out as RFC 2483 `text/uri-list` (CRLF after every
+/// line) and as GNOME's verb-first list, with anything outside the
+/// unreserved set percent-encoded so a space or `#` in a name survives.
+pub fn clipboardFilesEncodeTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const paths = [_][]const u8{ "/home/me/a b.txt", "/tmp/#x%" };
+    const uris = try clipboard_files.uriList(alloc, &paths);
+    defer alloc.free(uris);
+    try testz.expectEqualStr("file:///home/me/a%20b.txt\r\nfile:///tmp/%23x%25\r\n", uris);
+
+    const copy = try clipboard_files.gnomeCopiedFiles(alloc, paths[0..1], false);
+    defer alloc.free(copy);
+    try testz.expectEqualStr("copy\nfile:///home/me/a%20b.txt", copy);
+    const cut = try clipboard_files.gnomeCopiedFiles(alloc, paths[0..1], true);
+    defer alloc.free(cut);
+    try testz.expectEqualStr("cut\nfile:///home/me/a%20b.txt", cut);
+}
+
+/// Reading another program's list: local `file://` URIs only (with or
+/// without `localhost`), decoded; comments, blanks, a GNOME verb line,
+/// other schemes and other hosts skipped, as is a malformed escape.
+pub fn clipboardFilesParseTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const data = "# comment\r\nfile:///home/me/a%20b.txt\r\n\r\nfile://localhost/etc/hosts\r\n" ++
+        "smb://server/share\r\nfile://otherhost/x\r\nfile:///bad%2\r\nfile:///nul%00\r\ncut\nfile:///last";
+    const paths = try clipboard_files.parseUriList(alloc, data);
+    defer clipboard_files.freePaths(alloc, paths);
+    try testz.expectEqual(paths.len, 3);
+    try testz.expectEqualStr("/home/me/a b.txt", paths[0]);
+    try testz.expectEqualStr("/etc/hosts", paths[1]);
+    try testz.expectEqualStr("/last", paths[2]);
+
+    // What `uriList` writes reads back as the same paths.
+    const original = [_][]const u8{ "/x/ä ö", "/y/100%" };
+    const uris = try clipboard_files.uriList(alloc, &original);
+    defer alloc.free(uris);
+    const back = try clipboard_files.parseUriList(alloc, uris);
+    defer clipboard_files.freePaths(alloc, back);
+    try testz.expectEqual(back.len, 2);
+    try testz.expectEqualStr(original[0], back[0]);
+    try testz.expectEqualStr(original[1], back[1]);
+}
+
+/// A cut is GNOME's first line or Dolphin's `1`; neither offered is a copy.
+pub fn clipboardFilesCutTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectTrue(clipboard_files.isCut("cut\nfile:///a", null));
+    try testz.expectFalse(clipboard_files.isCut("copy\nfile:///a", null));
+    try testz.expectTrue(clipboard_files.isCut(null, "1"));
+    try testz.expectTrue(clipboard_files.isCut(null, "1\x00"));
+    try testz.expectFalse(clipboard_files.isCut(null, "0"));
+    try testz.expectFalse(clipboard_files.isCut(null, null));
+}

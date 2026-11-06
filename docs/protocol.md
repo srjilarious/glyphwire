@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.18.0 — pre-1.0 draft.**
+**Version 0.19.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -353,6 +353,7 @@ response's `message` and as the `code` string in a `get_errors` entry.
 | `UnknownSplit`, `InvalidSplitAxis`, `InvalidSplitChild`, `SplitChildOutOfRange` | layer-split messages |
 | `UnknownImage`, `UnknownIcon`, `ImageIsIcon`, `InvalidIconOption`, `UnsupportedImageFormat` | image / icon messages |
 | `InvalidImageOrientation` | `draw_image`'s `orientation` outside 1-8 |
+| `InvalidClipboardFiles` | `set_clipboard`'s `files` held a path that isn't absolute |
 | `MissingImageData` | `load_image` / `update_image` on a MessagePack connection without a `data` member |
 | `UnknownMetadata`, `InvalidMetadataDirection` | metadata messages |
 | `UnknownTable`, `InvalidTableOption`, `TableRowShapeMismatch` | table messages |
@@ -1469,8 +1470,8 @@ off screen.
 | `clear_selection` | notification | `layer?` | — |
 | `get_selection` | request | `layer?` | selection state |
 | `get_selection_text` | request | `layer?` | `{text}` |
-| `set_clipboard` | notification | `text` | — |
-| `get_clipboard` | request | — | `{text}` |
+| `set_clipboard` | notification | `text`, `files?`, `cut?` | — |
+| `get_clipboard` | request | — | `{text, files, cut}` |
 
 A **selection point** is `{above, col}`: `above` is rows above the live
 viewport's top (positive = scrollback), `col` a 0-based column. Points are
@@ -1487,6 +1488,14 @@ copied. Rows join with a newline, except after a row written with a
 
 **Selection state** is `{active, anchor?, active_end?}`; `anchor` and
 `active_end` are absent when `active` is false.
+
+The **clipboard** is one per session. It holds text and, for a file
+manager's copy or cut, `files`: absolute paths (anything else is
+`InvalidClipboardFiles`) and `cut`, meaning whoever pastes them moves
+them. A host with a desktop clipboard trades the files with other
+programs as `file://` URI lists, both ways, so `get_clipboard` also
+returns what a desktop file manager copied. `files` is `[]` and `cut`
+`false` for plain text.
 
 `update_selection` moves only the dragging end — the drag primitive.
 

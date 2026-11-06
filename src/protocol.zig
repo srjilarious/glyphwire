@@ -333,7 +333,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.18.0";
+pub const protocol_version = "0.19.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -1699,7 +1699,7 @@ pub const Methods = struct {
     set_highlight: SetHighlightParams,
     clear_highlight: LayerOnlyParams,
     get_highlight: LayerOnlyParams,
-    set_clipboard: ClipboardTextParams,
+    set_clipboard: SetClipboardParams,
     get_clipboard: NoParams,
     // Diagnostics and ordering.
     get_errors: NoParams,
@@ -1997,10 +1997,26 @@ pub const HighlightState = struct { entries: []const HighlightEntry };
 
 /// `set_clipboard` params and the `paste` server->client notification --
 /// both just carry the text.
-pub const ClipboardTextParams = struct { text: []const u8 };
+/// The `paste` notification's params: text only, whatever else the
+/// clipboard holds. Files are read with `get_clipboard`.
+pub const PasteParams = struct { text: []const u8 };
 
-/// `get_clipboard` result.
-pub const ClipboardResult = struct { text: []const u8 };
+/// `set_clipboard` params. `files` (absolute paths) makes it a file
+/// manager's copy, or with `cut` a move; `text` is still what a text
+/// paste gets.
+pub const SetClipboardParams = struct {
+    text: []const u8,
+    files: ?[]const []const u8 = null,
+    cut: bool = false,
+};
+
+/// `get_clipboard` result. `files` is empty and `cut` false for a
+/// plain-text clipboard.
+pub const ClipboardResult = struct {
+    text: []const u8,
+    files: []const []const u8 = &.{},
+    cut: bool = false,
+};
 
 /// One entry in a `get_errors` result: a notification this connection
 /// sent that failed in its handler. `method` is the notification's

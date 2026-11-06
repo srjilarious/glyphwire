@@ -915,13 +915,15 @@ dictionary and dictionary-build panels, and the notify toast.
 
 Real server-side state, like Table — a linear (stream, not rectangular)
 text selection lives on a `Layer` (`core.Layer.sel`, a `core.LayerSelection`), and one
-session clipboard buffer lives on the `Context`. Selection is server
+session clipboard buffer lives on the `Session`. Selection is server
 state so the host's renderer can draw the highlight and any client can
 read or move it, the same reason tables are. Endpoints are
 content-anchored (`above`, below) because a screen position drifts the
 instant the view scrolls or output arrives, while `above` stays pinned to
 its text. The clipboard is one buffer glyphwire-host mirrors to the OS,
-so the headless server has a working clipboard too. Ctrl+Shift+C with
+so the headless server has a working clipboard too. Besides text it can
+hold files (absolute paths, and whether they were cut), which the host
+trades with desktop file managers in their own formats. Ctrl+Shift+C with
 nothing selected broadcasts `copy_request` because the host owns the
 selection but not "the current prompt", which only the shell knows.
 
@@ -1020,8 +1022,8 @@ screen's scrollback scroll.
 | `clear_selection` | notification | `layer?` | — | ✅ broadcasts `selection` (inactive) |
 | `get_selection` | request | `layer?` | `{active, anchor?: {above, col}, active_end?: {above, col}}` | ✅ `active` false ⇒ nothing selected, the two point fields absent |
 | `get_selection_text` | request | `layer?` | `{text}` | ✅ the selected text: interior rows taken whole, first/last row clipped to the start/end column, each row's trailing blanks trimmed, rows joined with `\n`, a wide character's spacer half and a scaled glyph's fill (and the rows it draws down into) skipped, `selectable: false` cells left out and rows made only of them dropped. `""` when nothing (or a zero-width selection) is selected |
-| `set_clipboard` | notification | `text` | — | ✅ replaces the session clipboard buffer (`core.Context.clipboard`) and bumps its serial. glyphwire-host mirrors the buffer to the OS clipboard on its next frame |
-| `get_clipboard` | request | *(none)* | `{text}` | ✅ the session clipboard buffer. On glyphwire-host this reflects OS-clipboard changes another app made only once the host has synced (its next copy/paste) |
+| `set_clipboard` | notification | `text, files?, cut?` | — | ✅ replaces the session clipboard (`core.Session.clipboard`) and bumps its serial. glyphwire-host mirrors it to the OS clipboard on its next frame. **`files`** (absolute paths) makes it a file manager's copy: the host offers them as `text/uri-list`, `x-special/gnome-copied-files` and, with **`cut`** (default `false`), `application/x-kde-cutselection`, so Dolphin and Nautilus can paste them, with `text` under the plain-text types for anything that only takes text. A relative path reports `InvalidClipboardFiles` and changes nothing. Without `files` the clipboard is plain text and `cut` is ignored; a plain-text set drops any files held before |
+| `get_clipboard` | request | *(none)* | `{text, files, cut}` | ✅ the session clipboard. `files` is `[]` and `cut` `false` unless it holds files, from a `set_clipboard` or from another program: glyphwire-host reads the OS clipboard into the session whenever another program takes it (SDL's clipboard-update event), taking local `file://` URIs from a `text/uri-list` and the cut from either verb format, so a program can paste a file manager's copy with a key of its own (salacommander's Ctrl+V). A cut is the paster's to use up, by setting the clipboard again |
 
 ## Highlights
 

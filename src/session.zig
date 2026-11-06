@@ -438,6 +438,14 @@ pub const Session = struct {
     /// that called `set_clipboard` would only reach the OS once someone
     /// focused its pane.
     clipboard: std.ArrayList(u8) = .empty,
+    /// The files the clipboard holds as files (absolute paths, owned),
+    /// beside `clipboard`'s text: a file manager's copy or cut, which
+    /// glyphwire-host offers to the OS as `text/uri-list`. Empty when the
+    /// clipboard is plain text, which is most of the time.
+    clipboard_files: std.ArrayList([]u8) = .empty,
+    /// Whether `clipboard_files` were cut rather than copied: whoever
+    /// pastes them moves them.
+    clipboard_cut: bool = false,
     /// Bumped by every `setClipboard`; glyphwire-host compares it against
     /// the serial it last pushed to the OS to know when to push again,
     /// without diffing the bytes every frame.
@@ -489,19 +497,58 @@ pub const Session = struct {
         self.panes.deinit();
         self.pane_tree.deinit(self.alloc);
         self.clipboard.deinit(self.alloc);
+        self.clearClipboardFiles();
+        self.clipboard_files.deinit(self.alloc);
     }
 
     /// `set_clipboard`: replaces the clipboard buffer with `text` (copied
-    /// in) and bumps `clipboard_serial`.
+    /// in) and bumps `clipboard_serial`. Any files it held are dropped:
+    /// plain text replaces a file copy the way it does on the desktop.
     pub fn setClipboard(self: *Session, text: []const u8) !void {
+        try self.setClipboardFiles(text, &.{}, false);
+    }
+
+    /// `set_clipboard` with `files`: the clipboard holds those paths as
+    /// files (copied in), `text` as what a text paste gets, and `cut`
+    /// for a move. Bumps `clipboard_serial` once. No files means plain
+    /// text, and `cut` is then dropped: there is nothing to move.
+    pub fn setClipboardFiles(self: *Session, text: []const u8, files: []const []const u8, cut: bool) !void {
+        var owned: std.ArrayList([]u8) = .empty;
+        defer {
+            for (owned.items) |f| self.alloc.free(f);
+            owned.deinit(self.alloc);
+        }
+        for (files) |f| {
+            const copy = try self.alloc.dupe(u8, f);
+            owned.append(self.alloc, copy) catch |err| {
+                self.alloc.free(copy);
+                return err;
+            };
+        }
         self.clipboard.clearRetainingCapacity();
         try self.clipboard.appendSlice(self.alloc, text);
+        self.clearClipboardFiles();
+        // Hand the copies over; the deferred cleanup then frees nothing.
+        std.mem.swap(std.ArrayList([]u8), &self.clipboard_files, &owned);
+        self.clipboard_cut = cut and files.len > 0;
         self.clipboard_serial +%= 1;
     }
 
+    fn clearClipboardFiles(self: *Session) void {
+        for (self.clipboard_files.items) |f| self.alloc.free(f);
+        self.clipboard_files.clearRetainingCapacity();
+        self.clipboard_cut = false;
+    }
+
+    /// The clipboard's files, borrowed like `clipboardText`. Empty for
+    /// a plain-text clipboard.
+    pub fn clipboardFiles(self: *const Session) []const []const u8 {
+        return self.clipboard_files.items;
+    }
+
     /// `get_clipboard`: the current clipboard buffer, borrowed (valid
-    /// until the next `setClipboard`). On glyphwire-host this is only as
-    /// fresh as the last host->OS / OS->host sync -- see `clipboard`.
+    /// until the next `setClipboard`). glyphwire-host copies another
+    /// program's clipboard in when it changes, on its next frame.
     pub fn clipboardText(self: *const Session) []const u8 {
         return self.clipboard.items;
     }

@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.15.0.
+This page covers `salacommander` 0.16.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -82,11 +82,27 @@ Space or Insert marks entries; Ctrl+A (or keypad +) marks all and Ctrl+D
 | F8, Delete | To the desktop trash |
 | Shift+F8, Shift+Delete | Delete for good |
 | Ctrl+F3..Ctrl+F6 | Sort by name, extension, size, time |
-| Ctrl+1 / Ctrl+2, Ctrl+V | Small / large icon view, toggle |
+| Ctrl+C, Ctrl+X | Copy or cut the selection to the clipboard as files |
+| Ctrl+V | Paste the clipboard's files here (moves them after a cut) |
+| Ctrl+Shift+Z | Zoom: this pane takes the whole width (again to put both back) |
+| Ctrl+1 / Ctrl+2 | Small / large icon view |
 | Ctrl+H | Show hidden files |
 | Ctrl+R | Reread both panes |
 | Ctrl+J | Background operations pane |
 | F10, Ctrl+Q | Quit |
+
+**The clipboard.** Ctrl+C and Ctrl+X put the marked entries (or the
+one under the cursor) on the desktop clipboard as files, and Ctrl+V
+pastes into the active pane's folder, in any pane or tab. The clipboard is
+the desktop's, so files copied here paste into Dolphin or Nautilus and
+theirs paste here. A paste runs in the background like F5. A cut pasted
+once is used up. Ctrl+Shift+C still copies the paths as text, for a command
+line. Over `--ssh` the file clipboard is off, since the paths would name
+files on the other machine; F5 and F6 still work there.
+
+**Zoom.** Ctrl+Shift+Z hides the other pane so the active one takes the
+whole width; Tab swaps which pane fills it, and Ctrl+Shift+Z again puts
+both back where the band was.
 
 **As root.** The same function keys with **Super** held do the operation
 through sudo: Super+F5 copies as root, Super+F8 deletes, Super+F4 edits

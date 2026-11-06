@@ -2498,6 +2498,69 @@ pub fn setClipboardThenGetClipboardRoundTripTest(io: std.Io, alloc: std.mem.Allo
     try testz.expectEqualStr("clip me", parsed.value.result.text);
 }
 
+/// `set_clipboard` with `files` holds them as files beside the text,
+/// `cut` included, and `get_clipboard` hands all three back. Plain text
+/// after it drops the files, the way a text copy replaces a file copy on
+/// the desktop. A relative path is refused: the host turns them into
+/// `file://` URIs for other programs.
+pub fn setClipboardFilesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 10, 3, 0);
+    defer ctx.deinit();
+    var session = try glyphwire.Session.init(alloc, &ctx);
+    defer session.deinit();
+    var d = try helpers.attachedConnection(&session, 7);
+
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_clipboard","params":{"text":"/a /b","files":["/a","/b"],"cut":true}}
+    );
+    try testz.expectEqual(session.clipboard_serial, 1);
+    try testz.expectEqual(session.clipboardFiles().len, 2);
+    try testz.expectTrue(session.clipboard_cut);
+
+    const Response = struct { jsonrpc: []const u8, id: u32, result: struct { text: []const u8, files: []const []const u8, cut: bool } };
+    {
+        const body = (try d.handle(alloc,
+            \\{"jsonrpc":"2.0","id":2,"method":"get_clipboard","params":{}}
+        )).response.?;
+        defer alloc.free(body);
+        const parsed = try std.json.parseFromSlice(Response, alloc, body, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try testz.expectEqualStr("/a /b", parsed.value.result.text);
+        try testz.expectEqual(parsed.value.result.files.len, 2);
+        try testz.expectEqualStr("/b", parsed.value.result.files[1]);
+        try testz.expectTrue(parsed.value.result.cut);
+    }
+
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_clipboard","params":{"text":"just text"}}
+    );
+    try testz.expectEqual(session.clipboardFiles().len, 0);
+    try testz.expectFalse(session.clipboard_cut);
+    {
+        const body = (try d.handle(alloc,
+            \\{"jsonrpc":"2.0","id":3,"method":"get_clipboard","params":{}}
+        )).response.?;
+        defer alloc.free(body);
+        const parsed = try std.json.parseFromSlice(Response, alloc, body, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try testz.expectEqual(parsed.value.result.files.len, 0);
+        try testz.expectFalse(parsed.value.result.cut);
+    }
+
+    // `cut` with no files is plain text: nothing to move.
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_clipboard","params":{"text":"x","cut":true}}
+    );
+    try testz.expectFalse(session.clipboard_cut);
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":4,"method":"set_clipboard","params":{"text":"x","files":["/ok","relative/no"]}}
+    ), error.InvalidClipboardFiles);
+    // Refused whole: the clipboard is what it was.
+    try testz.expectEqualStr("x", session.clipboardText());
+}
+
 /// One clipboard per session, whichever context a connection is on and
 /// whichever is on screen. Per-context buffers let glyphwire-host push a
 /// stale one to the OS on every focus change between gmux panes, and

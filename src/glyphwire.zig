@@ -43,6 +43,7 @@ pub const InputStateSnapshot = client.InputStateSnapshot;
 pub const ContextList = client.ContextList;
 pub const HostVersion = client.HostVersion;
 pub const SplitState = client.SplitState;
+pub const ClipboardContents = client.ClipboardContents;
 pub const PaneSplitState = client.PaneSplitState;
 pub const ResizeEvent = client.ResizeEvent;
 pub const CellMetrics = core.CellMetrics;

@@ -876,6 +876,15 @@ pub fn Ops(comptime Self: type) type {
         pub fn setClipboard(self: *Self, text: []const u8) !void {
             try self.notify("set_clipboard", .{ .text = text });
         }
+
+        /// `set_clipboard(text, files, cut)` -- a notification. Puts
+        /// `files` (absolute paths) on the clipboard as files, the way a
+        /// file manager's copy does (`cut`: its cut, which the paster
+        /// moves), with `text` for a text paste. glyphwire-host offers
+        /// them to other programs as `text/uri-list`.
+        pub fn setClipboardFiles(self: *Self, text: []const u8, files: []const []const u8, cut: bool) !void {
+            try self.notify("set_clipboard", .{ .text = text, .files = files, .cut = cut });
+        }
     };
 }
 

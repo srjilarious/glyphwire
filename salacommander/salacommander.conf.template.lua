@@ -154,10 +154,14 @@
 --     --   rightPaneToSameDir  ctrl+right (from the left pane only)
 --     --   leftPaneToSameDir   ctrl+left  (from the right pane only)
 --     --   swapPanes           ctrl+u  (tabs and all)
+--     --   zoomPane            ctrl+shift+z (this pane full width)
 --     --   newTab              ctrl+t  (on the pane's directory)
 --     --   closeTab            ctrl+w  (a pane's last tab stays)
 --     --   nextTab             ctrl+tab
 --     --   prevTab             ctrl+shift+tab
+--     --   copyFiles           ctrl+c  (to the desktop clipboard)
+--     --   cutFiles            ctrl+x
+--     --   pasteFiles          ctrl+v  (into this pane's folder)
 --     --   toggleMark          space
 --     --   toggleMarkAndDown   insert
 --     --   markAll             kp_add, ctrl+a
@@ -191,7 +195,7 @@
 --     --   sortByTime          ctrl+F6
 --     --   viewSmall           ctrl+1
 --     --   viewLarge           ctrl+2
---     --   toggleView          ctrl+v
+--     --   toggleView          (none; ctrl+1 / ctrl+2 pick one)
 --     --   toggleHidden        ctrl+h
 --     --   toggleShell         ctrl+`   (the shell panel, below)
 --     --   operations          ctrl+j   (the background operations pane)

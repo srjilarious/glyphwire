@@ -358,6 +358,11 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
                         self.inputs.clear();
                     },
                     sdl.SDL_EVENT_WINDOW_FOCUS_GAINED => self.window_state.focused = true,
+                    // Our own `setClipboard*` comes back as an update too,
+                    // with `owner` set: nothing new to read.
+                    sdl.SDL_EVENT_CLIPBOARD_UPDATE => {
+                        if (!event.clipboard.owner) self.window_state.clipboard_changed = true;
+                    },
                     // `wakeEventLoop`'s nudge from another thread: its only
                     // job was to break the wait above so the loop re-checks
                     // its redraw state -- nothing to handle here.

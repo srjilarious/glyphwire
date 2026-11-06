@@ -1193,3 +1193,45 @@ pub fn clipboardText(self: *Server, alloc: std.mem.Allocator) ![]u8 {
     defer session_lock.unlock();
     return alloc.dupe(u8, self.session.clipboardText());
 }
+
+/// A copy of the clipboard's files and whether they were cut (see
+/// `core.Session.clipboard_files`), for glyphwire-host to offer them to
+/// the OS. Empty for a plain-text clipboard. Free with `ClipboardFiles.deinit`.
+pub fn clipboardFiles(self: *Server, alloc: std.mem.Allocator) !ClipboardFiles {
+    const session_lock = self.lockSession();
+    defer session_lock.unlock();
+    const src = self.session.clipboardFiles();
+    const paths = try alloc.alloc([]u8, src.len);
+    var n: usize = 0;
+    errdefer {
+        for (paths[0..n]) |p| alloc.free(p);
+        alloc.free(paths);
+    }
+    for (src) |p| {
+        paths[n] = try alloc.dupe(u8, p);
+        n += 1;
+    }
+    return .{ .paths = paths, .cut = self.session.clipboard_cut };
+}
+
+/// What `clipboardFiles` hands back, every byte owned.
+pub const ClipboardFiles = struct {
+    paths: [][]u8,
+    cut: bool,
+
+    pub fn deinit(self: ClipboardFiles, alloc: std.mem.Allocator) void {
+        for (self.paths) |p| alloc.free(p);
+        alloc.free(self.paths);
+    }
+};
+
+/// Replaces the session clipboard with `text`, plus `files` and `cut`
+/// when it holds files: glyphwire-host's copy of what another program
+/// put on the OS clipboard. Returns the new serial, which the host
+/// records as already pushed so the bytes don't go straight back out.
+pub fn setClipboardFiles(self: *Server, text: []const u8, files: []const []const u8, cut: bool) !u64 {
+    const session_lock = self.lockSession();
+    defer session_lock.unlock();
+    try self.session.setClipboardFiles(text, files, cut);
+    return self.session.clipboard_serial;
+}
