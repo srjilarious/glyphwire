@@ -386,6 +386,39 @@ pub fn parseChordReadsModifiersAndKeyInAnyCaseTest(_: std.Io, _: std.mem.Allocat
     try testz.expectEqual(config.parseChord("ctrl+1").?.key, .one);
 }
 
+/// `fullscreen_key` reads like the switchers' chords (Super+F11 unless
+/// set, `false` turns it off, a bad chord keeps the default), and
+/// `fullscreen` is off unless set.
+pub fn fullscreenConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parse = hs.config_load.parseSource;
+
+    const none = parse(arena, alloc, "config = {}");
+    try testz.expectTrue(std.meta.eql(none.fullscreen_key.?, config.fullscreen_default));
+    try testz.expectFalse(none.start_fullscreen);
+
+    const set = parse(arena, alloc, "config = { fullscreen_key = \"f11\", fullscreen = true }");
+    try testz.expectEqual(set.fullscreen_key.?.key, .F11);
+    try testz.expectFalse(set.fullscreen_key.?.super);
+    try testz.expectTrue(set.start_fullscreen);
+
+    try testz.expectTrue(parse(arena, alloc, "config = { fullscreen_key = false }").fullscreen_key == null);
+    const bad = parse(arena, alloc, "config = { fullscreen_key = \"super+\" }");
+    try testz.expectTrue(std.meta.eql(bad.fullscreen_key.?, config.fullscreen_default));
+}
+
+/// `Chord.hits` is the key and exactly its modifiers: what decides both
+/// the fullscreen toggle and which presses are swallowed.
+pub fn chordHitsExactModifiersTest(_: std.Io, _: std.mem.Allocator) !void {
+    const c = config.fullscreen_default;
+    try testz.expectTrue(c.hits(.F11, false, false, false, true));
+    try testz.expectFalse(c.hits(.F11, false, false, false, false)); // plain F11 is the program's
+    try testz.expectFalse(c.hits(.F11, false, false, true, true)); // an extra modifier
+    try testz.expectFalse(c.hits(.F10, false, false, false, true));
+}
+
 pub fn parseChordRejectsMalformedChordsTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectTrue(config.parseChord("") == null);
     try testz.expectTrue(config.parseChord("super+") == null);

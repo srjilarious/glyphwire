@@ -215,6 +215,9 @@ pub const WindowSizing = struct {
     /// the request leaves the minimum grid clipped, the same as a window
     /// dragged too small.
     fn growWindowTo(eng: *Engine, target: geometry.PxSize) void {
+        // A fullscreen window has no size of its own to grow; the minimum
+        // grid stays clipped until it is windowed again.
+        if (eng.window.isFullscreen()) return;
         const ws = &eng.window_state;
         const fb = ws.framebuffer_size;
         if (fb.x <= 0 or fb.y <= 0 or ws.window_size.x <= 0 or ws.window_size.y <= 0) return;

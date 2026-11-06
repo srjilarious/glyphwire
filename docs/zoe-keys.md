@@ -66,7 +66,8 @@ tree's keys, the key after Ctrl+W, and the completion popup's keys.
 | `complete` | Ctrl+Space (insert) | Ask the language servers for completions |
 
 Host chords also apply: Ctrl+Shift+C copy and Ctrl+Shift+V paste, Ctrl+- /
-Ctrl+= font size, Super+F10 theme switcher, Super+F12 job switcher.
+Ctrl+= font size, Super+F10 theme switcher, Super+F11 fullscreen, Super+F12
+job switcher.
 
 ### Moving and selecting (every mode)
 

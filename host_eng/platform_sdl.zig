@@ -97,6 +97,22 @@ pub const Window = struct {
         _ = sdl.SDL_SetWindowTitle(self.handle, title.ptr);
     }
 
+    /// Borderless fullscreen on the window's display (SDL3's default
+    /// with no exclusive mode set: no video mode switch), or back to the
+    /// windowed size it had. The WM may apply it a frame or more later;
+    /// the resize then arrives like any other.
+    pub fn setFullscreen(self: *Window, on: bool) void {
+        if (!sdl.SDL_SetWindowFullscreen(self.handle, on)) {
+            std.log.warn("SDL_SetWindowFullscreen({}) failed: {s}", .{ on, sdl.SDL_GetError() });
+        }
+    }
+
+    /// Whether the window is fullscreen now, read back from SDL so a WM
+    /// that refused (or left fullscreen on its own) is reflected.
+    pub fn isFullscreen(self: *const Window) bool {
+        return (sdl.SDL_GetWindowFlags(self.handle) & sdl.SDL_WINDOW_FULLSCREEN) != 0;
+    }
+
     pub fn setSize(self: *Window, width: i32, height: i32) void {
         _ = sdl.SDL_SetWindowSize(self.handle, width, height);
     }

@@ -165,6 +165,13 @@ pub const KeyInput = struct {
             .p, .r => profile_toggle,
             else => false,
         };
+        // The fullscreen chord's key, toggled in `App.handleFullscreenKey`.
+        // Releases go too: the program never saw the press.
+        const fullscreen = if (self.app.fullscreen_chord) |c|
+            c.hits(key, kb.ctrl(), kb.alt(), kb.shift(), kb.super())
+        else
+            false;
+        if (fullscreen) return true;
         // Selection / clipboard shortcuts (Ctrl+Shift+C/V/Space) and, in
         // keyboard selection mode, the motion keys are consumed by
         // `selection.Selection.handleKeys` -- keep them off the wire too.

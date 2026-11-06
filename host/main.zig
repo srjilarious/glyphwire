@@ -517,6 +517,9 @@ pub fn main(init: std.process.Init) !void {
             .y = @as(i32, @intCast(geometry.grid_rows)) * geometry.cell_h,
         },
         .resizable = true,
+        // `fullscreen = true`: the windowed size above is still what the
+        // first `fullscreen_key` press returns to.
+        .fullscreen = host_cfg.start_fullscreen,
         .renderInitOpts = .{ .font = .{ .path = .{ .face = font_cfg.face, .size = font_cfg.size, .face_index = font_face_index } } },
     });
 
@@ -556,6 +559,7 @@ pub fn main(init: std.process.Init) !void {
     }, host_cfg.cursor, host_cfg.profile, host_cfg.key_repeat);
     app.switcher.chord = host_cfg.context_switcher;
     app.theme_switcher.chord = host_cfg.theme_switcher;
+    app.fullscreen_chord = host_cfg.fullscreen_key;
     app.renderer.pane_divider = host_cfg.pane_divider;
     app.renderer.pane_divider_line = host_cfg.pane_divider_line;
     app.renderer.pane_divider_line_px = host_cfg.pane_divider_line_px;

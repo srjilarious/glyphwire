@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.24.0",
+        .version = "0.25.0",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `listcursor` and
         // `keybind` come in on their own rather than through `applib`.

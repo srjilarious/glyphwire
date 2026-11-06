@@ -194,6 +194,10 @@ pub const App = struct {
     /// Super+F10's theme switcher. Chord and theme list set by `main`
     /// after `init`.
     theme_switcher: theme_switcher_mod.ThemeSwitcher,
+    /// The chord that toggles fullscreen (`host.conf.lua`'s
+    /// `fullscreen_key`, Super+F11 by default), or null when turned off.
+    /// Set by `main` after `init`.
+    fullscreen_chord: ?config.Chord = config.fullscreen_default,
     /// The programs `spawn_in_pane` started, one per pane, and the shells
     /// the context switcher spawned. Set by `main` before the first frame.
     pane_procs: ?*pane_proc_mod.PaneProcs = null,
@@ -326,6 +330,9 @@ pub const App = struct {
         // and `reportTextInput` ask `modalConsumed` whether to hold
         // presses back.
         const switcher_took = self.handleModalKeys(eng);
+        // Not while a dialog has the keyboard: its chord is just another
+        // key the dialog ignores, the same as the other switcher's.
+        if (!switcher_took) self.handleFullscreenKey(eng);
         // Ctrl+Shift+C / +V / +Space and, in keyboard selection mode, the
         // arrow/Home/End/Escape/Enter motions. Runs before
         // `reportKeyEvents`, which swallows the same keys so the shell
@@ -510,6 +517,18 @@ pub const App = struct {
             return true;
         }
         return self.theme_switcher.handleKeys(eng);
+    }
+
+    /// Toggles the OS window between fullscreen and windowed on
+    /// `fullscreen_chord`. The press itself never reaches the wire
+    /// (`KeyInput.swallowsKey`). The grid follows through the ordinary
+    /// resize path: `syncWindowSize` sees the new framebuffer next frame.
+    fn handleFullscreenKey(self: *App, eng: *Engine) void {
+        const chord = self.fullscreen_chord orelse return;
+        const kb = &eng.inputs.keyboard;
+        if (!kb.pressed(chord.key)) return;
+        if (!chord.matches(kb.ctrl(), kb.alt(), kb.shift(), kb.super())) return;
+        eng.window.setFullscreen(!eng.window.isFullscreen());
     }
 
     /// Whether a modal dialog took this frame's key presses (see

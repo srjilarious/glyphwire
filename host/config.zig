@@ -182,8 +182,8 @@ pub const ProfileConfig = struct {
 
 /// A host-owned key chord: one key plus the modifiers that must be held
 /// with it, exactly (an extra modifier held is a different chord). What
-/// `host.conf.lua`'s `context_switcher_key` and `theme_switcher_key`
-/// parse into.
+/// `host.conf.lua`'s `context_switcher_key`, `theme_switcher_key` and
+/// `fullscreen_key` parse into.
 pub const Chord = struct {
     key: host_eng.input.Key,
     ctrl: bool = false,
@@ -194,6 +194,13 @@ pub const Chord = struct {
     pub fn matches(self: Chord, ctrl: bool, alt: bool, shift: bool, super: bool) bool {
         return self.ctrl == ctrl and self.alt == alt and self.shift == shift and self.super == super;
     }
+
+    /// Whether `key` with exactly these modifiers is this chord: what
+    /// both the press check and the key swallowing ask, so the two never
+    /// disagree about which presses are the host's.
+    pub fn hits(self: Chord, key: host_eng.input.Key, ctrl: bool, alt: bool, shift: bool, super: bool) bool {
+        return self.key == key and self.matches(ctrl, alt, shift, super);
+    }
 };
 
 /// Super+F12: a chord no program binds (Ctrl+Z stays free for undo, and
@@ -203,6 +210,11 @@ pub const context_switcher_default: Chord = .{ .key = .F12, .super = true };
 /// Super+F10, the theme switcher's: next to the context switcher's, for
 /// the same reason.
 pub const theme_switcher_default: Chord = .{ .key = .F10, .super = true };
+
+/// Super+F11, fullscreen's. Not plain F11 as in browsers: the host takes
+/// its chord before any program sees it, and a TUI inside the shell may
+/// want F11. Super keeps it beside the two switchers' chords.
+pub const fullscreen_default: Chord = .{ .key = .F11, .super = true };
 
 /// Parses a chord written `"super+f12"` / `"ctrl+alt+tab"` in the one
 /// chord grammar every glyphwire config uses (`keybind.Chord.parse`:
@@ -247,6 +259,12 @@ pub const HostConfig = struct {
     /// (`host/theme_switcher.zig`), or null for `theme_switcher_key =
     /// false`.
     theme_switcher: ?Chord = theme_switcher_default,
+    /// The chord that toggles the window between fullscreen and windowed
+    /// (`App.handleFullscreenKey`), or null for `fullscreen_key = false`.
+    fullscreen_key: ?Chord = fullscreen_default,
+    /// `fullscreen = true`: the window opens fullscreen. `fullscreen_key`
+    /// toggles from there either way.
+    start_fullscreen: bool = false,
     /// How the bands between panes are drawn: `pane_divider_style`'s
     /// preset, with any `pane_divider_chars` glyphs laid over it. Glyph
     /// strings are `arena`-owned when set from `host.conf.lua`.

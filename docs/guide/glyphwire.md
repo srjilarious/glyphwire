@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.24.0.
+This page covers `glyphwire` 0.25.0.
 
 ![glyphwire-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -126,6 +126,10 @@ clipboard (OSC 52 from ordinary terminal programs works too).
 
 ## Fonts, scrolling and the mouse wheel
 
+- **Super+F11** toggles the window between fullscreen and windowed. The
+  grid grows to fill the screen and shrinks back after, like any resize.
+  Move it with `fullscreen_key`, or start fullscreen with
+  `fullscreen = true`.
 - **Ctrl+-** and **Ctrl+=** (or Ctrl++) shrink and grow the font by two
   pixels; **Ctrl+0** goes back to `font_size`. The window keeps its size,
   and the grid gains or loses cells to match.
@@ -164,6 +168,10 @@ config = {
     context_switcher_key = "super+f12",
     theme_switcher_key = "super+f10",
 
+    -- Fullscreen toggle, and whether to start fullscreen.
+    fullscreen_key = "super+f11",
+    fullscreen = false,
+
     -- How pane dividers look, and the focused pane's highlight.
     pane_divider_style = "single",  -- "heavy", "double", "block", "line"
     pane_focus_highlight = "pulse", -- "solid", "none"
@@ -183,6 +191,8 @@ Every option, grouped:
 | `cursor_shape`, `cursor_blink`, `cursor_blink_ms` | `"line"`, `true`, `530` | The caret |
 | `key_repeat_delay_ms`, `key_repeat_interval_ms` | `500`, `40` | Held-key repeat; programs like zoe ask for their own while focused |
 | `context_switcher_key`, `theme_switcher_key` | `"super+f12"`, `"super+f10"` | The switchers' chords; `false` turns one off |
+| `fullscreen_key` | `"super+f11"` | Toggles the window between fullscreen and windowed; `false` turns it off |
+| `fullscreen` | `false` | Open the window fullscreen |
 | `pane_divider_style`, `pane_divider_chars` | `"single"` | How lines between panes are drawn: `"single"`, `"heavy"`, `"double"`, `"block"`, or your own glyphs. `"line"` draws thin pixel lines instead of glyphs (pane bands only; bands inside programs use `"single"`) |
 | `pane_divider_line_px` | `1` | Thickness of `"line"` dividers in pixels (1 to 8) |
 | `pane_focus_highlight`, `pane_focus_color`, `pane_focus_pulse_color`, `pane_focus_pulse_seconds` | `"pulse"` | The focused pane's highlight on its dividers: `"none"`, `"solid"` or `"pulse"` |
@@ -202,9 +212,9 @@ replaces it.
 
 ## Not there yet
 
-- Some desktops grab Super chords for themselves. If Super+F12 or
-  Super+F10 never arrives, move them with `context_switcher_key` and
-  `theme_switcher_key`.
+- Some desktops grab Super chords for themselves. If Super+F12,
+  Super+F10 or Super+F11 never arrives, move them with
+  `context_switcher_key`, `theme_switcher_key` and `fullscreen_key`.
 - Release binaries need glibc 2.39 or newer and working OpenGL.
 - On the protocol side, server-driven animation, action maps, capability
   negotiation and wheel and gamepad streams are planned but not built.

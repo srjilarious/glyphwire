@@ -130,6 +130,16 @@
 --     -- `theme` keeps it. Same chord syntax as above; false turns it off.
 --     theme_switcher_key = "super+f10",
 --
+--     ---- Fullscreen ---------------------------------------------------
+--
+--     -- The chord that toggles the window between fullscreen and
+--     -- windowed. Same chord syntax as above; false turns it off. Plain
+--     -- "f11" works too, but then no program in the window ever sees F11.
+--     fullscreen_key = "super+f11",
+--
+--     -- Open the window fullscreen. fullscreen_key still toggles.
+--     fullscreen = false,
+--
 --     ---- Pane dividers ----------------------------------------------
 --
 --     -- How the lines between panes (gmux splits) are drawn, in the
