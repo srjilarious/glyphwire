@@ -232,6 +232,8 @@ pub const ImageBg = struct {
     scale: f32 = 1.0,
     src_right: u32 = std.math.maxInt(u32),
     src_bottom: u32 = std.math.maxInt(u32),
+    /// `draw_image`'s `orientation` (EXIF numbering, 1 = as stored).
+    orientation: u8 = 1,
 };
 
 /// An icon background/foreground reference in a `get_cells` cell (see
@@ -331,7 +333,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.17.1";
+pub const protocol_version = "0.18.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -1292,6 +1294,13 @@ pub const DrawImageParams = struct {
     src_y: u32 = 0,
     src_w: u32 = 0,
     src_h: u32 = 0,
+    /// How the image is turned for display, as the EXIF `Orientation`
+    /// tag numbers it (`core.ImageOrientation`): 1 as stored (the
+    /// default), 3 upside down, 6 a quarter turn clockwise, 8 a quarter
+    /// turn counter-clockwise, 2/4/5/7 the mirrored forms. Spans, `scale`
+    /// and the source rect are all in the turned image's frame. Anything
+    /// outside 1-8 fails with `InvalidImageOrientation`.
+    orientation: u8 = 1,
 };
 
 pub const TagMetadataParams = struct {

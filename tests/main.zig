@@ -45,6 +45,7 @@ const all_tests = blk: {
         testz.Group{ .name = "LSP Transport Tests", .tag = "lsp", .mod = @import("./lsp_transport_tests.zig") },
         testz.Group{ .name = "Gmux Tests", .tag = "gmux", .mod = @import("./gmux_tests.zig") },
         testz.Group{ .name = "Read Tests", .tag = "read", .mod = @import("./read_tests.zig") },
+        testz.Group{ .name = "View Tests", .tag = "view", .mod = @import("./view_tests.zig") },
         testz.Group{ .name = "Markdown Tests", .tag = "md", .mod = @import("./md_tests.zig") },
         testz.Group{ .name = "Keybind Tests", .tag = "keybind", .mod = @import("./keybind_tests.zig") },
         testz.Group{ .name = "Lua Config Tests", .tag = "luaconf", .mod = @import("./luaconf_tests.zig") },

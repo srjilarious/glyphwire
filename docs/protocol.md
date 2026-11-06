@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.17.1 — pre-1.0 draft.**
+**Version 0.18.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -352,6 +352,7 @@ response's `message` and as the `code` string in a `get_errors` entry.
 | `NotWindowManager`, `UnknownRole` | role messages, and `report_*` from a connection without the role |
 | `UnknownSplit`, `InvalidSplitAxis`, `InvalidSplitChild`, `SplitChildOutOfRange` | layer-split messages |
 | `UnknownImage`, `UnknownIcon`, `ImageIsIcon`, `InvalidIconOption`, `UnsupportedImageFormat` | image / icon messages |
+| `InvalidImageOrientation` | `draw_image`'s `orientation` outside 1-8 |
 | `MissingImageData` | `load_image` / `update_image` on a MessagePack connection without a `data` member |
 | `UnknownMetadata`, `InvalidMetadataDirection` | metadata messages |
 | `UnknownTable`, `InvalidTableOption`, `TableRowShapeMismatch` | table messages |
@@ -1111,7 +1112,7 @@ broadcasts `scroll` to other subscribers.
 | `load_image` | request | `format`, `bytes` **+ raw payload** (JSON) / `format`, `data` (MessagePack) | `{handle}` |
 | `update_image` | request | `handle`, `format`, `bytes` **+ raw payload** (JSON) / `handle`, `format`, `data` (MessagePack) | `{handle}` |
 | `get_image_info` | request | `handle` | `{width, height}` |
-| `draw_image` | notification | `layer?`, `handle`, `row?`, `col?`, `row_span`, `col_span`, `scale?` = 1.0 | — |
+| `draw_image` | notification | `layer?`, `handle`, `row?`, `col?`, `row_span`, `col_span`, `scale?` = 1.0, `orientation?` = 1 | — |
 | `destroy_image` | notification | `handle` | — |
 
 `format` is `"png"`, `"jpeg"` (`"jpg"` accepted), `"bmp"` or `"gif"`;
@@ -1122,6 +1123,15 @@ payload length, delivered per section 2.3; on MessagePack the payload is
 `draw_image` sets each cell in the `row_span` × `col_span` rectangle to
 sample its own region of the image, so the picture spans the rectangle
 rather than repeating per cell.
+
+`orientation` turns the image for display, numbered as the EXIF
+`Orientation` tag is: 1 as stored, 2 mirrored left to right, 3 upside
+down, 4 mirrored top to bottom, 5 transposed, 6 a quarter turn
+clockwise, 7 transversed, 8 a quarter turn counter-clockwise. A client
+reads the tag itself and passes it on; the server never looks inside the
+bytes for it. The spans, `scale` and source rectangle are all measured
+on the turned image, so a sideways photo is as wide as it is stored
+tall. Anything outside 1-8 reports `InvalidImageOrientation`.
 
 `update_image` replaces an existing handle's pixels in place, so cells
 already drawing that handle pick up the new content without being

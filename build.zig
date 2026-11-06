@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.23.0",
+        .version = "0.24.0",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `listcursor` and
         // `keybind` come in on their own rather than through `applib`.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "glyphwire-server",
-        .version = "0.17.2",
+        .version = "0.18.0",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -155,9 +155,11 @@ const apps = [_]App{
     },
     .{
         .name = "gw-view",
-        .version = "0.10.0",
+        .version = "0.11.0",
         .root = "view/main.zig",
-        .imports = &.{ "glyphwire", "zargunaught", "applib" },
+        .imports = &.{ "glyphwire", "zargunaught", "applib", "view_support" },
+        // view.conf.lua.
+        .lua = true,
         .shipped = true,
         .step = "gw-view",
         .description = "Run the glyphwire image-viewer client (gw-view <image.png>)",
@@ -421,6 +423,11 @@ pub fn build(b: *std.Build) void {
     const zmd_mod = b.addModule("zmd", .{
         .root_source_file = b.path("md/libs/zmd/zmd.zig"),
     });
+    const view_support_mod = b.addModule("view_support", .{
+        .root_source_file = b.path("view/support.zig"),
+    });
+    view_support_mod.addImport("applib", applib_mod);
+
     const md_support_mod = b.addModule("md_support", .{
         .root_source_file = b.path("md/support.zig"),
     });
@@ -519,6 +526,7 @@ pub fn build(b: *std.Build) void {
     gmux_support_mod.addImport("luaconf", luaconf_mod);
     read_support_mod.addImport("luaconf", luaconf_mod);
     salacommander_support_mod.addImport("luaconf", luaconf_mod);
+    view_support_mod.addImport("luaconf", luaconf_mod);
     host_support_mod.addImport("luaconf", luaconf_mod);
     // The programs whose own config can override the window's theme.
     shell_support_mod.addImport("themeconf", themeconf_mod);
@@ -560,6 +568,7 @@ pub fn build(b: *std.Build) void {
     tests_mod.addImport("gmux_support", gmux_support_mod);
     tests_mod.addImport("read_support", read_support_mod);
     tests_mod.addImport("md_support", md_support_mod);
+    tests_mod.addImport("view_support", view_support_mod);
     tests_mod.addImport("salacommander_support", salacommander_support_mod);
     // `host_eng_tests` exercises the SDL3 backend's Keyboard/Mouse state
     // machines and its two wire-visible enums. They need no window and no
@@ -632,6 +641,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "gmux_support", .module = gmux_support_mod },
         .{ .name = "read_support", .module = read_support_mod },
         .{ .name = "md_support", .module = md_support_mod },
+        .{ .name = "view_support", .module = view_support_mod },
         .{ .name = "salacommander_support", .module = salacommander_support_mod },
     };
 

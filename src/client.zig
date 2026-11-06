@@ -628,6 +628,11 @@ pub const Client = struct {
         /// A sub-rectangle of the image to sample (a sprite sheet); `.{}`
         /// is the whole image.
         src: core.ImageSrcRect = .{},
+        /// How the image is turned for display (`glyphwire.imageOrientation`
+        /// reads a file's EXIF value). Spans, `scale` and `src` are then
+        /// in the turned image's frame: a sideways image fits by its
+        /// height as its width.
+        orientation: core.ImageOrientation = .normal,
     };
 
     /// `get_cells`' options.
@@ -2413,6 +2418,7 @@ pub const CellsSnapshot = struct {
                 .scale = img.scale,
                 .src_right = img.src_right,
                 .src_bottom = img.src_bottom,
+                .orientation = core.ImageOrientation.fromExif(img.orientation) orelse .normal,
             } else null,
             .bg_icon = if (c.bg_icon) |icon| .{
                 .handle = icon.handle,

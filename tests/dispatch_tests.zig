@@ -1127,6 +1127,40 @@ pub fn drawImageScaleShrinksSourceStepAndRecordsScaleTest(io: std.Io, alloc: std
     try testz.expectEqual(ctx.root.cell(0, 3).style.bg.image.scale, 0.5);
 }
 
+/// `draw_image`'s `orientation`: a 24x12 image turned a quarter
+/// clockwise (EXIF 6) is laid out as the 12x24 it appears, one cell wide
+/// and two tall, and every cell carries the orientation for the renderer.
+/// Outside 1-8 is refused.
+pub fn drawImageOrientationLaysOutTurnedImageTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 10, 10, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+
+    const png = fakePngBytes(24, 12);
+    const load_resp = try d.handleLoadImage(alloc, .{ .id = .{ .integer = 1 }, .format = .png, .bytes = png.len }, &png);
+    alloc.free(load_resp);
+
+    const draw_message =
+        \\{"jsonrpc":"2.0","method":"draw_image","params":{"handle":1,"row":0,"col":0,"row_span":3,"col_span":3,"orientation":6}}
+    ;
+    try testz.expectTrue((try d.handle(alloc, draw_message)).response == null);
+
+    const top = ctx.root.cell(0, 0).style.bg.image;
+    const below = ctx.root.cell(1, 0).style.bg.image;
+    try testz.expectEqual(top.orientation, .rotate_90_cw);
+    try testz.expectEqual(below.offset_y, 12);
+    try testz.expectEqual(below.orientation, .rotate_90_cw);
+    // Shown 12 wide, so the second column and third row are past it.
+    try testz.expectTrue(ctx.root.cell(0, 1).style.bg == .color);
+    try testz.expectTrue(ctx.root.cell(2, 0).style.bg == .color);
+
+    const bad =
+        \\{"jsonrpc":"2.0","method":"draw_image","params":{"handle":1,"row":0,"col":0,"row_span":1,"col_span":1,"orientation":9}}
+    ;
+    try testz.expectError(d.handle(alloc, bad), dispatch.DispatchError.InvalidImageOrientation);
+}
+
 /// draw_image with row/col omitted anchors at the layer's current cursor
 /// -- the same convention write_text uses, wired in for the draw_*
 /// family too.

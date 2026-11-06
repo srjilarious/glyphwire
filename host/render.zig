@@ -338,6 +338,15 @@ fn emitUnderline(
     }
 }
 
+/// Displayed-image point `(x, y)` as a texture coordinate in the stored
+/// image (`w` x `h` pixels) that `orientation` turns. See `emitImageCell`.
+fn storedUv(orientation: glyphwire.ImageOrientation, x: f32, y: f32, w: u32, h: u32) [2]f32 {
+    const w_f: f32 = @floatFromInt(w);
+    const h_f: f32 = @floatFromInt(h);
+    const p = orientation.sourcePoint(x, y, w_f, h_f);
+    return .{ p[0] / w_f, p[1] / h_f };
+}
+
 fn addSprite(b: *SpriteBatch, dest: host_eng.RectF, src: host_eng.RectF) void {
     b.addQuad(quad4(dest.l, dest.t, dest.r, dest.b), quad4(src.l, src.t, src.r, src.b), {}) catch {};
 }
@@ -1583,10 +1592,18 @@ pub const Renderer = struct {
     /// `draw_image`'s optional source rect on top of the image's own real
     /// edge, so a sprite drawn from the middle of a sheet clips cleanly at
     /// its own edge instead of bleeding into a neighbouring sprite.
+    ///
+    /// All of the above is in the *displayed* image's frame (the image as
+    /// `img.orientation` turns it), which for `.normal` is just the stored
+    /// frame. Only the texture coordinates go back to stored pixels: each
+    /// corner of the cell's displayed rectangle maps through
+    /// `ImageOrientation.sourcePoint`, so the quad samples the texture
+    /// turned or mirrored without the texture itself changing.
     fn emitImageCell(self: *Renderer, eng: *Engine, lb: *LayerBatches, img: glyphwire.ImageBg, px: i32, py: i32) void {
         const entry = self.imageEntryIn(lb.context, img.handle) orelse return;
-        const eff_right = @min(entry.width, img.src_right);
-        const eff_bottom = @min(entry.height, img.src_bottom);
+        const shown = img.orientation.displayedSize(entry.width, entry.height);
+        const eff_right = @min(shown.width, img.src_right);
+        const eff_bottom = @min(shown.height, img.src_bottom);
         if (img.offset_x >= eff_right or img.offset_y >= eff_bottom) return;
 
         const tex = self.textureForImage(eng, lb.context, img.handle) orelse return;
@@ -1607,21 +1624,35 @@ pub const Renderer = struct {
         const dest_w: f32 = src_w_px * s;
         const dest_h: f32 = src_h_px * s;
 
-        const img_w_f: f32 = @floatFromInt(entry.width);
-        const img_h_f: f32 = @floatFromInt(entry.height);
-        const src = host_eng.RectF{
-            .l = @as(f32, @floatFromInt(img.offset_x)) / img_w_f,
-            .t = @as(f32, @floatFromInt(img.offset_y)) / img_h_f,
-            .r = (@as(f32, @floatFromInt(img.offset_x)) + src_w_px) / img_w_f,
-            .b = (@as(f32, @floatFromInt(img.offset_y)) + src_h_px) / img_h_f,
-        };
+        // The cell's rectangle in displayed pixels...
+        const l: f32 = @floatFromInt(img.offset_x);
+        const t: f32 = @floatFromInt(img.offset_y);
+        const r = l + src_w_px;
+        const b = t + src_h_px;
 
         const px_f: f32 = @floatFromInt(px);
         const py_f: f32 = @floatFromInt(py);
         const dest = host_eng.RectF{ .l = px_f, .t = py_f, .r = px_f + dest_w, .b = py_f + dest_h };
 
         const batch = self.texBatchFor(&lb.images, @intFromEnum(img.handle), tex) orelse return;
-        addSprite(batch, dest, src);
+        if (img.orientation == .normal) {
+            const img_w_f: f32 = @floatFromInt(entry.width);
+            const img_h_f: f32 = @floatFromInt(entry.height);
+            addSprite(batch, dest, .{ .l = l / img_w_f, .t = t / img_h_f, .r = r / img_w_f, .b = b / img_h_f });
+            return;
+        }
+        // ...and each of its corners back in the stored texture, in
+        // `quad4`'s vertex order.
+        batch.addQuad(
+            quad4(dest.l, dest.t, dest.r, dest.b),
+            .{
+                storedUv(img.orientation, l, b, entry.width, entry.height),
+                storedUv(img.orientation, l, t, entry.width, entry.height),
+                storedUv(img.orientation, r, t, entry.width, entry.height),
+                storedUv(img.orientation, r, b, entry.width, entry.height),
+            },
+            {},
+        ) catch {};
     }
 
     /// `.natural`-scale icons can overflow into cells not yet emitted, so

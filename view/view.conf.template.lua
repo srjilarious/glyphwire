@@ -1,0 +1,49 @@
+-- gw-view configuration: ~/.config/glyphwire/view.conf.lua
+--
+-- Every key is listed below at its built-in default, with every line
+-- commented out. Uncomment and edit only the keys you want to override.
+--
+-- The file is plain Lua and must assign a global table named `config`.
+-- Unknown keys are ignored; a key of the wrong type is skipped and one
+-- out of range is clamped, each with a warning on stderr.
+
+config = {
+--     -- Turn an image the way its EXIF Orientation tag says, so a photo
+--     -- taken with the phone held sideways comes up the right way round.
+--     -- JPEG (and PNG's eXIf chunk) only. false shows the pixels as
+--     -- stored. Both the inline draw and --interactive honour it.
+--     auto_orient = true,
+--
+--     -- Cells panned per arrow key / `hjkl` press in --interactive.
+--     -- 1..200.
+--     pan_step = 3,
+--
+--     -- Rebinds keys by action name over the built-in bindings (list only
+--     -- what you change). `false` takes a key away.
+--     --
+--     -- Chords are "mod+mod+key", case-insensitive: ctrl, alt, shift,
+--     -- super; keys are glyphwire key names (up, page_down, F5, a, one)
+--     -- or the aliases esc, pgdn, del, 1, -. A single punctuation
+--     -- character ("+", "]") matches the character itself, whichever
+--     -- key the keyboard layout types it with.
+--     --
+--     -- Actions and their default keys:
+--     --   quit                     q, escape
+--     --   nextImage / prevImage    page_down / page_up (stop at the ends)
+--     --   nextImageWrap            ], n   (wrap round the folder)
+--     --   prevImageWrap            [, p
+--     --   panLeft / panRight       h, left / l, right
+--     --   panUp / panDown          k, up / j, down
+--     --   screenDown / screenUp    space / shift+space
+--     --   panTop / panBottom       home / end
+--     --   fitScreen fitWidth       f / w
+--     --   fitHeight naturalSize    t / 1
+--     --   zoomIn / zoomOut         +, = / -
+--     --   rotateClockwise          r
+--     --   rotateCounterClockwise   shift+r
+--     keys = {
+--         -- ["e"] = "rotateClockwise",
+--         -- ["shift+e"] = "rotateCounterClockwise",
+--         -- ["escape"] = false,
+--     },
+}

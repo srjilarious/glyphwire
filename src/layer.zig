@@ -1881,6 +1881,33 @@ pub const Layer = struct {
         scale: f32,
         src: ImageSrcRect,
     ) void {
+        self.drawImageOriented(handle, row, col, row_span, col_span, img_w, img_h, cell_px_w, cell_px_h, scale, src, .normal);
+    }
+
+    /// `drawImage` with the image turned for display (`draw_image`'s
+    /// `orientation`). `img_w`/`img_h` are the *stored* size; the walk
+    /// below runs over the displayed size instead, so the spans, the
+    /// scale and `src` all mean what they would for an image that was
+    /// stored turned, and each cell records the orientation for the
+    /// renderer to undo when sampling (see `core.ImageBg`).
+    pub fn drawImageOriented(
+        self: *Layer,
+        handle: ImageHandle,
+        row: usize,
+        col: usize,
+        row_span: usize,
+        col_span: usize,
+        stored_w: u32,
+        stored_h: u32,
+        cell_px_w: u32,
+        cell_px_h: u32,
+        scale: f32,
+        src: ImageSrcRect,
+        orientation: core.ImageOrientation,
+    ) void {
+        const shown = orientation.displayedSize(stored_w, stored_h);
+        const img_w = shown.width;
+        const img_h = shown.height;
         const s: f32 = if (scale > 0) scale else 1.0;
         // Source pixels each cell samples along each axis. At `s == 1` this
         // is exactly `cell_px`, so `src_step * k` lands on the same
@@ -1921,15 +1948,19 @@ pub const Layer = struct {
                 const offset_x: u32 = src.x + @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(c - col)) * src_step_x)));
                 if (offset_x >= src_right) continue;
 
-                self.setCellImage(display_row, c, handle, offset_x, offset_y, s, src_right, src_bottom);
+                self.cell(display_row, c).style.bg = .{ .image = .{
+                    .handle = handle,
+                    .offset_x = offset_x,
+                    .offset_y = offset_y,
+                    .scale = s,
+                    .src_right = src_right,
+                    .src_bottom = src_bottom,
+                    .orientation = orientation,
+                } };
             }
         }
         self.revision += 1;
         self.render_gen +%= 1;
-    }
-
-    fn setCellImage(self: *Layer, row: usize, col: usize, handle: ImageHandle, offset_x: u32, offset_y: u32, scale: f32, src_right: u32, src_bottom: u32) void {
-        self.cell(row, col).style.bg = .{ .image = .{ .handle = handle, .offset_x = offset_x, .offset_y = offset_y, .scale = scale, .src_right = src_right, .src_bottom = src_bottom } };
     }
 
     /// `scale`/`h_align`/`v_align` default to the original fit-and-center

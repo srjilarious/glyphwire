@@ -201,6 +201,14 @@ pub const DragPayload = struct {
 /// default to `maxInt`, i.e. "no bound beyond the image's own edge" --
 /// byte-identical to the pre-source-rect behavior when no source rect was
 /// requested.
+///
+/// `orientation` is how the image is turned for display (`draw_image`'s
+/// `orientation`, EXIF numbering). Everything above is then in the
+/// *displayed* image's frame: offsets and bounds are pixels of the image
+/// as it appears turned, at scale 1, so `.normal` is the plain source
+/// frame and nothing changes for an unturned draw. The renderer maps a
+/// cell's displayed rectangle back to stored pixels
+/// (`ImageOrientation.sourcePoint`).
 pub const ImageBg = struct {
     handle: ImageHandle,
     offset_x: u32,
@@ -208,6 +216,7 @@ pub const ImageBg = struct {
     scale: f32 = 1.0,
     src_right: u32 = std.math.maxInt(u32),
     src_bottom: u32 = std.math.maxInt(u32),
+    orientation: ImageOrientation = .normal,
 };
 
 /// A sub-rectangle of an image's source pixels to sample from --
@@ -295,6 +304,8 @@ pub const pngDimensions = image.pngDimensions;
 pub const jpegDimensions = image.jpegDimensions;
 pub const bmpDimensions = image.bmpDimensions;
 pub const gifDimensions = image.gifDimensions;
+pub const ImageOrientation = image.ImageOrientation;
+pub const imageOrientation = image.imageOrientation;
 
 /// A loaded image resource: the raw bytes as received, the container
 /// format they were declared as, plus natural pixel dimensions. The

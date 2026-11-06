@@ -21,7 +21,15 @@
 //! fit the screen, the width or the height, `1` is one image pixel per
 //! screen pixel, `+`/`-` step the zoom, `hjkl` and the arrows pan, Space
 //! and Shift+Space pan a screenful, and `q` or Escape quits. A drag pans
-//! too.
+//! too. `r` and Shift+R turn the image a quarter clockwise and
+//! counter-clockwise. Every key is an action in `actions.zig` and can be
+//! rebound in `view.conf.lua` (`view/config.zig`).
+//!
+//! An image comes up the way its EXIF `Orientation` tag says
+//! (`glyphwire.imageOrientation`, unless `auto_orient = false`), and `r`
+//! turns it from there. The turn is `draw_image`'s `orientation`: the
+//! renderer samples the stored pixels turned, so nothing is decoded or
+//! re-encoded here, and `image` below is always the size as shown.
 //!
 //! The other images in the file's folder (`applib.imagefolder`, natural
 //! name order) are a keystroke away. PageDown/PageUp step to the next or
@@ -40,6 +48,10 @@ const applib = @import("applib");
 const fullscreen = applib.fullscreen;
 const imagefolder = applib.imagefolder;
 const zoom = glyphwire.zoom;
+const view_support = @import("view_support");
+const actions = view_support.actions;
+const Config = view_support.config.Config;
+const ImageOrientation = glyphwire.ImageOrientation;
 
 const Color = glyphwire.Color;
 
@@ -53,10 +65,6 @@ const bg_status = rgb(30, 33, 39);
 const fg_detail = rgb(120, 126, 138);
 const fg_name = rgb(229, 192, 123);
 
-/// Cells one pan keystroke moves. `gw-read` makes this configurable;
-/// there's no gw-view config file to put it in yet.
-const pan_step: i64 = 3;
-
 /// The same cap `main.zig` reads the first file with.
 const max_image_bytes = 64 * 1024 * 1024;
 
@@ -68,6 +76,9 @@ pub const Options = struct {
     /// The file's bytes, borrowed for the length of `init`.
     bytes: []const u8,
     mode: zoom.Mode = .fit_screen,
+    /// `view.conf.lua`: the key bindings, the pan step, and whether to
+    /// honour EXIF orientation. Borrowed for the length of `init`.
+    config: *const Config,
 };
 
 /// How one image was being looked at, kept when you step away from it so
@@ -77,6 +88,9 @@ const ImageView = struct {
     free_scale: f32,
     pan_row: usize,
     pan_col: usize,
+    /// Including any turns made with `r`, so coming back shows it the way
+    /// you left it rather than the way the file asks.
+    orientation: ImageOrientation,
 };
 
 pub const Ui = struct {
@@ -106,7 +120,20 @@ pub const Ui = struct {
     /// the next key.
     notice: ?[]const u8 = null,
 
+    keymap: actions.Keymap,
+    /// Cells one pan keystroke moves (`pan_step`).
+    pan_step: i64,
+    /// Whether a newly shown image starts at its EXIF orientation.
+    auto_orient: bool,
+
     handle: glyphwire.ImageHandle,
+    /// The image as stored, in pixels.
+    stored: zoom.Size,
+    /// How it's turned on screen: the file's EXIF orientation, then any
+    /// `r` / Shift+R turns.
+    orientation: ImageOrientation,
+    /// The image as shown: `stored`, with the axes swapped when
+    /// `orientation` puts it on its side. What every layout works from.
     image: zoom.Size,
 
     mode: zoom.Mode,
@@ -151,6 +178,11 @@ pub const Ui = struct {
         // icons, which is what an image loaded too early looks like.
         const handle = try client.loadImage(opts.format, opts.bytes);
         const info = try client.getImageInfo(handle);
+        const orientation = fileOrientation(opts.config.auto_orient, opts.format, opts.bytes);
+
+        var keymap = try actions.Keymap.initDefaults(alloc, &actions.defaults);
+        errdefer keymap.deinit(alloc);
+        try keymap.apply(alloc, opts.config.keys);
 
         var folder = try imagefolder.Folder.open(io, alloc, opts.path);
         errdefer folder.deinit();
@@ -176,8 +208,13 @@ pub const Ui = struct {
             .cell = .{ .w = metrics.w, .h = metrics.h },
             .folder = folder,
             .start_mode = opts.mode,
+            .keymap = keymap,
+            .pan_step = @intCast(opts.config.pan_step),
+            .auto_orient = opts.config.auto_orient,
             .handle = handle,
-            .image = .{ .w = info.width, .h = info.height },
+            .stored = .{ .w = info.width, .h = info.height },
+            .orientation = orientation,
+            .image = shownSize(.{ .w = info.width, .h = info.height }, orientation),
             .mode = opts.mode,
         };
         return self;
@@ -189,6 +226,7 @@ pub const Ui = struct {
         while (it.next()) |k| self.alloc.free(k.*);
         self.remembered.deinit(self.alloc);
         self.folder.deinit();
+        self.keymap.deinit(self.alloc);
         self.alloc.destroy(self);
     }
 
@@ -232,8 +270,19 @@ pub const Ui = struct {
     }
 
     fn handleKey(self: *Ui, k: glyphwire.KeyEvent) !void {
-        const key = k.key;
-        if (key == .q or key == .escape) {
+        const action = self.keymap.lookup(k.key, k.mods) orelse return;
+        return self.perform(action);
+    }
+
+    /// A typed character: `+`, `]` and the like are bound as the
+    /// character, so they work whichever key the layout puts them on.
+    fn handleText(self: *Ui, text: []const u8) !void {
+        const action = self.keymap.lookupText(text) orelse return;
+        return self.perform(action);
+    }
+
+    fn perform(self: *Ui, action: actions.Action) !void {
+        if (action == .quit) {
             self.quit = true;
             return;
         }
@@ -241,37 +290,33 @@ pub const Ui = struct {
             self.notice = null;
             self.status_dirty = true;
         }
-
-        // Through the folder: PgUp/PgDn stop at the ends, the bracket and
-        // letter pairs wrap round.
-        if (key == .page_down) return self.stepImage(.next, false);
-        if (key == .page_up) return self.stepImage(.prev, false);
-        if (key == .right_bracket or key == .n) return self.stepImage(.next, true);
-        if (key == .left_bracket or key == .p) return self.stepImage(.prev, true);
-
-        if (key == .h or key == .left) return self.panBy(0, -pan_step);
-        if (key == .l or key == .right) return self.panBy(0, pan_step);
-        if (key == .k or key == .up) return self.panBy(-pan_step, 0);
-        if (key == .j or key == .down) return self.panBy(pan_step, 0);
-        // A screenful at a time (PgUp/PgDn did this too before they moved
-        // between images).
+        // A screenful at a time, less a row so something stays in view.
         const screenful: i64 = @intCast(self.win.rows -| 2);
-        if (key == .space) return self.panBy(if (k.shift()) -screenful else screenful, 0);
-        if (key == .home) return self.setPan(0, 0);
-        if (key == .end) return self.setPan(self.layout.max_pan_row, self.pan.col);
-
-        if (key == .f) return self.setMode(.fit_screen);
-        if (key == .w) return self.setMode(.fit_width);
-        if (key == .t) return self.setMode(.fit_height);
-        if (key == .one) return self.setMode(.natural);
-    }
-
-    fn handleText(self: *Ui, text: []const u8) !void {
-        const eq = std.mem.eql;
-        // `=` as well as `+`, as in gw-read: the unshifted key is just as
-        // good a "zoom in" and saves the reach.
-        if (eq(u8, text, "+") or eq(u8, text, "=")) return self.zoomBy(.in);
-        if (eq(u8, text, "-")) return self.zoomBy(.out);
+        switch (action) {
+            .quit => unreachable,
+            // Through the folder: PgUp/PgDn stop at the ends, the bracket
+            // and letter pairs wrap round.
+            .nextImage => try self.stepImage(.next, false),
+            .prevImage => try self.stepImage(.prev, false),
+            .nextImageWrap => try self.stepImage(.next, true),
+            .prevImageWrap => try self.stepImage(.prev, true),
+            .panLeft => self.panBy(0, -self.pan_step),
+            .panRight => self.panBy(0, self.pan_step),
+            .panUp => self.panBy(-self.pan_step, 0),
+            .panDown => self.panBy(self.pan_step, 0),
+            .screenDown => self.panBy(screenful, 0),
+            .screenUp => self.panBy(-screenful, 0),
+            .panTop => self.setPan(0, 0),
+            .panBottom => self.setPan(self.layout.max_pan_row, self.pan.col),
+            .fitScreen => self.setMode(.fit_screen),
+            .fitWidth => self.setMode(.fit_width),
+            .fitHeight => self.setMode(.fit_height),
+            .naturalSize => self.setMode(.natural),
+            .zoomIn => self.zoomBy(.in),
+            .zoomOut => self.zoomBy(.out),
+            .rotateClockwise => self.rotate(.cw),
+            .rotateCounterClockwise => self.rotate(.ccw),
+        }
     }
 
     fn handleMouseButton(self: *Ui, m: glyphwire.MouseButtonEvent) !void {
@@ -307,6 +352,18 @@ pub const Ui = struct {
         // deliberately doesn't, so magnifying doesn't also jump you
         // across the image you were looking at.
         self.pan = .{};
+        self.page_dirty = true;
+    }
+
+    /// A quarter turn on top of whatever the image is at now. The size
+    /// mode stays, so a fitted image refits the other way round; the pan
+    /// goes back to the top-left, since the old offsets point at a
+    /// different part of the picture once it has turned.
+    fn rotate(self: *Ui, dir: ImageOrientation.Turn) void {
+        self.orientation = self.orientation.rotated(dir);
+        self.image = shownSize(self.stored, self.orientation);
+        self.pan = .{};
+        self.drag = null;
         self.page_dirty = true;
     }
 
@@ -381,7 +438,7 @@ pub const Ui = struct {
         try self.rememberCurrent();
         c.destroyImage(self.handle) catch {};
         self.handle = handle;
-        self.image = .{ .w = info.width, .h = info.height };
+        self.stored = .{ .w = info.width, .h = info.height };
         self.folder.index = i;
 
         if (self.remembered.get(self.folder.currentName())) |v| {
@@ -390,11 +447,14 @@ pub const Ui = struct {
             // `renderPage` clamps these to the new layout, so a window
             // resized since then can't leave the pan past the edge.
             self.pan = .{ .row = v.pan_row, .col = v.pan_col };
+            self.orientation = v.orientation;
         } else {
             self.mode = self.start_mode;
             self.free_scale = 1.0;
             self.pan = .{};
+            self.orientation = fileOrientation(self.auto_orient, format.name(), bytes);
         }
+        self.image = shownSize(self.stored, self.orientation);
         self.drag = null;
         self.page_dirty = true;
     }
@@ -414,6 +474,7 @@ pub const Ui = struct {
             .free_scale = self.free_scale,
             .pan_row = self.pan.row,
             .pan_col = self.pan.col,
+            .orientation = self.orientation,
         };
     }
 
@@ -451,7 +512,7 @@ pub const Ui = struct {
         // Wipe first: a smaller image would otherwise leave the last
         // size's right-hand columns behind.
         try c.clear(.{ .layer = self.page_layer });
-        try c.drawImage(self.handle, .{ .layer = self.page_layer, .row = 0, .col = 0, .row_span = self.layout.rows, .col_span = self.layout.cols, .scale = self.layout.scale });
+        try c.drawImage(self.handle, .{ .layer = self.page_layer, .row = 0, .col = 0, .row_span = self.layout.rows, .col_span = self.layout.cols, .scale = self.layout.scale, .orientation = self.orientation });
         try c.setLayerScrollOffset(self.page_layer, self.pan.row, self.pan.col);
         self.status_dirty = true;
     }
@@ -475,7 +536,7 @@ pub const Ui = struct {
             self.image.h,
             self.mode.label(),
             @as(u32, @intFromFloat(@round(self.layout.scale * 100))),
-            self.notice orelse "q quit  f/w/t/1 size  +/- zoom  PgUp/PgDn [/] image",
+            self.notice orelse "q quit  f/w/t/1 size  +/- zoom  r rotate  PgUp/PgDn [/] image",
         }) catch "";
         const detail_w = glyphwire.stringWidth(detail);
         if (detail_w > 0 and self.win.cols >= detail_w + glyphwire.stringWidth(name) + 4) {
@@ -485,3 +546,16 @@ pub const Ui = struct {
         sent.deinit();
     }
 };
+
+/// The orientation a file asks to be shown at, or `.normal` when it asks
+/// for none or `auto_orient` is off.
+fn fileOrientation(auto_orient: bool, format_name: []const u8, bytes: []const u8) ImageOrientation {
+    if (!auto_orient) return .normal;
+    const format = glyphwire.ImageFormat.fromName(format_name) orelse return .normal;
+    return glyphwire.imageOrientation(format, bytes) orelse .normal;
+}
+
+/// `stored` as it appears turned by `orientation`.
+fn shownSize(stored: zoom.Size, orientation: ImageOrientation) zoom.Size {
+    return if (orientation.swapsAxes()) .{ .w = stored.h, .h = stored.w } else stored;
+}

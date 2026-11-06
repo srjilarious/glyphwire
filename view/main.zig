@@ -6,6 +6,7 @@ const glyphwire = @import("glyphwire");
 const build_info = @import("build_info");
 const zargs = @import("zargunaught");
 const interactive = @import("interactive.zig");
+const view_config = @import("view_support").config;
 
 /// gw-view: a minimal client that loads an image file (PNG, JPEG,
 /// BMP, or GIF) and draws it as a sprite spanning the cells it needs -- the
@@ -30,6 +31,13 @@ const interactive = @import("interactive.zig");
 /// than a hand-rolled slice walk -- `parser.deinit()` + `args.deinit()`
 /// also plug the small `init.minimal.args.toSlice` leak the old loop left
 /// on exit.
+///
+/// Either way the image is turned the way its EXIF `Orientation` tag
+/// says (`glyphwire.imageOrientation`, read here from the bytes; the
+/// server never parses EXIF) and drawn with `draw_image`'s
+/// `orientation`, so a portrait phone photo is sized and placed as the
+/// portrait it is. `auto_orient = false` in `view.conf.lua` turns that
+/// off; the config (`view/config.zig`) is read once at startup.
 ///
 /// `--interactive` is the other half of this program: the image on a
 /// context of its own, fitted to the window, with the zoom and pan keys
@@ -125,6 +133,13 @@ pub fn main(init: std.process.Init) !void {
         return fallback(io, msg);
     };
 
+    var cfg = view_config.load(alloc, io, init.environ_map);
+    defer cfg.deinit();
+    const orientation: glyphwire.ImageOrientation = if (cfg.auto_orient)
+        glyphwire.imageOrientation(format, bytes) orelse .normal
+    else
+        .normal;
+
     var client = glyphwire.Client.connectFromEnv(io, alloc, init.environ_map) catch {
         return fallback(io, "gw-view: no session, falling back to plain output\n");
     };
@@ -157,13 +172,17 @@ pub fn main(init: std.process.Init) !void {
             // `--size full` asks for natural pixels here too; the default
             // is the whole image on screen at once.
             .mode = if (size_mode == .full) .natural else .fit_screen,
+            .config = &cfg,
         });
         defer ui.deinit();
         return ui.run();
     }
 
     const handle = try client.loadImage(format.name(), bytes);
-    const info = try client.getImageInfo(handle);
+    const stored = try client.getImageInfo(handle);
+    // Everything below sizes the image as it will be shown: on its side,
+    // its width is the stored height.
+    const info = orientation.displayedSize(stored.width, stored.height);
     const metrics = try client.getCellMetrics();
 
     // Natural-size placement: the cell span the image needs at scale 1.0,
@@ -195,7 +214,7 @@ pub fn main(init: std.process.Init) !void {
     // image instead of overlapping it. Same get-cursor/draw/set-cursor
     // shape glyphwire-ls uses per entry -- see its writeGrid doc comment.
     const cur = try client.getCursor(.{});
-    try client.drawImage(handle, .{ .row_span = rows, .col_span = cols, .scale = scale });
+    try client.drawImage(handle, .{ .row_span = rows, .col_span = cols, .scale = scale, .orientation = orientation });
 
     // `cur.row + rows` is the target row *before* `drawImage` ran, but an
     // image tall enough to reach the layer's bottom edge already scrolled

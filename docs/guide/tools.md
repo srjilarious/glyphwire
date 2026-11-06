@@ -6,7 +6,7 @@ interactive output into the scrollback, the history picker behind
 Ctrl+R, an image viewer, and the remote end of an ssh session.
 
 This page covers `gw-ls` 0.9.1, `gw-grep` 0.9.0, `gw-hist` 0.9.0,
-`gw-view` 0.10.0 and `gw-agent` 0.9.0.
+`gw-view` 0.11.0 and `gw-agent` 0.9.0.
 
 ## gw-ls
 
@@ -98,7 +98,14 @@ An image viewer for PNG, JPEG, BMP and GIF.
 In the interactive view: `hjkl` or arrows pan, Space / Shift+Space move
 a screenful, Home / End go to the top and bottom, `f` / `w` / `t` /
 `1` fit the image, its width, its height, or show it at natural size,
-`+` / `-` zoom, and `q` or Escape quit. No config file.
+`+` / `-` zoom, `r` / Shift+R turn it a quarter clockwise or
+counter-clockwise, and `q` or Escape quit.
+
+Photos come up the right way round: gw-view reads the EXIF orientation
+a camera or phone records (JPEG, and PNG's `eXIf` chunk) and turns the
+image to match, both inline and in the interactive view. `r` turns it
+from there. A turn is remembered with the image's zoom and position
+while the viewer is open; the file itself is never changed.
 
 PageDown / PageUp show the next or previous image in the same folder
 (names in natural order, so `img2` comes before `img10`) and stop at
@@ -107,6 +114,18 @@ the folder. Each image keeps its zoom and position while the viewer is
 open, so going back to one puts you where you left it; one you haven't
 seen yet opens at the starting size. The status row shows where you are
 in the folder (`3/17`).
+
+**view.conf.lua** ([template](../../view/view.conf.template.lua)) turns
+off the EXIF rotation, sets the pan step, and rebinds keys by action
+name:
+
+```lua
+config = {
+    auto_orient = true,
+    pan_step = 3,
+    keys = { ["e"] = "rotateClockwise", ["shift+e"] = "rotateCounterClockwise" },
+}
+```
 
 ## gw-agent
 

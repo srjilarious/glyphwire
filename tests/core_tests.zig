@@ -769,6 +769,153 @@ pub fn jpegDimensionsRejectsNonJpegTest(io: std.Io, alloc: std.mem.Allocator) !v
     try testz.expectError(glyphwire.jpegDimensions(&png), glyphwire.ImageError.InvalidJpeg);
 }
 
+/// A 26-byte TIFF block holding one IFD0 entry, `Orientation` =
+/// `value`, in `endian` byte order ("II" little, "MM" big).
+fn fakeExifTiff(endian: std.builtin.Endian, value: u16) [26]u8 {
+    var t: [26]u8 = @splat(0);
+    @memcpy(t[0..2], if (endian == .little) "II" else "MM");
+    std.mem.writeInt(u16, t[2..4], 42, endian);
+    std.mem.writeInt(u32, t[4..8], 8, endian); // IFD0 right after the header
+    std.mem.writeInt(u16, t[8..10], 1, endian); // one entry
+    std.mem.writeInt(u16, t[10..12], 0x0112, endian); // Orientation
+    std.mem.writeInt(u16, t[12..14], 3, endian); // SHORT
+    std.mem.writeInt(u32, t[14..18], 1, endian); // count
+    std.mem.writeInt(u16, t[18..20], value, endian); // value, left-justified
+    return t; // next-IFD offset 0
+}
+
+/// SOI, an APP1 `Exif` segment wrapping `fakeExifTiff`, EOI.
+fn fakeExifJpeg(endian: std.builtin.Endian, value: u16) [40]u8 {
+    var b: [40]u8 = undefined;
+    b[0] = 0xFF;
+    b[1] = 0xD8;
+    b[2] = 0xFF;
+    b[3] = 0xE1;
+    std.mem.writeInt(u16, b[4..6], 34, .big); // 2 + "Exif\0\0" + 26
+    @memcpy(b[6..12], "Exif\x00\x00");
+    b[12..38].* = fakeExifTiff(endian, value);
+    b[38] = 0xFF;
+    b[39] = 0xD9;
+    return b;
+}
+
+/// A PNG signature, a 1x1 IHDR, an `eXIf` chunk, IEND. CRCs are zero:
+/// the reader doesn't check them.
+fn fakeExifPng(value: u16) [83]u8 {
+    var b: [83]u8 = @splat(0);
+    @memcpy(b[0..8], &[_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' });
+    std.mem.writeInt(u32, b[8..12], 13, .big);
+    @memcpy(b[12..16], "IHDR");
+    std.mem.writeInt(u32, b[16..20], 1, .big);
+    std.mem.writeInt(u32, b[20..24], 1, .big);
+    // b[24..29] IHDR's remaining fields, b[29..33] its CRC.
+    std.mem.writeInt(u32, b[33..37], 26, .big);
+    @memcpy(b[37..41], "eXIf");
+    b[41..67].* = fakeExifTiff(.big, value);
+    // b[67..71] CRC, then IEND.
+    @memcpy(b[75..79], "IEND");
+    return b;
+}
+
+pub fn imageOrientationReadsJpegExifEitherByteOrderTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    _ = alloc;
+    const le = fakeExifJpeg(.little, 6);
+    const be = fakeExifJpeg(.big, 8);
+    try testz.expectEqual(glyphwire.imageOrientation(.jpeg, &le), .rotate_90_cw);
+    try testz.expectEqual(glyphwire.imageOrientation(.jpeg, &be), .rotate_90_ccw);
+}
+
+pub fn imageOrientationReadsPngExifChunkTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    _ = alloc;
+    const png = fakeExifPng(3);
+    try testz.expectEqual(glyphwire.imageOrientation(.png, &png), .rotate_180);
+}
+
+/// No EXIF, a value outside 1-8, a truncated block and a format that
+/// can't carry EXIF all read as "no orientation" rather than failing.
+pub fn imageOrientationAbsentOrBrokenIsNullTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    _ = alloc;
+    const plain = fakeJpegBytes(10, 10);
+    try testz.expectTrue(glyphwire.imageOrientation(.jpeg, &plain) == null);
+    const out_of_range = fakeExifJpeg(.little, 9);
+    try testz.expectTrue(glyphwire.imageOrientation(.jpeg, &out_of_range) == null);
+    const whole = fakeExifJpeg(.little, 6);
+    try testz.expectTrue(glyphwire.imageOrientation(.jpeg, whole[0..20]) == null);
+    try testz.expectTrue(glyphwire.imageOrientation(.gif, &whole) == null);
+}
+
+/// `r` / Shift+R arithmetic: four turns come back round, a turn and its
+/// opposite cancel, and a mirrored orientation stays mirrored.
+pub fn imageOrientationRotatedWalksTheGroupTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    _ = alloc;
+    const O = glyphwire.ImageOrientation;
+    try testz.expectEqual(O.normal.rotated(.cw), .rotate_90_cw);
+    try testz.expectEqual(O.normal.rotated(.ccw), .rotate_90_ccw);
+    try testz.expectEqual(O.rotate_90_cw.rotated(.cw), .rotate_180);
+    try testz.expectEqual(O.rotate_90_ccw.rotated(.cw), .normal);
+    try testz.expectEqual(O.mirror_horizontal.rotated(.cw), .transverse);
+    try testz.expectEqual(O.mirror_horizontal.rotated(.ccw), .transpose);
+    var value: u32 = 1;
+    while (value <= 8) : (value += 1) {
+        const o = O.fromExif(value).?;
+        try testz.expectEqual(o.rotated(.cw).rotated(.ccw), o);
+        try testz.expectEqual(o.rotated(.cw).rotated(.cw).rotated(.cw).rotated(.cw), o);
+        try testz.expectEqual(O.fromParts(o.parts()), o);
+    }
+}
+
+/// The corners each orientation maps the displayed top-left to, on a
+/// 4x2 stored image, and the displayed size it gives.
+pub fn imageOrientationSourcePointCornersTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    _ = alloc;
+    const O = glyphwire.ImageOrientation;
+    const Case = struct { o: O, x: f32, y: f32 };
+    const cases = [_]Case{
+        .{ .o = .normal, .x = 0, .y = 0 },
+        .{ .o = .mirror_horizontal, .x = 4, .y = 0 },
+        .{ .o = .rotate_180, .x = 4, .y = 2 },
+        .{ .o = .mirror_vertical, .x = 0, .y = 2 },
+        .{ .o = .transpose, .x = 0, .y = 0 },
+        // Turned clockwise: the stored bottom-left comes to the top-left.
+        .{ .o = .rotate_90_cw, .x = 0, .y = 2 },
+        .{ .o = .transverse, .x = 4, .y = 2 },
+        // Turned counter-clockwise: the stored top-right does.
+        .{ .o = .rotate_90_ccw, .x = 4, .y = 0 },
+    };
+    for (cases) |c| {
+        const p = c.o.sourcePoint(0, 0, 4, 2);
+        try testz.expectEqual(p[0], c.x);
+        try testz.expectEqual(p[1], c.y);
+    }
+    try testz.expectEqual(O.rotate_90_cw.displayedSize(4, 2).width, 2);
+    try testz.expectEqual(O.rotate_90_cw.displayedSize(4, 2).height, 4);
+    try testz.expectEqual(O.rotate_180.displayedSize(4, 2).width, 4);
+}
+
+/// A turned draw lays out over the displayed size: a 24x12 image on its
+/// side covers one cell across and two down, offsets step down the
+/// displayed frame, and each cell records the orientation.
+pub fn layerDrawImageOrientedUsesDisplayedFrameTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var layer = try glyphwire.Layer.init(alloc, 5, 5, 0);
+    defer layer.deinit();
+
+    layer.drawImageOriented(@enumFromInt(1), 0, 0, 3, 3, 24, 12, 12, 12, 1.0, .{}, .rotate_90_ccw);
+
+    try testz.expectEqual(layer.cell(0, 0).style.bg.image.offset_y, 0);
+    try testz.expectEqual(layer.cell(1, 0).style.bg.image.offset_y, 12);
+    try testz.expectEqual(layer.cell(1, 0).style.bg.image.src_right, 12);
+    try testz.expectEqual(layer.cell(1, 0).style.bg.image.src_bottom, 24);
+    try testz.expectEqual(layer.cell(1, 0).style.bg.image.orientation, .rotate_90_ccw);
+    try testz.expectTrue(layer.cell(0, 1).style.bg == .color);
+    try testz.expectTrue(layer.cell(2, 0).style.bg == .color);
+}
+
 /// A BMP with a 40-byte BITMAPINFOHEADER: the 14-byte file header ("BM" +
 /// sizes we don't read), then the DIB header size, then little-endian i32
 /// width and height.

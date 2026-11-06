@@ -48,6 +48,8 @@ pub const DispatchError = error{
     InvalidSpans,
     NotARequest,
     UnknownImage,
+    /// `draw_image`'s `orientation` was outside the EXIF range 1-8.
+    InvalidImageOrientation,
     UnknownIcon,
     UnknownLayer,
     /// A socket connection issued `destroy_layer` for a layer it doesn't
@@ -2893,6 +2895,7 @@ pub const Dispatcher = struct {
                         .scale = img.scale,
                         .src_right = img.src_right,
                         .src_bottom = img.src_bottom,
+                        .orientation = @intFromEnum(img.orientation),
                     },
                     .color, .icon => null,
                 };
@@ -3163,8 +3166,9 @@ pub const Dispatcher = struct {
         const layer = try self.resolveLayer(p.layer);
 
         const info = self.ctx.imageInfo(p.handle) orelse return DispatchError.UnknownImage;
+        const orientation = core.ImageOrientation.fromExif(p.orientation) orelse return DispatchError.InvalidImageOrientation;
         const anchor = resolveAnchor(layer, p.row, p.col);
-        layer.drawImage(
+        layer.drawImageOriented(
             p.handle,
             anchor.row,
             anchor.col,
@@ -3176,6 +3180,7 @@ pub const Dispatcher = struct {
             self.ctx.cell_px_h,
             p.scale,
             .{ .x = p.src_x, .y = p.src_y, .w = p.src_w, .h = p.src_h },
+            orientation,
         );
     }
 

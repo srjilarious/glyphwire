@@ -208,6 +208,7 @@ pub fn Ops(comptime Self: type) type {
                 .src_y = opts.src.y,
                 .src_w = opts.src.w,
                 .src_h = opts.src.h,
+                .orientation = @intFromEnum(opts.orientation),
             });
         }
 

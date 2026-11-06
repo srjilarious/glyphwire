@@ -243,7 +243,10 @@ redraw sent as one `batch` frame.
 ## gw-view
 
 An image viewer: draws an image into the grid inline, or `--interactive`
-for a context of its own with zoom and pan.
+for a context of its own with zoom, pan and rotation. It reads a file's
+EXIF orientation itself and passes it to `draw_image`'s `orientation`, so
+the renderer turns the stored pixels; nothing is decoded client-side.
+`view.conf.lua` holds `auto_orient`, `pan_step` and `keys`.
 
 ## gw-agent
 
