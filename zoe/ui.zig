@@ -48,6 +48,7 @@
 //! returns them to the shell.
 
 const std = @import("std");
+const tabtip = @import("tabtip.zig");
 const glyphwire = @import("glyphwire");
 const ls_icons = @import("applib").icons;
 
@@ -1072,14 +1073,7 @@ pub const Ui = struct {
     /// again afterwards.
     hover_hl: ?syntax.Highlighter = null,
 
-    /// The tab tooltip. `tab_tip_index` is the tab the pointer is resting
-    /// on (only tabs with a file behind them count) in group
-    /// `tab_tip_group`, whether or not its tooltip is up yet; the
-    /// `.tab_tip` timer is when it goes up, armed on the move onto the tab. A keystroke or click takes it down and disarms
-    /// it without forgetting the tab, so it stays down until the pointer
-    /// moves onto another one.
-    tab_tip_index: ?usize = null,
-    tab_tip_group: ?*Group = null,
+    tab_tip: tabtip.State = .{},
     /// `config.file_watch`, after any fallback (`startFileWatch`).
     file_watch: diskwatch.Mode = .poll,
     /// The inotify watcher, under `file_watch = .inotify` only.
@@ -1087,7 +1081,6 @@ pub const Ui = struct {
     /// The last check had to skip the tree (`checkTreeDisk`), so under
     /// inotify the next one is armed without waiting for an event.
     disk_check_retry: bool = false,
-    tab_tip_shown: bool = false,
     /// The context title (`syncTitle`): `zoe` and the focused buffer's
     /// file, which glyphwire-host shows in the window title.
     title: fullscreen.Title = .{},
@@ -1748,7 +1741,7 @@ pub const Ui = struct {
         if (self.shell.isFocused()) return;
         _ = render_ui.closeHover(self);
         completionui.closeCompletion(self);
-        self.dismissTabTip();
+        tabtip.dismiss(self);
         self.shell.focus();
         // The shell takes the caret; what zoe last sent no longer stands.
         self.caret_host = null;
@@ -2535,10 +2528,9 @@ pub const Ui = struct {
         if (self.drop_shown) |d| {
             if (d.layer == g.tabs_layer or d.layer == g.buffer_layer) self.drop_shown = null;
         }
-        if (self.tab_tip_group == g) {
-            self.tab_tip_group = null;
-            self.tab_tip_index = null;
-            self.dismissTabTip();
+        if (self.tab_tip.group == g) {
+            tabtip.dismiss(self);
+            self.tab_tip.forgetGroup(g);
         }
         for (self.group_list.items, 0..) |each, i| {
             if (each == g) {
@@ -2941,7 +2933,7 @@ pub const Ui = struct {
             // gets the chance to reopen it.
             completionui.syncCompletion(self);
             if (self.timers.due(self.io, .completion)) completionui.requestCompletion(self, null, false);
-            if (self.timers.due(self.io, .tab_tip)) self.showTabTip();
+            if (self.timers.due(self.io, .tab_tip)) tabtip.show(self);
             // Disarmed as it fires, so the next turn arms the next one.
             if (self.timers.take(self.io, .disk_check)) {
                 self.checkDisk();
@@ -3090,7 +3082,7 @@ pub const Ui = struct {
                 if (!self.shell.isFocused()) try self.handleMouseDrag(m);
                 // The strip is never under the shell panel, so hovering a
                 // tab works with it open too.
-                self.trackTabHover(m.cell);
+                tabtip.track(self, m.cell);
             },
             // `defer ev.deinit` above frees the button string.
             //
@@ -3211,7 +3203,7 @@ pub const Ui = struct {
                 // it doesn't also leave insert mode on the way out.
                 // The tab tooltip goes the same way, without swallowing
                 // anything: it was never what the keystroke was for.
-                self.dismissTabTip();
+                tabtip.dismiss(self);
                 if (self.hover != null) {
                     _ = render_ui.closeHover(self);
                     if (k.key == .escape) return;
@@ -3508,7 +3500,7 @@ pub const Ui = struct {
         if (ev.pressed) {
             _ = render_ui.closeHover(self);
             completionui.closeCompletion(self);
-            self.dismissTabTip();
+            tabtip.dismiss(self);
         }
         const middle = ev.button == .middle;
         // A right click on a tab copies its file's path; it does nothing
@@ -3844,68 +3836,6 @@ pub const Ui = struct {
             if (g.contains(cell)) return g;
         }
         return null;
-    }
-
-    /// Follows the pointer for the tab tooltip. Moving onto a tab arms its
-    /// tooltip after `tab_tooltip_delay_ms`; moving off one takes it down.
-    /// Moving straight from one tab to the next while a tooltip is up
-    /// shows the next one at once -- the user is already reading paths, so
-    /// making them wait again for each is only slower.
-    ///
-    /// The host has no pointer-left-the-window event, so a pointer that
-    /// leaves the window from the strip leaves the tooltip up until the
-    /// next move, key or click.
-    pub fn trackTabHover(self: *Ui, cell: glyphwire.CellPos) void {
-        var over_group: ?*Group = null;
-        const over: ?usize = blk: {
-            // A drag and the modal popups own the pointer while they last.
-            if (self.drag != null or self.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext_list.isOpen() or self.theme_picker.isOpen() or self.pick.isOpen() or self.grep.isOpen()) break :blk null;
-            const g = self.groupAt(cell) orelse break :blk null;
-            const h = tabAt(g, cell) orelse break :blk null;
-            if (h.index >= g.buffers.items.len) break :blk null;
-            // `[No Name]` has no path to show.
-            if (g.buffers.items[h.index].ed.path == null) break :blk null;
-            over_group = g;
-            break :blk h.index;
-        };
-        if (over == self.tab_tip_index and over_group == self.tab_tip_group) return;
-        const was_shown = self.tab_tip_shown;
-        self.tab_tip_index = over;
-        self.tab_tip_group = over_group;
-        self.timers.disarm(.tab_tip);
-        if (was_shown) {
-            self.tab_tip_shown = false;
-            self.popups.tab_tip.dirty = true;
-        }
-        if (over == null) return;
-        const delay = self.tabTipDelayMs();
-        if (was_shown or delay == 0) {
-            self.showTabTip();
-            return;
-        }
-        self.timers.armIn(self.io, .tab_tip, delay);
-    }
-
-    pub fn tabTipDelayMs(self: *const Ui) i64 {
-        const ms = if (self.hl_config) |cfg| cfg.tab_tooltip_delay_ms else langconf.tab_tooltip_delay_ms_default;
-        return @intFromFloat(ms);
-    }
-
-    pub fn showTabTip(self: *Ui) void {
-        self.timers.disarm(.tab_tip);
-        if (self.tab_tip_index == null) return;
-        self.tab_tip_shown = true;
-        self.popups.tab_tip.dirty = true;
-    }
-
-    /// Takes the tooltip down (or stops it going up) for a key or click. The
-    /// hovered tab is kept, so it doesn't come straight back on the next
-    /// pointer move within the same tab.
-    pub fn dismissTabTip(self: *Ui) void {
-        self.timers.disarm(.tab_tip);
-        if (!self.tab_tip_shown) return;
-        self.tab_tip_shown = false;
-        self.popups.tab_tip.dirty = true;
     }
 
     /// The buffer line whose fold-column cell `cell` is, or null when
@@ -4597,9 +4527,8 @@ pub const Ui = struct {
         self.drag = null;
         _ = render_ui.closeHover(self);
         completionui.closeCompletion(self);
-        self.dismissTabTip();
-        self.tab_tip_group = null;
-        self.tab_tip_index = null;
+        tabtip.dismiss(self);
+        self.tab_tip = .{};
         while (self.group_list.items.len > 1) {
             const g = self.group_list.items[self.group_list.items.len - 1];
             const removed = self.layout.remove(g.id) catch break;
@@ -5946,7 +5875,7 @@ pub const Ui = struct {
 
         _ = render_ui.closeHover(self);
         completionui.closeCompletion(self);
-        self.dismissTabTip();
+        tabtip.dismiss(self);
         try self.popups.applyTheme(c, self.th.panelStyle(), frame_changed);
         if (frame_changed) self.shell.setFrameStyle(self.th.panelStyle());
         try self.finder.setStyle(finderStyle(&self.th));

@@ -30,6 +30,7 @@ const lineedit = @import("applib").lineedit;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const tabtip = @import("tabtip.zig");
 const completionui = @import("completionui.zig");
 const grepglue = @import("grepglue.zig");
 const lspglue = @import("lspglue.zig");
@@ -134,7 +135,7 @@ pub fn render(self: *Ui) !void {
     // With the statusline, which every input repaints, and with the
     // buffer, whose pane it is placed against.
     if (self.status_dirty or focused_buffer_dirty) try self.renderFindBar(&batch);
-    if (self.popups.tab_tip.dirty) try renderTabTip(self, &batch);
+    if (self.popups.tab_tip.dirty) try tabtip.render(self, &batch);
     self.prof.addNet(.paint, t_build, nested_before);
 
     if (self.prof.enabled()) {
@@ -201,7 +202,7 @@ pub fn renderGroup(self: *Ui, batch: *glyphwire.client.Client.Batch, g: *Group) 
         try renderTabs(self, batch);
         // The strip was laid out or scrolled again, and the tooltip
         // hangs from its tab.
-        if (self.tab_tip_shown and self.tab_tip_group == g) self.popups.tab_tip.dirty = true;
+        if (self.tab_tip.shown and self.tab_tip.group == g) self.popups.tab_tip.dirty = true;
     }
     g.buffer_dirty = false;
     g.tabs_dirty = false;
@@ -1057,58 +1058,6 @@ pub fn renderHover(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
 
 pub fn hideHover(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     try self.popups.hover.hide(batch);
-}
-
-/// Draws the tab tooltip, or hides its layer: the hovered buffer's
-/// absolute path with `$HOME` as `~`, on the hover popup's panel,
-/// hanging from the tab (`tabs.tipRect`). A path wider than the window
-/// loses its head rather than its file name (`tabs.clipHead`).
-pub fn renderTabTip(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    const hide = !self.tab_tip_shown or self.tab_tip_index == null;
-    const index = self.tab_tip_index orelse 0;
-    const g = self.tab_tip_group orelse return self.popups.tab_tip.hide(batch);
-    // The buffer list or the strip may have changed under a tooltip
-    // that is still up.
-    if (hide or index >= g.buffers.items.len or index >= g.strip.spans.items.len)
-        return self.popups.tab_tip.hide(batch);
-    const slot = g.buffers.items[index];
-    const abs = lspglue.slotAbs(self, slot) orelse return self.popups.tab_tip.hide(batch);
-
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = homepath.collapseHome(abs, self.environ.get("HOME"), &home_buf);
-
-    // The window's full width: the statusline spans it.
-    const area: tabs.TipArea = .{
-        .strip_row = g.tabs_bounds.row,
-        .strip_col = g.tabs_bounds.col + g.strip.win.left,
-        .scroll = g.strip.scroll,
-        .area_col = self.status_bounds.col,
-        .area_cols = self.status_bounds.cols,
-    };
-    const r = tabs.tipRect(g.strip.spans.items[index], glyphwire.stringWidth(path), area) orelse
-        return self.popups.tab_tip.hide(batch);
-    const clipped = tabs.clipHead(path, r.cols - tabs.tip_chrome_cols);
-
-    try self.popups.tab_tip.place(batch, .{ .row = r.row, .col = r.col, .rows = tabs.tip_rows, .cols = r.cols });
-    // A resize keeps whatever the old cells held, so the corner cells
-    // (which are otherwise never written) are blanked every time.
-    try batch.clear(.{ .layer = self.popups.tab_tip.layer });
-    // Transparent, so the panel is the text's background. Between the
-    // two corner cells, and padded so a shorter path than last time
-    // leaves nothing behind.
-    const spans = [_]glyphwire.client.Client.Span{
-        .{ .text = if (clipped.ellipsis) tabs.tip_ellipsis else "" },
-        .{ .text = clipped.tail },
-    };
-    try batch.writeSpans(&spans, .{
-        .layer = self.popups.tab_tip.layer,
-        .row = 0,
-        .col = 1,
-        .fg = role(.popup_fg),
-        .max_cols = r.cols - tabs.tip_chrome_cols,
-        .pad = true,
-    });
-    try self.popups.tab_tip.show(batch);
 }
 
 /// Closes the popup. Returns whether there was one, so a key can be
