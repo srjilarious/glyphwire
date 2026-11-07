@@ -35,6 +35,10 @@ const Action = @import("actions.zig").Action;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const completionui = @import("completionui.zig");
+const grepglue = @import("grepglue.zig");
+const render_ui = @import("render.zig");
+const treepane = @import("treepane.zig");
 const Slot = ui.Slot;
 const Group = ui.Group;
 
@@ -62,15 +66,15 @@ fn style(self: *Ui, kind: Kind) palette_mod.Style {
 /// Shuts whichever other popup is up and resets the shared one for a new
 /// list of `kind`.
 fn prepare(self: *Ui, kind: Kind) !void {
-    self.cancelFind();
-    _ = self.closeHover();
-    self.closeCompletion();
+    treepane.cancelFind(self);
+    _ = render_ui.closeHover(self);
+    completionui.closeCompletion(self);
     if (self.finder.isOpen()) self.finder.close();
     if (self.palette.isOpen()) self.palette.close();
     if (self.ext_list.isOpen()) self.ext_list.close();
     if (self.theme_picker.isOpen()) self.theme_picker.close();
     if (self.pick.isOpen()) closePick(self);
-    self.closeGrep();
+    grepglue.closeGrep(self);
     // Row ids mean something different in every list: what was picked
     // last time is no ranking for this one.
     self.pick.recent = .{};

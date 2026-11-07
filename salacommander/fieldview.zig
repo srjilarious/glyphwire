@@ -50,4 +50,3 @@ pub fn fieldView(text: []const u8, caret: usize, width: usize) struct { start: u
     }
     return .{ .start = start, .caret_col = lineedit.cellWidth(text[start..caret]) };
 }
-

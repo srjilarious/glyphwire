@@ -201,7 +201,7 @@ pub fn bufferEditCounterBumpsOnRealMutationsOnlyTest(_: std.Io, alloc: std.mem.A
 // ─── Buffer-pane render planning ────────────────────────────────────────
 
 pub fn planBufferRenderShiftsOnPureSubScreenScrollTest(_: std.Io, _: std.mem.Allocator) !void {
-    const plan = zoe.ui.planBufferRender;
+    const plan = zoe.render.planBufferRender;
 
     // Scrolled down 3 lines on a 20-row pane: shift up 3, repaint the
     // bottom 3.
@@ -227,8 +227,8 @@ pub fn planBufferRenderShiftsOnPureSubScreenScrollTest(_: std.Io, _: std.mem.All
 }
 
 pub fn planBufferRenderFallsBackToFullTest(_: std.Io, _: std.mem.Allocator) !void {
-    const plan = zoe.ui.planBufferRender;
-    const S = zoe.ui.BufferRenderState;
+    const plan = zoe.render.planBufferRender;
+    const S = zoe.render.BufferRenderState;
     const expectFull = struct {
         fn f(s: S) !void {
             try testz.expectTrue(plan(s) == .full);
@@ -1472,11 +1472,11 @@ const TestLines = struct {
 };
 
 pub fn layoutRowMapWrapsFromAPartScrolledLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
-    var map: std.ArrayList(zoe.ui.RowView) = .empty;
+    var map: std.ArrayList(zoe.render.RowView) = .empty;
     defer map.deinit(alloc);
     const lines = TestLines{ .lines = &.{ "aaaa bbbb", "x" } };
     // Scrolled one row into the first line.
-    try zoe.ui.layoutRowMap(alloc, &map, lines, 0, 1, 0, 4, 5, true, wrap_opts, &.{});
+    try zoe.render.layoutRowMap(alloc, &map, lines, 0, 1, 0, 4, 5, true, wrap_opts, &.{});
     try testz.expectEqual(map.items.len, 4);
     try testz.expectEqual(map.items[0].line, 0);
     try testz.expectEqual(map.items[0].sub, 1);
@@ -1490,10 +1490,10 @@ pub fn layoutRowMapWrapsFromAPartScrolledLineTest(_: std.Io, alloc: std.mem.Allo
 }
 
 pub fn layoutRowMapUnwrappedIsOneRowPerLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
-    var map: std.ArrayList(zoe.ui.RowView) = .empty;
+    var map: std.ArrayList(zoe.render.RowView) = .empty;
     defer map.deinit(alloc);
     const lines = TestLines{ .lines = &.{ "aaaa bbbb", "x", "y" } };
-    try zoe.ui.layoutRowMap(alloc, &map, lines, 1, 0, 3, 2, 5, false, wrap_opts, &.{});
+    try zoe.render.layoutRowMap(alloc, &map, lines, 1, 0, 3, 2, 5, false, wrap_opts, &.{});
     try testz.expectEqual(map.items.len, 2);
     try testz.expectEqual(map.items[0].line, 1);
     try testz.expectEqual(map.items[1].line, 2);
@@ -1502,13 +1502,13 @@ pub fn layoutRowMapUnwrappedIsOneRowPerLineTest(_: std.Io, alloc: std.mem.Alloca
 }
 
 pub fn rowMapHashSeesARowCountChangeTest(_: std.Io, alloc: std.mem.Allocator) !void {
-    var map: std.ArrayList(zoe.ui.RowView) = .empty;
+    var map: std.ArrayList(zoe.render.RowView) = .empty;
     defer map.deinit(alloc);
-    try zoe.ui.layoutRowMap(alloc, &map, TestLines{ .lines = &.{ "aaaa", "x" } }, 0, 0, 0, 3, 5, true, wrap_opts, &.{});
-    const before = zoe.ui.rowMapHash(map.items);
+    try zoe.render.layoutRowMap(alloc, &map, TestLines{ .lines = &.{ "aaaa", "x" } }, 0, 0, 0, 3, 5, true, wrap_opts, &.{});
+    const before = zoe.render.rowMapHash(map.items);
     // The first line grew a second row, pushing "x" down.
-    try zoe.ui.layoutRowMap(alloc, &map, TestLines{ .lines = &.{ "aaaa bb", "x" } }, 0, 0, 0, 3, 5, true, wrap_opts, &.{});
-    try testz.expectNotEqual(zoe.ui.rowMapHash(map.items), before);
+    try zoe.render.layoutRowMap(alloc, &map, TestLines{ .lines = &.{ "aaaa bb", "x" } }, 0, 0, 0, 3, 5, true, wrap_opts, &.{});
+    try testz.expectNotEqual(zoe.render.rowMapHash(map.items), before);
 }
 
 pub fn insertTabExpandsToTheNextStopTest(_: std.Io, alloc: std.mem.Allocator) !void {
@@ -1818,26 +1818,26 @@ pub fn treeSearchSurvivesThePrintableKeyEdgeTest(_: std.Io, _: std.mem.Allocator
     // search; a letter must not, or the `key` half of a keystroke kills
     // the search the `text` half was about to extend -- which is exactly
     // what made typing in the tree search nothing.
-    try testz.expectFalse(zoe.Ui.endsTreeSearch(.s));
-    try testz.expectFalse(zoe.Ui.endsTreeSearch(.f));
-    try testz.expectFalse(zoe.Ui.endsTreeSearch(.slash));
-    try testz.expectFalse(zoe.Ui.endsTreeSearch(.tab));
-    try testz.expectFalse(zoe.Ui.endsTreeSearch(.backspace));
+    try testz.expectFalse(zoe.treepane.endsTreeSearch(.s));
+    try testz.expectFalse(zoe.treepane.endsTreeSearch(.f));
+    try testz.expectFalse(zoe.treepane.endsTreeSearch(.slash));
+    try testz.expectFalse(zoe.treepane.endsTreeSearch(.tab));
+    try testz.expectFalse(zoe.treepane.endsTreeSearch(.backspace));
     // Escape belongs to the search itself while one is up, and has
     // nothing to cancel when none is.
-    try testz.expectFalse(zoe.Ui.endsTreeSearch(.escape));
+    try testz.expectFalse(zoe.treepane.endsTreeSearch(.escape));
 
-    try testz.expectTrue(zoe.Ui.endsTreeSearch(.down));
-    try testz.expectTrue(zoe.Ui.endsTreeSearch(.up));
-    try testz.expectTrue(zoe.Ui.endsTreeSearch(.page_up));
-    try testz.expectTrue(zoe.Ui.endsTreeSearch(.page_down));
-    try testz.expectTrue(zoe.Ui.endsTreeSearch(.home));
-    try testz.expectTrue(zoe.Ui.endsTreeSearch(.end));
-    try testz.expectTrue(zoe.Ui.endsTreeSearch(.enter));
+    try testz.expectTrue(zoe.treepane.endsTreeSearch(.down));
+    try testz.expectTrue(zoe.treepane.endsTreeSearch(.up));
+    try testz.expectTrue(zoe.treepane.endsTreeSearch(.page_up));
+    try testz.expectTrue(zoe.treepane.endsTreeSearch(.page_down));
+    try testz.expectTrue(zoe.treepane.endsTreeSearch(.home));
+    try testz.expectTrue(zoe.treepane.endsTreeSearch(.end));
+    try testz.expectTrue(zoe.treepane.endsTreeSearch(.enter));
 }
 
 pub fn treeScrollKeepsTheCursorClearOfBothEdgesTest(_: std.Io, _: std.mem.Allocator) !void {
-    const top = zoe.Ui.treeScrollTop;
+    const top = zoe.treepane.treeScrollTop;
     // A 10-row pane over a 100-entry listing, 3 rows of margin.
 
     // At the very top there is nothing to scroll away, margin or not.
@@ -2215,31 +2215,31 @@ pub fn focusDirectionReadsHjklAndArrowsTest(_: std.Io, _: std.mem.Allocator) !vo
 
 pub fn gutterWidthFloorsAtThreeDigitsTest(_: std.Io, _: std.mem.Allocator) !void {
     // Off means no gutter at all.
-    try testz.expectEqual(zoe.ui.gutterWidthFor(.off, 9999), 0);
+    try testz.expectEqual(zoe.render.gutterWidthFor(.off, 9999), 0);
     // 1..999 lines: three digit cells plus a separator space.
-    try testz.expectEqual(zoe.ui.gutterWidthFor(.absolute, 1), 4);
-    try testz.expectEqual(zoe.ui.gutterWidthFor(.absolute, 999), 4);
+    try testz.expectEqual(zoe.render.gutterWidthFor(.absolute, 1), 4);
+    try testz.expectEqual(zoe.render.gutterWidthFor(.absolute, 999), 4);
     // A fourth (then fifth) digit widens it a column at a time.
-    try testz.expectEqual(zoe.ui.gutterWidthFor(.absolute, 1000), 5);
-    try testz.expectEqual(zoe.ui.gutterWidthFor(.relative, 12345), 6);
+    try testz.expectEqual(zoe.render.gutterWidthFor(.absolute, 1000), 5);
+    try testz.expectEqual(zoe.render.gutterWidthFor(.relative, 12345), 6);
 }
 
 pub fn gutterCellTextRightAlignsAbsoluteNumbersTest(_: std.Io, _: std.mem.Allocator) !void {
     var buf: [32]u8 = undefined;
     // Width 4 = three digit cells + one separator. Line 0 shows "1".
-    try testz.expectEqualStr(zoe.ui.gutterCellText(&buf, .absolute, 4, 0, 0, false), "  1 ");
-    try testz.expectEqualStr(zoe.ui.gutterCellText(&buf, .absolute, 4, 41, 0, false), " 42 ");
+    try testz.expectEqualStr(zoe.render.gutterCellText(&buf, .absolute, 4, 0, 0, false), "  1 ");
+    try testz.expectEqualStr(zoe.render.gutterCellText(&buf, .absolute, 4, 41, 0, false), " 42 ");
     // Past the last buffer line: a blank cell, like the space beside vim's `~`.
-    try testz.expectEqualStr(zoe.ui.gutterCellText(&buf, .absolute, 4, 100, 0, true), "    ");
+    try testz.expectEqualStr(zoe.render.gutterCellText(&buf, .absolute, 4, 100, 0, true), "    ");
 }
 
 pub fn gutterCellTextRelativeKeepsTheCaretLineAbsoluteTest(_: std.Io, _: std.mem.Allocator) !void {
     var buf: [32]u8 = undefined;
     // The caret's own row (distance 0) shows its absolute number...
-    try testz.expectEqualStr(zoe.ui.gutterCellText(&buf, .relative, 4, 10, 0, false), " 11 ");
+    try testz.expectEqualStr(zoe.render.gutterCellText(&buf, .relative, 4, 10, 0, false), " 11 ");
     // ...every other row shows its distance from the caret.
-    try testz.expectEqualStr(zoe.ui.gutterCellText(&buf, .relative, 4, 7, 3, false), "  3 ");
-    try testz.expectEqualStr(zoe.ui.gutterCellText(&buf, .relative, 4, 13, 3, false), "  3 ");
+    try testz.expectEqualStr(zoe.render.gutterCellText(&buf, .relative, 4, 7, 3, false), "  3 ");
+    try testz.expectEqualStr(zoe.render.gutterCellText(&buf, .relative, 4, 13, 3, false), "  3 ");
 }
 
 // ─── Syntax highlighting (tree-sitter) ──────────────────────────────────
@@ -5854,9 +5854,9 @@ pub fn hoverRowsWrapAndKeepIndentTest(_: std.Io, alloc: std.mem.Allocator) !void
     );
     defer doc.deinit();
 
-    var rows: std.ArrayList(zoe.ui.HoverRow) = .empty;
+    var rows: std.ArrayList(zoe.render.HoverRow) = .empty;
     defer rows.deinit(alloc);
-    try zoe.ui.wrapHover(alloc, &doc, 24, &rows);
+    try zoe.render.wrapHover(alloc, &doc, 24, &rows);
 
     const text = doc.lines[0].text;
     try testz.expectTrue(rows.items.len >= 2);
@@ -5886,7 +5886,7 @@ pub fn hoverColorRunsFillGapsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var runs: std.ArrayList(@import("glyphwire").client.Client.Span) = .empty;
     defer runs.deinit(alloc);
     // A window that starts mid-gap and ends mid-span.
-    try zoe.ui.colorRuns(alloc, text, &spans, 3, 15, plain, &runs);
+    try zoe.render.colorRuns(alloc, text, &spans, 3, 15, plain, &runs);
 
     try testz.expectEqual(runs.items.len, 4);
     try testz.expectEqualStr("f(a: ", runs.items[0].text);
@@ -7301,16 +7301,16 @@ pub fn foldVisibleLineArithmeticTest(_: std.Io, _: std.mem.Allocator) !void {
 }
 
 pub fn layoutRowMapSkipsHiddenLinesTest(_: std.Io, alloc: std.mem.Allocator) !void {
-    var map: std.ArrayList(zoe.ui.RowView) = .empty;
+    var map: std.ArrayList(zoe.render.RowView) = .empty;
     defer map.deinit(alloc);
     const lines = TestLines{ .lines = &.{ "a {", "  b", "  c", "}", "d" } };
     const hidden = [_]zoe.fold.Range{.{ .first = 1, .last = 2 }};
-    try zoe.ui.layoutRowMap(alloc, &map, lines, 0, 0, 0, 3, 5, false, wrap_opts, &hidden);
+    try zoe.render.layoutRowMap(alloc, &map, lines, 0, 0, 0, 3, 5, false, wrap_opts, &hidden);
     try testz.expectEqual(map.items[0].line, 0);
     try testz.expectEqual(map.items[1].line, 3);
     try testz.expectEqual(map.items[2].line, 4);
 
-    try zoe.ui.layoutRowMap(alloc, &map, lines, 0, 0, 0, 3, 5, true, wrap_opts, &hidden);
+    try zoe.render.layoutRowMap(alloc, &map, lines, 0, 0, 0, 3, 5, true, wrap_opts, &hidden);
     try testz.expectEqual(map.items[1].line, 3);
 }
 

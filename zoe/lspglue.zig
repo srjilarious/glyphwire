@@ -16,6 +16,8 @@ const buffer_mod = @import("buffer.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const completionui = @import("completionui.zig");
+const syntaxglue = @import("syntaxglue.zig");
 const Slot = ui.Slot;
 const Tree = ui.Tree;
 const lsp_change_debounce_ms = ui.lsp_change_debounce_ms;
@@ -51,7 +53,7 @@ pub fn startLsp(self: *Ui, folders: []const Tree.RootSpec, environ: *const std.p
     self.signs = true;
 }
 
-/// The grammar name for `slot`'s language (`Ui.languageOf`, so one picked
+/// The grammar name for `slot`'s language (`syntaxglue.languageOf`, so one picked
 /// by hand counts), which doubles as the key servers are registered
 /// under. Null for a scratch buffer, which no server can open, and when
 /// nothing claims the file -- the same answer that turns highlighting
@@ -59,7 +61,7 @@ pub fn startLsp(self: *Ui, folders: []const Tree.RootSpec, environ: *const std.p
 pub fn lspGrammarFor(self: *Ui, slot: *Slot) ?[]const u8 {
     if (self.grammars == null) return null;
     if (slot.ed.path == null) return null;
-    return self.languageOf(slot);
+    return syntaxglue.languageOf(self, slot);
 }
 
 /// Tells every server that serves this buffer's language about it.
@@ -68,9 +70,9 @@ pub fn lspGrammarFor(self: *Ui, slot: *Slot) ?[]const u8 {
 pub fn lspDidOpen(self: *Ui, slot: *Slot) void {
     const pool = if (self.lsp_pool) |*p| p else return;
     if (slot.doc.lsp_opened) return;
-    const grammar = self.lspGrammarFor(slot) orelse return;
+    const grammar = lspGrammarFor(self, slot) orelse return;
 
-    const abs = self.slotAbs(slot) orelse return;
+    const abs = slotAbs(self, slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
     const text = slot.ed.buf.text(self.alloc) catch return;
@@ -93,9 +95,9 @@ pub fn lspDidOpen(self: *Ui, slot: *Slot) void {
 pub fn lspDidClose(self: *Ui, slot: *Slot) void {
     const pool = if (self.lsp_pool) |*p| p else return;
     if (!slot.doc.lsp_opened) return;
-    const grammar = self.lspGrammarFor(slot) orelse return;
+    const grammar = lspGrammarFor(self, slot) orelse return;
 
-    const abs = self.slotAbs(slot) orelse return;
+    const abs = slotAbs(self, slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
 
@@ -113,11 +115,11 @@ pub fn lspDidSave(self: *Ui, slot: *Slot) void {
     // A `:w <newname>` makes this a file the servers have never seen;
     // announce it rather than saving under a name they don't know.
     if (!slot.doc.lsp_opened) {
-        self.lspDidOpen(slot);
+        lspDidOpen(self, slot);
         return;
     }
-    const grammar = self.lspGrammarFor(slot) orelse return;
-    const abs = self.slotAbs(slot) orelse return;
+    const grammar = lspGrammarFor(self, slot) orelse return;
+    const abs = slotAbs(self, slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
 
@@ -155,8 +157,8 @@ fn lspFlushChangeFor(self: *Ui, slot: *Slot) void {
     if (!slot.doc.lsp_opened) return;
     if (slot.ed.buf.edits == slot.doc.lsp_sent_edits) return;
 
-    const grammar = self.lspGrammarFor(slot) orelse return;
-    const abs = self.slotAbs(slot) orelse return;
+    const grammar = lspGrammarFor(self, slot) orelse return;
+    const abs = slotAbs(self, slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
     const text = slot.ed.buf.text(self.alloc) catch return;
@@ -211,28 +213,28 @@ pub fn invalidateAbs(self: *Ui, slot: *Slot) void {
 /// happened to wake us.
 pub fn drainLsp(self: *Ui) void {
     const pool = if (self.lsp_pool) |*p| p else return;
-    while (pool.nextEvent() catch null) |ev| self.handleLspEvent(ev);
+    while (pool.nextEvent() catch null) |ev| handleLspEvent(self, ev);
     // After the replies, so one that landed just inside its deadline
     // counts as answered rather than timed out.
     const now = lsp.nowMs(self.io);
-    while (pool.expire(now)) |ev| self.handleLspEvent(ev);
+    while (pool.expire(now)) |ev| handleLspEvent(self, ev);
 }
 
 pub fn handleLspEvent(self: *Ui, ev: lsp.Event) void {
     var e = ev;
     defer e.deinit(self.alloc);
     switch (e) {
-        .diagnostics => |d| self.applyDiagnostics(d.path, d.server, d.items),
-        .hover => |h| self.applyHover(h.request_id, h.text),
-        .definition => |d| self.applyDefinition(d.request_id, d.target),
+        .diagnostics => |d| applyDiagnostics(self, d.path, d.server, d.items),
+        .hover => |h| applyHover(self, h.request_id, h.text),
+        .definition => |d| applyDefinition(self, d.request_id, d.target),
         .completion => |*c| {
             // The items move into the popup rather than being copied:
             // a completion list can run to thousands of entries.
             const items = c.items;
             c.items = &.{};
-            self.applyCompletion(c.request_id, c.server, items, c.incomplete);
+            completionui.applyCompletion(self, c.request_id, c.server, items, c.incomplete);
         },
-        .timed_out => |t| self.applyTimeout(t.request_id, t.server, t.kind),
+        .timed_out => |t| applyTimeout(self, t.request_id, t.server, t.kind),
         .died => |d| {
             // Its marks will never be refreshed again, so they go
             // rather than growing stale on screen.
@@ -278,11 +280,11 @@ pub fn applyDiagnostics(self: *Ui, path: []const u8, server: []const u8, items: 
     // any file in the project, including ones zoe has never opened;
     // those are stored unconverted (nothing paints them) rather than
     // dropped, so `:diag` could list them later.
-    const slot: ?*Slot = self.slotForPath(path);
+    const slot: ?*Slot = slotForPath(self, path);
     if (slot) |sl| {
         for (items) |*d| {
-            d.range.start.character = self.byteColumn(sl, d.range.start, enc);
-            d.range.end.character = self.byteColumn(sl, d.range.end, enc);
+            d.range.start.character = byteColumn(self, sl, d.range.start, enc);
+            d.range.end.character = byteColumn(self, sl, d.range.end, enc);
         }
     }
 
@@ -311,7 +313,7 @@ pub fn byteColumn(self: *Ui, slot: *Slot, pos: lsp.Position, enc: lsp.PositionEn
 pub fn slotForPath(self: *Ui, abs: []const u8) ?*Slot {
     for (self.group_list.items) |g| {
         for (g.buffers.items) |slot| {
-            const slot_abs = self.slotAbs(slot) orelse continue;
+            const slot_abs = slotAbs(self, slot) orelse continue;
             if (std.mem.eql(u8, slot_abs, abs)) return slot;
         }
     }
@@ -330,14 +332,14 @@ pub fn requestLsp(self: *Ui, kind: lsp.RequestKind) void {
         self.status_dirty = true;
         return;
     };
-    const grammar = self.lspGrammarFor(self.buf) orelse return;
-    const abs = self.slotAbs(self.buf) orelse return;
+    const grammar = lspGrammarFor(self, self.buf) orelse return;
+    const abs = slotAbs(self, self.buf) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
 
     // Anything typed since the last sync would make the server answer
     // about text that is no longer there.
-    self.lspFlushChange();
+    lspFlushChange(self);
 
     const cursor = self.buf.ed.pos();
     // Why nothing could answer, for the message below. "No server" and
@@ -401,7 +403,7 @@ pub fn applyHover(self: *Ui, request_id: i64, text: ?[]const u8) void {
         self.status_dirty = true;
         return;
     }
-    const spans = self.highlightHoverBlocks(&doc) catch {
+    const spans = highlightHoverBlocks(self, &doc) catch {
         doc.deinit();
         return;
     };
@@ -479,7 +481,7 @@ pub fn applyDefinition(self: *Ui, request_id: i64, target: ?lsp.Location) void {
     // way the target is the range's *start*: a definition's range covers
     // the whole declaration, and landing on its first character is what
     // every editor does.
-    const same = if (self.slotAbs(self.buf)) |abs|
+    const same = if (slotAbs(self, self.buf)) |abs|
         std.mem.eql(u8, abs, loc.path)
     else
         false;
@@ -498,7 +500,7 @@ pub fn applyDefinition(self: *Ui, request_id: i64, target: ?lsp.Location) void {
 /// does. A buffer with no diagnostics says so rather than moving the
 /// cursor to nowhere.
 pub fn stepDiagnostic(self: *Ui, forward: bool) void {
-    const abs = self.slotAbs(self.buf) orelse return;
+    const abs = slotAbs(self, self.buf) orelse return;
 
     const cursor = self.buf.ed.pos();
     const dir: diag.Direction = if (forward) .next else .prev;
@@ -523,7 +525,7 @@ pub fn lspStatus(self: *Ui, arg: ?[]const u8) void {
     };
     if (arg) |a| {
         if (std.mem.eql(u8, a, "restart")) {
-            self.restartLsp();
+            restartLsp(self);
             return;
         }
         self.buf.ed.setStatus("LSP: unknown argument \"{s}\" (try :lsp restart)", .{a});
@@ -566,9 +568,9 @@ pub fn restartLsp(self: *Ui) void {
     var specs: std.ArrayList(Tree.RootSpec) = .empty;
     defer specs.deinit(self.alloc);
     for (self.tree.roots.items) |r| specs.append(self.alloc, .{ .path = r.path, .name = r.name }) catch return;
-    self.startLsp(specs.items, self.environ);
+    startLsp(self, specs.items, self.environ);
     for (self.group_list.items) |g| {
-        for (g.buffers.items) |slot| self.lspDidOpen(slot);
+        for (g.buffers.items) |slot| lspDidOpen(self, slot);
         // The sign column's marks went with the old store.
         g.markRedraw();
     }
@@ -581,7 +583,7 @@ pub fn restartLsp(self: *Ui) void {
 /// this deserves is the finder's job and a later slice.
 pub fn diagList(self: *Ui) void {
     self.status_dirty = true;
-    const abs = self.slotAbs(self.buf) orelse return;
+    const abs = slotAbs(self, self.buf) orelse return;
 
     const c = self.diags.counts(abs);
     if (c.errors == 0 and c.warnings == 0) {

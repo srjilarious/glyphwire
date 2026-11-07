@@ -30,6 +30,11 @@ const lineedit = @import("applib").lineedit;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const completionui = @import("completionui.zig");
+const grepglue = @import("grepglue.zig");
+const lspglue = @import("lspglue.zig");
+const syntaxglue = @import("syntaxglue.zig");
+const treepane = @import("treepane.zig");
 const Bounds = ui.Bounds;
 const Document = @import("document.zig").Document;
 const Color = ui.Color;
@@ -70,18 +75,18 @@ pub fn render(self: *Ui) !void {
     const focused_buffer_dirty = self.grp.buffer_dirty;
     for (self.group_list.items) |g| {
         if (!g.buffer_dirty and !g.tabs_dirty) continue;
-        try self.renderGroup(&batch, g);
+        try renderGroup(self, &batch, g);
     }
     if (self.tree_visible) switch (self.tree_dirty) {
         .none => {},
-        .selection => try self.renderTreeSelection(&batch),
-        .full => try self.renderTree(&batch),
+        .selection => try renderTreeSelection(self, &batch),
+        .full => try renderTree(self, &batch),
     };
     // A keystroke in the sidebar's name field: its row and nothing
     // else, unless the whole listing was just written anyway.
     if (self.tree_visible and self.tree_edit_dirty and self.tree_dirty != .full)
-        try self.renderTreeEditRow(&batch, self.treeContentCols());
-    if (self.status_dirty) try self.renderStatus(&batch);
+        try renderTreeEditRow(self, &batch, treepane.treeContentCols(self));
+    if (self.status_dirty) try renderStatus(self, &batch);
     // Last in the frame, as they are last in the compositing order. The
     // hover popup after the finder: both float, and a hover raised while
     // the finder is open is the newer of the two.
@@ -115,13 +120,13 @@ pub fn render(self: *Ui) !void {
     // wants the room.
     if (self.grep.dirty) {
         const w = self.winSize();
-        try self.grep.render(&batch, .{ .cols = w.cols, .rows = w.rows }, self.grepHighlighting());
+        try self.grep.render(&batch, .{ .cols = w.cols, .rows = w.rows }, grepglue.grepHighlighting(self));
     }
-    if (self.popups.hover.dirty) try self.renderHover(&batch);
+    if (self.popups.hover.dirty) try renderHover(self, &batch);
     // Placed against the word being typed, so it follows a buffer
     // repaint (a scroll, a wrap) as well as its own changes.
     if (self.popups.completion.dirty or (self.completion != null and focused_buffer_dirty))
-        try self.renderCompletion(&batch);
+        try completionui.renderCompletion(self, &batch);
     if (self.popups.path_menu.dirty or self.cmdline.completer.changed) {
         const sb = self.status_bounds;
         try self.cmdline.renderMenu(&batch, &self.popups.path_menu, .{ .row = sb.row, .col = sb.col, .cols = sb.cols }, self.buf.ed.cmdline.text());
@@ -129,7 +134,7 @@ pub fn render(self: *Ui) !void {
     // With the statusline, which every input repaints, and with the
     // buffer, whose pane it is placed against.
     if (self.status_dirty or focused_buffer_dirty) try self.renderFindBar(&batch);
-    if (self.popups.tab_tip.dirty) try self.renderTabTip(&batch);
+    if (self.popups.tab_tip.dirty) try renderTabTip(self, &batch);
     self.prof.addNet(.paint, t_build, nested_before);
 
     if (self.prof.enabled()) {
@@ -159,7 +164,7 @@ pub fn render(self: *Ui) !void {
 /// single-layer one. A new popup in `Popups` is covered without an edit
 /// here.
 pub fn anyDirty(self: *const Ui) bool {
-    return self.anyGroupDirty() or self.tree_dirty != .none or self.status_dirty or
+    return anyGroupDirty(self) or self.tree_dirty != .none or self.status_dirty or
         self.tree_edit_dirty or self.tree_scroll_pending != null or
         self.finder.dirty or self.palette.dirty or self.ext_list.dirty or self.theme_picker.dirty or
         self.pick.dirty or self.grep.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
@@ -191,9 +196,9 @@ pub fn renderGroup(self: *Ui, batch: *glyphwire.client.Client.Batch, g: *Group) 
         self.render_focused = true;
     }
 
-    if (g.buffer_dirty) try self.renderBuffer(batch);
+    if (g.buffer_dirty) try renderBuffer(self, batch);
     if (g.tabs_dirty) {
-        try self.renderTabs(batch);
+        try renderTabs(self, batch);
         // The strip was laid out or scrolled again, and the tooltip
         // hangs from its tab.
         if (self.tab_tip_shown and self.tab_tip_group == g) self.popups.tab_tip.dirty = true;
@@ -246,11 +251,11 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // A fold opening or closing moves every row below it, which no row
     // shift or caret-row repaint can express.
     if (self.buf.ed.buf.folds_gen != self.buf.prev_folds_gen) self.buf.full_redraw = true;
-    self.scrollBufferToCursor();
-    try self.syncBufferScrollbar(batch);
+    scrollBufferToCursor(self);
+    try syncBufferScrollbar(self, batch);
     // What every screen row shows this frame; all the row painters
     // below read it.
-    try self.layoutRows();
+    try layoutRows(self);
     const row_hash = rowMapHash(self.row_map.items);
 
     // A fresh edit (or the first parse after choosing a language)
@@ -262,7 +267,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         if (h.languageSet() and self.buf.ed.buf.edits != self.buf.doc.hl_edits) {
             const t_parse = self.prof.now();
             defer self.prof.add(.parse, t_parse);
-            localized = self.syncHighlight(h) catch blk: {
+            localized = syncHighlight(self, h) catch blk: {
                 self.buf.full_redraw = true;
                 break :blk false;
             };
@@ -272,7 +277,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     }
     // Every row this frame paints reads its colours from the cache;
     // fill in the visible lines it is missing first, a run at a time.
-    self.fillSpanCache();
+    fillSpanCache(self);
 
     const cursor = self.buf.ed.pos();
     const scrolled = self.buf.top_line != self.buf.prev_top_line or
@@ -302,7 +307,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     var prev_top = self.buf.prev_top_line;
     var top = self.buf.top_line;
     if (by_rows and scrolled and !edited and !self.buf.full_redraw) {
-        if (self.wrappedScrollDelta(b.rows)) |d| {
+        if (wrappedScrollDelta(self, b.rows)) |d| {
             prev_top = b.rows;
             top = @intCast(@as(i64, @intCast(b.rows)) + d);
         } else self.buf.full_redraw = true;
@@ -313,9 +318,9 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         // right everywhere except the rows the caret left and
         // landed on. Repaint just those -- no per-row syntax pass
         // over the whole viewport.
-        try self.repaintCaretRows(batch, cursor.line);
+        try repaintCaretRows(self, batch, cursor.line);
     } else if (localized and !self.buf.full_redraw and !scrolled) {
-        try self.renderChangedRows(batch, cursor.line);
+        try renderChangedRows(self, batch, cursor.line);
     } else plan: switch (planBufferRender(.{
         .prev_top = prev_top,
         .top = top,
@@ -327,7 +332,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         .force_full = self.buf.full_redraw,
     })) {
         .full => {
-            try self.renderBufferRows(batch, 0, b.rows);
+            try renderBufferRows(self, batch, 0, b.rows);
             repainted_full = true;
             break :plan;
         },
@@ -335,7 +340,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             // The scrolled-past rows are still valid where they land;
             // only the newly-uncovered band at one edge needs drawing.
             try batch.moveContent(self.grp.buffer_layer, null, null, s.count, s.dir);
-            try self.renderBufferRows(batch, s.exposed_lo, s.exposed_hi);
+            try renderBufferRows(self, batch, s.exposed_lo, s.exposed_hi);
 
             // The caret is drawn as an inverted cell over its row;
             // repaint the row it left (to clear that cell) and the row
@@ -343,7 +348,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             for (self.row_map.items, 0..) |rv, r| {
                 if (rv.line != self.buf.prev_cursor_line and rv.line != cursor.line) continue;
                 if (r >= s.exposed_lo and r < s.exposed_hi) continue;
-                try self.renderBufferRow(batch, r);
+                try renderBufferRow(self, batch, r);
             }
         },
     }
@@ -351,7 +356,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // The rows the selection change covers, wherever the paths above
     // left them (a shift moved them along; the caret rows are
     // already fresh, which a second paint of costs nothing but bytes).
-    if (sel_changed and !repainted_full) try self.repaintSelectionChange(batch, self.buf.prev_sel, sel, cursor.line);
+    if (sel_changed and !repainted_full) try repaintSelectionChange(self, batch, self.buf.prev_sel, sel, cursor.line);
 
     // The line-number gutter. Every text path above repainted it for
     // the rows it drew. A `move_content` scroll slides the old numbers
@@ -360,11 +365,11 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // caret's highlighted number rode along with it and was repainted
     // above. Only `.relative` numbers go stale: a scroll or a caret
     // move changes every row's distance. Repaint the whole gutter then.
-    if (self.gutterWidth() > 0 and self.buf.ed.line_numbers == .relative and
+    if (gutterWidth(self) > 0 and self.buf.ed.line_numbers == .relative and
         (scrolled or cursor.line != self.buf.prev_cursor_line))
     {
         var r: usize = 0;
-        while (r < b.rows) : (r += 1) try self.renderGutterCell(batch, r);
+        while (r < b.rows) : (r += 1) try renderGutterCell(self, batch, r);
     }
 
     // The caret is a block drawn as one inverted cell, on top of the
@@ -378,14 +383,14 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     //
     // Only the group with the keyboard has a caret at all.
     if (self.render_focused) {
-        if (try self.caretCell(cursor.line)) |at| {
+        if (try caretCell(self, cursor.line)) |at| {
             const row = at.row;
             const col = at.col;
             self.caret_at = .{ .row = row, .left = at.left };
             if (self.caretShape() != null) {
                 try batch.setCursor(row, col, .{ .layer = self.grp.buffer_layer });
             } else {
-                const under = try self.cursorGrapheme();
+                const under = try cursorGrapheme(self);
                 defer self.alloc.free(under);
                 try writeAt(batch, self.grp.buffer_layer, row, col, under, role(.cursor_fg), role(.cursor_bg));
             }
@@ -410,8 +415,8 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
 /// that fills its last row exactly is held on that row's last cell
 /// rather than dropped.
 pub fn caretCell(self: *Ui, line: usize) !?struct { row: usize, col: usize, left: usize } {
-    const dcol = try self.cursorDisplayCol();
-    const cols = self.textCols();
+    const dcol = try cursorDisplayCol(self);
+    const cols = textCols(self);
     for (self.row_map.items, 0..) |rv, r| {
         if (rv.line != line) continue;
         if (dcol < rv.left) continue;
@@ -421,7 +426,7 @@ pub fn caretCell(self: *Ui, line: usize) !?struct { row: usize, col: usize, left
             if (!self.buf.ed.wrap or cols == 0) return null;
             rel = cols - 1;
         }
-        return .{ .row = r, .col = self.gutterWidth() + rel, .left = rv.left };
+        return .{ .row = r, .col = gutterWidth(self) + rel, .left = rv.left };
     }
     return null;
 }
@@ -451,7 +456,7 @@ pub fn repaintSelectionChange(
         for (self.row_map.items, 0..) |rv, r| {
             if (rv.line < first or rv.line > last) continue;
             if (rv.line == cursor_line or rv.line == self.buf.prev_cursor_line) continue;
-            try self.renderBufferRow(batch, r);
+            try renderBufferRow(self, batch, r);
         }
     }
 }
@@ -463,7 +468,7 @@ pub fn repaintSelectionChange(
 pub fn repaintCaretRows(self: *Ui, batch: *glyphwire.client.Client.Batch, cursor_line: usize) !void {
     for (self.row_map.items, 0..) |rv, r| {
         if (rv.line == self.buf.prev_cursor_line or rv.line == cursor_line)
-            try self.renderBufferRow(batch, r);
+            try renderBufferRow(self, batch, r);
     }
 }
 
@@ -489,7 +494,7 @@ pub fn syncHighlight(self: *Ui, h: *syntax.Highlighter) !bool {
     if (!h.ready() or h.parsing() or journal == null or journal.?.len == 0) {
         const text = try buf.text(self.alloc);
         defer self.alloc.free(text);
-        _ = try h.beginParse(text, self.parsePrefixEnd(), self.parseBudget(first_parse_budget_ms));
+        _ = try h.beginParse(text, parsePrefixEnd(self), parseBudget(self, first_parse_budget_ms));
         self.buf.full_redraw = true;
         return false;
     }
@@ -533,7 +538,7 @@ pub fn syncHighlight(self: *Ui, h: *syntax.Highlighter) !bool {
     // Union: every directly-edited line, plus every line overlapping
     // a range tree-sitter flagged as structurally changed.
     for (edits) |e| {
-        try self.addDirtyLine(e.start_point.line);
+        try addDirtyLine(self, e.start_point.line);
     }
     for (self.hl_changed.items) |cr| {
         const lo = buf.lineAt(cr.start);
@@ -543,7 +548,7 @@ pub fn syncHighlight(self: *Ui, h: *syntax.Highlighter) !bool {
             return false;
         }
         var line = lo;
-        while (line <= hi) : (line += 1) try self.addDirtyLine(line);
+        while (line <= hi) : (line += 1) try addDirtyLine(self, line);
         if (self.hl_dirty_lines.items.len > self.grp.buffer_bounds.rows) {
             self.buf.full_redraw = true;
             return false;
@@ -586,8 +591,8 @@ pub fn stepHighlight(self: *Ui) void {
         for (g.buffers.items) |slot| {
             const h = if (slot.doc.hl) |*x| x else continue;
             if (!h.parsing()) continue;
-            const progress = h.continueParse(self.parseBudget(parse_slice_ms)) catch .done;
-            if (progress == .done) self.repaintViewsOf(slot.doc);
+            const progress = h.continueParse(parseBudget(self, parse_slice_ms)) catch .done;
+            if (progress == .done) repaintViewsOf(self, slot.doc);
         }
     }
 }
@@ -616,11 +621,11 @@ pub fn addDirtyLine(self: *Ui, line: usize) !void {
 /// as it was. `renderBuffer`'s caret pass runs afterwards.
 pub fn renderChangedRows(self: *Ui, batch: *glyphwire.client.Client.Batch, cursor_line: usize) !void {
     for (self.row_map.items, 0..) |rv, r| {
-        if (self.dirtyLineListed(rv.line) or rv.line == self.buf.prev_cursor_line or rv.line == cursor_line) {
-            try self.renderBufferRow(batch, r);
+        if (dirtyLineListed(self, rv.line) or rv.line == self.buf.prev_cursor_line or rv.line == cursor_line) {
+            try renderBufferRow(self, batch, r);
             // Whether the line above can fold depends on this one's
             // indent, so its fold marker may have just changed too.
-            if (r > 0 and self.foldWidth() > 0) try self.renderGutterCell(batch, r - 1);
+            if (r > 0 and foldWidth(self) > 0) try renderGutterCell(self, batch, r - 1);
         }
     }
 }
@@ -637,7 +642,7 @@ pub fn dirtyLineListed(self: *const Ui, line: usize) bool {
 /// the caret.
 pub fn renderBufferRows(self: *Ui, batch: *glyphwire.client.Client.Batch, from: usize, to: usize) !void {
     var r = from;
-    while (r < to) : (r += 1) try self.renderBufferRow(batch, r);
+    while (r < to) : (r += 1) try renderBufferRow(self, batch, r);
 }
 
 /// Cells the line-number gutter takes in the buffer pane right now --
@@ -646,7 +651,7 @@ pub fn renderBufferRows(self: *Ui, batch: *glyphwire.client.Client.Batch, from: 
 /// the count already forces a full pane repaint, so it is always safe
 /// to read fresh.
 pub fn gutterWidth(self: *const Ui) usize {
-    return self.signWidth() + self.foldWidth() + gutterWidthFor(self.buf.ed.line_numbers, self.buf.ed.buf.lineCount());
+    return signWidth(self) + foldWidth(self) + gutterWidthFor(self.buf.ed.line_numbers, self.buf.ed.buf.lineCount());
 }
 
 /// Cells the fold column takes, between the sign column and the line
@@ -670,7 +675,7 @@ pub fn signWidth(self: *const Ui) usize {
 /// Buffer-text width: the pane less the gutter. Saturates to zero if
 /// the pane is narrower than the gutter (a degenerate split).
 pub fn textCols(self: *const Ui) usize {
-    return self.grp.buffer_bounds.cols -| self.gutterWidth();
+    return self.grp.buffer_bounds.cols -| gutterWidth(self);
 }
 
 /// Paints just the line-number cell for buffer screen row `r`, in
@@ -679,7 +684,7 @@ pub fn textCols(self: *const Ui) usize {
 /// it repaints; `renderBuffer` calls it for the rest when a scroll or
 /// a `.relative` caret move changed numbers it did not otherwise touch.
 pub fn renderGutterCell(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize) !void {
-    const width = self.gutterWidth();
+    const width = gutterWidth(self);
     if (width == 0) return;
     const rv = self.row_map.items[r];
     const line = rv.line;
@@ -693,11 +698,11 @@ pub fn renderGutterCell(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usi
     // is also what takes yesterday's mark off. Both glyphs are
     // East Asian "ambiguous" width, which the host draws one cell
     // wide, so the number's span starts right after it.
-    const signs = self.signWidth();
+    const signs = signWidth(self);
     var sign: []const u8 = " ";
     var sign_fg = role(.fg_dim);
     if (signs > 0 and !past_end) {
-        if (self.diagSeverityForLine(line)) |sev| {
+        if (diagSeverityForLine(self, line)) |sev| {
             sign = if (sev == .err) sign_error else sign_other;
             sign_fg = self.diagColor(sev);
         }
@@ -705,7 +710,7 @@ pub fn renderGutterCell(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usi
 
     // The fold marker: ▸ on a closed fold, a dim ▾ on a line that can
     // fold, blank elsewhere. Same width rule as the signs.
-    const folds = self.foldWidth();
+    const folds = foldWidth(self);
     var marker: []const u8 = " ";
     var marker_fg = role(.fg_dim);
     if (folds > 0 and !past_end) {
@@ -767,17 +772,17 @@ pub const fold_closed_marker = "\u{25b8}"; // ▸
 /// entirely when nothing has published anything.
 pub fn diagSeverityForLine(self: *Ui, line: usize) ?lsp.Severity {
     if (self.lsp_pool == null) return null;
-    const abs = self.slotAbs(self.buf) orelse return null;
+    const abs = lspglue.slotAbs(self, self.buf) orelse return null;
     return self.diags.worstOnLine(abs, @intCast(line));
 }
 
 pub fn renderBufferRow(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize) !void {
     const rv = self.row_map.items[r];
     const line = rv.line;
-    const gutter = self.gutterWidth();
-    const cols = self.textCols();
+    const gutter = gutterWidth(self);
+    const cols = textCols(self);
 
-    try self.renderGutterCell(batch, r);
+    try renderGutterCell(self, batch, r);
 
     if (line >= self.buf.ed.buf.lineCount()) {
         // vim's marker for "past the end of the buffer", the rest of
@@ -802,24 +807,24 @@ pub fn renderBufferRow(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usiz
     // spans at all, which is exactly a plain row in `fg_text`.
     var painted = false;
     if (self.buf.doc.hl) |*h| {
-        if (h.ready() and self.renderRowSpans(batch, r, rv, text)) painted = true;
+        if (h.ready() and renderRowSpans(self, batch, r, rv, text)) painted = true;
     }
-    if (!painted) try self.rowSpansImpl(batch, r, rv, text, &.{});
+    if (!painted) try rowSpansImpl(self, batch, r, rv, text, &.{});
 
     // Overpaint, in order: search matches, then the selection on top
     // of them. Both are second writes over the text just laid down
     // rather than threaded through every colour run, and the
     // selection wins because it is the thing you are about to act on.
-    try self.paintMatchRow(batch, r, rv, text);
-    try self.paintSelectionRow(batch, r, rv, text);
+    try paintMatchRow(self, batch, r, rv, text);
+    try paintSelectionRow(self, batch, r, rv, text);
     // Diagnostics last, and through `set_underline` rather than a write:
     // the two overpaints above are full cell writes that would clear a
     // squiggle laid down before them, and the underline is a channel of
     // its own so it doesn't have to fight either of them for the cell.
     // Every path that repaints a row comes through here, so a mark is
     // re-applied whenever the row under it is redrawn.
-    try self.paintDiagnosticRow(batch, r, rv, text);
-    if (rv.last) try self.paintFoldTail(batch, r, rv, text);
+    try paintDiagnosticRow(self, batch, r, rv, text);
+    if (rv.last) try paintFoldTail(self, batch, r, rv, text);
     // On top of everything: while they are up the labels are what the
     // row is being read for.
     try paintJumpRow(self, batch, r, rv);
@@ -831,7 +836,7 @@ pub fn renderBufferRow(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usiz
 pub fn paintJumpRow(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize, rv: RowView) !void {
     const j = if (self.jump) |*j| j else return;
     if (self.jump_group != self.grp) return;
-    const gutter = self.gutterWidth();
+    const gutter = gutterWidth(self);
     for (j.targets.items, 0..) |t, i| {
         if (t.row != r) continue;
         var buf: [2]u8 = undefined;
@@ -848,8 +853,8 @@ pub fn paintFoldTail(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize,
     if (!fold.isClosed(self.buf.ed.buf.closed_folds.items, rv.line)) return;
     const hidden = self.buf.ed.rowLast(rv.line) - rv.line;
     if (hidden == 0) return;
-    const end_col = display.width(text, self.displayOpts());
-    const cols = self.textCols();
+    const end_col = display.width(text, displayOpts(self));
+    const cols = textCols(self);
     const at = (end_col -| rv.left) + 1;
     if (end_col < rv.left or at >= cols) return;
     var buf: [48]u8 = undefined;
@@ -857,7 +862,7 @@ pub fn paintFoldTail(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize,
     try batch.writeText(tail, .{
         .layer = self.grp.buffer_layer,
         .row = r,
-        .col = self.gutterWidth() + at,
+        .col = gutterWidth(self) + at,
         .fg = role(.fg_dim),
         .bg = role(.bg),
         .max_cols = cols - at,
@@ -880,7 +885,7 @@ pub fn paintDiagnosticRow(
     text: []const u8,
 ) !void {
     if (self.lsp_pool == null) return;
-    const abs = self.slotAbs(self.buf) orelse return;
+    const abs = lspglue.slotAbs(self, self.buf) orelse return;
     const line = rv.line;
     const cols = rv.cols;
     if (cols == 0) return;
@@ -890,7 +895,7 @@ pub fn paintDiagnosticRow(
     self.diags.onLine(abs, @intCast(line), &row, self.alloc) catch return;
     if (row.items.len == 0) return;
 
-    const opts = self.displayOpts();
+    const opts = displayOpts(self);
     // `onLine` gives worst first; paint in reverse so the worst is the
     // one that ends up on any cell two of them share.
     var i = row.items.len;
@@ -918,7 +923,7 @@ pub fn paintDiagnosticRow(
         try batch.setUnderline(.{
             .layer = self.grp.buffer_layer,
             .row = r,
-            .col = self.gutterWidth() + (vis_lo - rv.left),
+            .col = gutterWidth(self) + (vis_lo - rv.left),
             .rows = 1,
             .cols = vis_hi - vis_lo,
             .underline = .curly,
@@ -955,7 +960,7 @@ pub fn hoverRect(self: *const Ui, want_rows: usize) Bounds {
 
     // Left-aligned with the cursor's column, pulled back inside the
     // pane's right edge rather than hanging off it.
-    const cursor_col = b.col + self.gutterWidth();
+    const cursor_col = b.col + gutterWidth(self);
     const col = @min(cursor_col, b.col + (b.cols -| cols));
     return .{ .row = row, .col = col, .cols = cols, .rows = rows };
 }
@@ -976,19 +981,19 @@ pub fn hoverRect(self: *const Ui, want_rows: usize) Bounds {
 /// editor background of nearly its own colour. A `---` rule runs the
 /// full width, so it meets the border on both sides.
 pub fn renderHover(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    const h = if (self.hover) |*open| open else return self.hideHover(batch);
+    const h = if (self.hover) |*open| open else return hideHover(self, batch);
 
     // Wrapped to the popup's width first, so the height is the height of
     // what will actually be drawn rather than of the source text. Four
     // columns go to the frame and a one-cell margin inside it each side.
     const wrap_cols = @min(hover_max_cols, self.grp.buffer_bounds.cols) -| 4;
-    if (wrap_cols == 0) return self.hideHover(batch);
+    if (wrap_cols == 0) return hideHover(self, batch);
     var rows: std.ArrayList(HoverRow) = .empty;
     defer rows.deinit(self.alloc);
     try wrapHover(self.alloc, &h.doc, wrap_cols, &rows);
 
-    const r = self.hoverRect(rows.items.len + 2);
-    if (r.cols < 4 or r.rows < 3) return self.hideHover(batch);
+    const r = hoverRect(self, rows.items.len + 2);
+    if (r.cols < 4 or r.rows < 3) return hideHover(self, batch);
     if (h.scroll >= rows.items.len) h.scroll = rows.items.len -| 1;
 
     try self.popups.hover.place(batch, .{ .row = r.row, .col = r.col, .rows = r.rows, .cols = r.cols });
@@ -1067,7 +1072,7 @@ pub fn renderTabTip(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     if (hide or index >= g.buffers.items.len or index >= g.strip.spans.items.len)
         return self.popups.tab_tip.hide(batch);
     const slot = g.buffers.items[index];
-    const abs = self.slotAbs(slot) orelse return self.popups.tab_tip.hide(batch);
+    const abs = lspglue.slotAbs(self, slot) orelse return self.popups.tab_tip.hide(batch);
 
     var home_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = homepath.collapseHome(abs, self.environ.get("HOME"), &home_buf);
@@ -1151,7 +1156,7 @@ pub fn paintMatchRow(
         // the rest belongs to the row below, which paints its own.
         const hi = @min(hit + pat.len, line_end);
         const current = self.buf.ed.search_match == hit;
-        try self.paintRowSpan(
+        try paintRowSpan(self, 
             batch,
             r,
             rv,
@@ -1181,7 +1186,7 @@ pub fn paintRowSpan(
     const cols = rv.cols;
     if (cols == 0 or hi_b <= lo_b) return;
 
-    const opts = self.displayOpts();
+    const opts = displayOpts(self);
     const start_dc = display.colOfByte(text, @min(lo_b, text.len), opts);
     const end_dc = display.colOfByte(text, @min(hi_b, text.len), opts);
     if (end_dc <= rv.left or start_dc >= rv.left + cols) return;
@@ -1198,7 +1203,7 @@ pub fn paintRowSpan(
         batch,
         self.grp.buffer_layer,
         r,
-        self.gutterWidth() + vis_lo - rv.left,
+        gutterWidth(self) + vis_lo - rv.left,
         overlay.items,
         role(.fg),
         bg,
@@ -1226,11 +1231,11 @@ pub fn paintSelectionRow(
     const has_newline = line + 1 < self.buf.ed.buf.lineCount();
     const cover = selection_diff.lineCover(span, ls, text.len, has_newline) orelse return;
 
-    const gutter = self.gutterWidth();
-    const cols = self.textCols();
+    const gutter = gutterWidth(self);
+    const cols = textCols(self);
     if (cols == 0) return;
 
-    const opts = self.displayOpts();
+    const opts = displayOpts(self);
     // The row's own columns end at `row_end`; past it is the blank
     // tail of the pane, which the highlight only fills when it runs
     // on beyond the row (the newline's cell, or into the next row).
@@ -1285,7 +1290,7 @@ pub fn renderRowSpans(
         self.prof.span_lines += 1;
         break :blk self.hl_scratch.items;
     };
-    self.rowSpansImpl(batch, r, rv, text, spans) catch return false;
+    rowSpansImpl(self, batch, r, rv, text, spans) catch return false;
     return true;
 }
 
@@ -1321,7 +1326,7 @@ pub fn fillSpanCache(self: *Ui) void {
         while (next < end and next - last_missing <= span_run_gap) : (next += 1) {
             if (self.buf.doc.spans.get(next) == null) last_missing = next;
         }
-        self.fillSpanRun(h, line, last_missing + 1) catch return;
+        fillSpanRun(self, h, line, last_missing + 1) catch return;
         line = last_missing + 1;
     }
 }
@@ -1355,12 +1360,12 @@ pub fn rowSpansImpl(
     text: []const u8,
     spans: []const syntax.Span,
 ) !void {
-    if (self.textCols() == 0) return;
+    if (textCols(self) == 0) return;
     // The row's own columns; the host pads the rest of the pane.
     const cols = rv.cols;
     const left = rv.left;
     // Text starts after the line-number gutter (zero when it is off).
-    const gutter = self.gutterWidth();
+    const gutter = gutterWidth(self);
 
     // The row's visible text, and where each colour starts in it. A
     // contiguous stretch of cells goes out as one `write_text` with a
@@ -1378,7 +1383,7 @@ pub fn rowSpansImpl(
     // being built ends -- which is how a gap is spotted.
     var dc = left;
 
-    var it = display.Cells{ .text = text, .opts = self.displayOpts() };
+    var it = display.Cells{ .text = text, .opts = displayOpts(self) };
     while (it.next()) |cell| {
         // `@max(width, 1)` keeps a zero-width combining mark sitting
         // exactly on the left edge rather than dropping it.
@@ -1405,7 +1410,7 @@ pub fn rowSpansImpl(
             spanColorAt(spans, cell.src);
 
         if (!have_run or lo != dc) {
-            if (have_run) try self.flushRowGroup(batch, r, left, group_dc, row_buf.items, ranges.items, false);
+            if (have_run) try flushRowGroup(self, batch, r, left, group_dc, row_buf.items, ranges.items, false);
             row_buf.clearRetainingCapacity();
             ranges.clearRetainingCapacity();
             try ranges.append(self.alloc, .{ .start = 0, .color = color });
@@ -1432,10 +1437,10 @@ pub fn rowSpansImpl(
 
     if (have_run) {
         // The last stretch carries the pad for the rest of the row.
-        try self.flushRowGroup(batch, r, left, group_dc, row_buf.items, ranges.items, true);
+        try flushRowGroup(self, batch, r, left, group_dc, row_buf.items, ranges.items, true);
     } else {
         // An empty line, or one scrolled entirely off to the left.
-        try self.writeSpaces(batch, r, gutter, self.textCols());
+        try writeSpaces(self, batch, r, gutter, textCols(self));
     }
 }
 
@@ -1467,9 +1472,9 @@ pub fn flushRowGroup(
     try batch.writeSpans(row_spans, .{
         .layer = self.grp.buffer_layer,
         .row = r,
-        .col = self.gutterWidth() + start_dc - left,
+        .col = gutterWidth(self) + start_dc - left,
         .bg = role(.bg),
-        .max_cols = if (pad_row) left + self.textCols() - start_dc else null,
+        .max_cols = if (pad_row) left + textCols(self) - start_dc else null,
         .pad = pad_row,
     });
 }
@@ -1503,9 +1508,9 @@ pub fn layoutRows(self: *Ui) !void {
         self.buf.top_sub,
         self.buf.left_col,
         self.grp.buffer_bounds.rows,
-        self.textCols(),
+        textCols(self),
         self.buf.ed.wrap,
-        self.displayOpts(),
+        displayOpts(self),
         self.buf.ed.hiddenLines(),
     );
 }
@@ -1520,7 +1525,7 @@ pub fn lineRows(self: *Ui, line: usize) usize {
     if (line >= self.buf.ed.buf.lineCount()) return 1;
     if (fold.isHidden(self.buf.ed.hiddenLines(), line)) return 0;
     if (!self.buf.ed.wrap) return 1;
-    return self.wrappedLineRows(line);
+    return wrappedLineRows(self, line);
 }
 
 /// `lineRows` for a line in a wrapped pane, closed folds or not: what
@@ -1529,7 +1534,7 @@ pub fn wrappedLineRows(self: *Ui, line: usize) usize {
     if (line >= self.buf.ed.buf.lineCount()) return 1;
     const text = self.buf.ed.buf.lineText(self.alloc, line) catch return 1;
     defer self.alloc.free(text);
-    return softwrap.rowCount(text, self.displayOpts(), self.textCols());
+    return softwrap.rowCount(text, displayOpts(self), textCols(self));
 }
 
 /// The wrapped screen row the caret sits on.
@@ -1538,15 +1543,15 @@ pub fn cursorRowPos(self: *Ui) RowPos {
     if (!self.buf.ed.wrap) return .{ .line = line, .sub = 0 };
     const text = self.buf.ed.buf.lineText(self.alloc, line) catch return .{ .line = line, .sub = 0 };
     defer self.alloc.free(text);
-    const col = self.cursorDisplayCol() catch return .{ .line = line, .sub = 0 };
-    return .{ .line = line, .sub = softwrap.rowOfCol(text, self.displayOpts(), self.textCols(), col).index };
+    const col = cursorDisplayCol(self) catch return .{ .line = line, .sub = 0 };
+    return .{ .line = line, .sub = softwrap.rowOfCol(text, displayOpts(self), textCols(self), col).index };
 }
 
 /// Screen rows from `from` down to `to` (`from` at or above it),
 /// counting stopped at `cap` -- callers only care whether it fits.
 pub fn rowsBetween(self: *Ui, from: RowPos, to: RowPos, cap: usize) usize {
     if (from.line == to.line) return @min(to.sub -| from.sub, cap);
-    var n = self.lineRows(from.line) -| from.sub;
+    var n = lineRows(self, from.line) -| from.sub;
     var line = from.line + 1;
     const hidden = self.buf.ed.hiddenLines();
     while (line < to.line and n < cap) : (line += 1) {
@@ -1555,7 +1560,7 @@ pub fn rowsBetween(self: *Ui, from: RowPos, to: RowPos, cap: usize) usize {
             line = r.last;
             continue;
         }
-        n += self.lineRows(line);
+        n += lineRows(self, line);
     }
     return @min(n + to.sub, cap);
 }
@@ -1574,7 +1579,7 @@ pub fn rowsBack(self: *Ui, at: RowPos, n: usize) RowPos {
         while (true) {
             if (pos.line == 0) return .{ .line = 0, .sub = 0 };
             pos.line -= 1;
-            const rows = self.lineRows(pos.line);
+            const rows = lineRows(self, pos.line);
             if (rows > 0) {
                 pos.sub = rows - 1;
                 break;
@@ -1592,20 +1597,20 @@ pub fn rowPosBefore(a: RowPos, b: RowPos) bool {
 pub fn scrollBufferToCursor(self: *Ui) void {
     const b = self.grp.buffer_bounds;
     if (b.rows == 0 or b.cols == 0) return;
-    if (self.buf.ed.wrap) return self.scrollWrappedToCursor();
+    if (self.buf.ed.wrap) return scrollWrappedToCursor(self);
     self.buf.top_sub = 0;
     if (self.buf.ed.hasClosedFolds()) {
         // A closed fold is one row however many lines it holds, so the
         // view is measured in rows, the way the wrapped one is.
-        self.scrollRowsToCursor();
+        scrollRowsToCursor(self);
     } else {
         const pos = self.buf.ed.pos();
         if (pos.line < self.buf.top_line) self.buf.top_line = pos.line;
         if (pos.line >= self.buf.top_line + b.rows) self.buf.top_line = pos.line - b.rows + 1;
     }
 
-    const col = self.cursorDisplayCol() catch return;
-    const cols = self.textCols();
+    const col = cursorDisplayCol(self) catch return;
+    const cols = textCols(self);
     if (col < self.buf.left_col) self.buf.left_col = col;
     if (cols > 0 and col >= self.buf.left_col + cols) self.buf.left_col = col - cols + 1;
 }
@@ -1615,7 +1620,7 @@ pub fn scrollBufferToCursor(self: *Ui) void {
 /// part-way off the top of the pane.
 pub fn scrollWrappedToCursor(self: *Ui) void {
     self.buf.left_col = 0;
-    self.scrollRowsToCursor();
+    scrollRowsToCursor(self);
 }
 
 /// The vertical half of keeping the caret in view, counted in screen
@@ -1633,15 +1638,15 @@ pub fn scrollRowsToCursor(self: *Ui) void {
         self.buf.top_line = shown;
         self.buf.top_sub = 0;
     }
-    self.buf.top_sub = @min(self.buf.top_sub, self.lineRows(self.buf.top_line) - 1);
+    self.buf.top_sub = @min(self.buf.top_sub, lineRows(self, self.buf.top_line) - 1);
 
-    const at = self.cursorRowPos();
+    const at = cursorRowPos(self);
     const top: RowPos = .{ .line = self.buf.top_line, .sub = self.buf.top_sub };
     var new_top = top;
     if (rowPosBefore(at, top)) {
         new_top = at;
-    } else if (self.rowsBetween(top, at, rows) >= rows) {
-        new_top = self.rowsBack(at, rows - 1);
+    } else if (rowsBetween(self, top, at, rows) >= rows) {
+        new_top = rowsBack(self, at, rows - 1);
     }
     self.buf.top_line = new_top.line;
     self.buf.top_sub = new_top.sub;
@@ -1657,7 +1662,7 @@ pub fn wrappedScrollDelta(self: *Ui, rows: usize) ?i64 {
     const now: RowPos = .{ .line = self.buf.top_line, .sub = self.buf.top_sub };
     if (prev.line >= self.buf.ed.buf.lineCount()) return null;
     const down = rowPosBefore(prev, now);
-    const n = if (down) self.rowsBetween(prev, now, rows) else self.rowsBetween(now, prev, rows);
+    const n = if (down) rowsBetween(self, prev, now, rows) else rowsBetween(self, now, prev, rows);
     if (n >= rows) return null;
     return if (down) @intCast(n) else -@as(i64, @intCast(n));
 }
@@ -1684,7 +1689,7 @@ pub fn scrollGroupTo(self: *Ui, g: *Group, row: usize, col: usize) void {
 
     // The bar counts only rows on screen, so the row asked for is never
     // inside a closed fold, and wrapped it can be part-way down a line.
-    const top = self.placeOfRow(row);
+    const top = placeOfRow(self, row);
     slot.top_line = top.line;
     slot.top_sub = top.sub;
     slot.left_col = if (slot.ed.wrap) 0 else col;
@@ -1693,7 +1698,7 @@ pub fn scrollGroupTo(self: *Ui, g: *Group, row: usize, col: usize) void {
     const last = slot.ed.buf.lineCount() -| 1;
     // A line whose first rows are scrolled off the top isn't one the
     // cursor can keep its column on without pulling the view back.
-    const last_whole = @min(self.lastWholeLine(g), last);
+    const last_whole = @min(lastWholeLine(self, g), last);
     const first_whole = if (slot.top_sub > 0 and slot.top_line + 1 <= last_whole) slot.top_line + 1 else slot.top_line;
     const clamped_line = std.math.clamp(cur.line, first_whole, last_whole);
     if (clamped_line != cur.line) {
@@ -1703,11 +1708,11 @@ pub fn scrollGroupTo(self: *Ui, g: *Group, row: usize, col: usize) void {
     // line to go to -- the cursor has to be on one of its rows the pane
     // shows, or `scrollRowsToCursor` would scroll straight back to it.
     if (slot.ed.wrap and slot.ed.pos().line == slot.top_line) {
-        const at = self.cursorRowPos();
+        const at = cursorRowPos(self);
         if (at.sub < slot.top_sub or at.sub >= slot.top_sub + b.rows) {
             if (slot.ed.buf.lineText(self.alloc, slot.top_line)) |text| {
                 defer self.alloc.free(text);
-                const r = softwrap.rowAt(text, self.displayOpts(), self.textCols(), slot.top_sub);
+                const r = softwrap.rowAt(text, displayOpts(self), textCols(self), slot.top_sub);
                 slot.ed.cursor = slot.ed.buf.lineStart(slot.top_line) + r.row.start_byte;
             } else |_| {}
         }
@@ -1715,7 +1720,7 @@ pub fn scrollGroupTo(self: *Ui, g: *Group, row: usize, col: usize) void {
     // What the host's bar holds now is `row`, which is `top`'s row
     // unless `row` ran past the end; any difference makes
     // `syncBufferScrollbar` push the real one back.
-    slot.pushed_bar = .{ self.barRows().extent, b.cols, row, slot.left_col };
+    slot.pushed_bar = .{ barRows(self).extent, b.cols, row, slot.left_col };
     // The view moved and the cursor may have been dragged with it;
     // the status row shows both.
     g.buffer_dirty = true;
@@ -1738,7 +1743,7 @@ pub fn lastWholeLine(self: *Ui, g: *Group) usize {
         self.grp = focused_grp;
         self.buf = focused_buf;
     }
-    self.layoutRows() catch return slot.top_line;
+    layoutRows(self) catch return slot.top_line;
     var last = slot.top_line;
     for (self.row_map.items) |rv| {
         if (rv.last and rv.line > last) last = rv.line;
@@ -1756,7 +1761,7 @@ pub fn lastWholeLine(self: *Ui, g: *Group) usize {
 /// never moves ahead of the rows it describes.
 pub fn syncBufferScrollbar(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     const b = self.grp.buffer_bounds;
-    const bar = self.barRows();
+    const bar = barRows(self);
     const now: [4]usize = .{ bar.extent, b.cols, bar.top, self.buf.left_col };
     if (std.mem.eql(usize, &now, &self.buf.pushed_bar)) return;
 
@@ -1780,7 +1785,7 @@ pub fn barRows(self: *Ui) BarRows {
     // Nothing keeps unwrapped counts in step with edits, so they are
     // dropped and counted afresh when `wrap` comes back on.
     if (!self.buf.ed.wrap) self.buf.rows.reset();
-    if (self.buf.ed.wrap and self.syncRowCounts()) {
+    if (self.buf.ed.wrap and syncRowCounts(self)) {
         return .{
             .extent = self.buf.rows.total(hidden),
             .top = self.buf.rows.rowsAbove(hidden, self.buf.top_line) + self.buf.top_sub,
@@ -1796,7 +1801,7 @@ pub fn barRows(self: *Ui) BarRows {
 /// to screen row `row` -- `barRows` the other way round.
 pub fn placeOfRow(self: *Ui, row: usize) RowPos {
     const hidden: []const fold.Range = if (self.buf.ed.hasClosedFolds()) self.buf.ed.hiddenLines() else &.{};
-    if (self.buf.ed.wrap and self.syncRowCounts()) {
+    if (self.buf.ed.wrap and syncRowCounts(self)) {
         const p = self.buf.rows.placeOf(hidden, row);
         return .{ .line = p.line, .sub = p.sub };
     }
@@ -1820,9 +1825,9 @@ pub fn syncRowCounts(self: *Ui) bool {
         slot.rows.reset();
     }
     slot.rows_mark = buf.edit_seq;
-    const opts = self.displayOpts();
+    const opts = displayOpts(self);
     slot.rows.sync(self.alloc, .{
-        .cols = self.textCols(),
+        .cols = textCols(self),
         .tab_width = opts.tab_width,
         .show_whitespace = opts.show_whitespace,
     }, buf.lineCount()) catch return false;
@@ -1834,7 +1839,7 @@ pub fn syncRowCounts(self: *Ui) bool {
 const WrappedRows = struct {
     ui: *Ui,
     pub fn lineRows(self: WrappedRows, line: usize) usize {
-        return self.ui.wrappedLineRows(line);
+        return wrappedLineRows(self.ui, line);
     }
 };
 
@@ -1856,7 +1861,7 @@ pub fn cursorDisplayCol(self: *Ui) !usize {
     const start = self.buf.ed.buf.lineStart(pos.line);
     const text = try self.buf.ed.buf.gap.read(self.alloc, start, start + pos.col);
     defer self.alloc.free(text);
-    return display.width(text, self.displayOpts());
+    return display.width(text, displayOpts(self));
 }
 
 /// The grapheme the caret sits on, or a space at end of line. A tab
@@ -1880,8 +1885,8 @@ pub fn renderTree(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // The whole listing is written, not just the visible slice: the
     // content grid *is* the tree, and the host scrolls a viewport over
     // it. This runs on an expand or collapse, never on a scroll.
-    const content_cols = self.treeContentCols();
-    const content_rows = self.treeContentRows();
+    const content_cols = treepane.treeContentCols(self);
+    const content_rows = treepane.treeContentRows(self);
 
     var line: std.ArrayList(u8) = .empty;
     defer line.deinit(self.alloc);
@@ -1893,11 +1898,11 @@ pub fn renderTree(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     while (r < content_rows) : (r += 1) {
         if (self.tree_edit) |te| {
             if (r == te.row) {
-                try self.renderTreeEditRow(batch, content_cols);
+                try renderTreeEditRow(self, batch, content_cols);
                 continue;
             }
         }
-        const entry = self.treeRowEntry(r);
+        const entry = treepane.treeRowEntry(self, r);
         const bg = if (!editing and r == self.tree.cursor) treeCursorBg(self.focus == .tree) else role(.sidebar_bg);
 
         line.clearRetainingCapacity();
@@ -2046,7 +2051,7 @@ pub fn renderTreeSelection(self: *Ui, batch: *glyphwire.client.Client.Batch) !vo
     // highlight to move while it is up.
     if (self.tree_edit != null) return;
     const focused = self.focus == .tree;
-    const cols = self.treeContentCols();
+    const cols = treepane.treeContentCols(self);
     const was = self.tree_painted;
     if (was.shown and was.focused == focused and was.row == self.tree.cursor) return;
 
@@ -2108,7 +2113,7 @@ pub fn renderTabs(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             text.clearRetainingCapacity();
             try text.append(self.alloc, ' ');
             try text.appendSlice(self.alloc, tabs.gone_mark);
-            try self.writeStripRun(batch, col, text.items, self.diagColor(.err), bg);
+            try writeStripRun(self, batch, col, text.items, self.diagColor(.err), bg);
             col += glyphwire.stringWidth(text.items);
         }
         text.clearRetainingCapacity();
@@ -2125,7 +2130,7 @@ pub fn renderTabs(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         // A group's shown tab joins its pane (`bg_buffer`); only the
         // focused group's is lit, so with several groups up the strip
         // says which one the keyboard is in.
-        try self.writeStripRun(
+        try writeStripRun(self, 
             batch,
             col,
             text.items,
@@ -2133,7 +2138,7 @@ pub fn renderTabs(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             bg,
         );
         if (i + 1 < self.grp.strip.spans.items.len) {
-            try self.writeStripRun(batch, span.end, tabs.separator, role(.fg_dim), role(.tab_bar_bg));
+            try writeStripRun(self, batch, span.end, tabs.separator, role(.fg_dim), role(.tab_bar_bg));
         }
     }
     try g.strip.paintArrows(batch, g.tabs_layer, 0, .{
@@ -2175,7 +2180,7 @@ pub fn writeStripRun(
 /// the fallback is there).
 pub fn cursorDiagnostic(self: *Ui) ?diag.Entry {
     if (self.lsp_pool == null) return null;
-    const abs = self.slotAbs(self.buf) orelse return null;
+    const abs = lspglue.slotAbs(self, self.buf) orelse return null;
     const pos = self.buf.ed.pos();
     return self.diags.atCursor(abs, @intCast(pos.line), @intCast(pos.col));
 }
@@ -2275,7 +2280,7 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         // Python file and "unused import" and "is not defined" come from
         // different places. Truncated by the write's `max_cols`; the
         // position on the right is the thing worth keeping whole.
-        if (self.cursorDiagnostic()) |d| {
+        if (cursorDiagnostic(self)) |d| {
             try line.print(self.alloc, "  {s}: {s}", .{ d.source, d.message });
         }
         // The position is right-aligned, so the mode and filename on
@@ -2289,7 +2294,7 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         const ro: []const u8 = if (fmt.read_only) "RO  " else "";
         const eol: []const u8 = if (fmt.line_ending == .crlf) "CRLF  " else "";
         var right: [112]u8 = undefined;
-        const tail = if (self.languageOf(self.buf)) |lang|
+        const tail = if (syntaxglue.languageOf(self, self.buf)) |lang|
             // Capped, so a config's long name can't push the position out.
             std.fmt.bufPrint(&right, "{s}{s}{s}  {d}:{d} ", .{ ro, eol, lang[0..@min(lang.len, 32)], pos.line + 1, pos.col + 1 }) catch ""
         else

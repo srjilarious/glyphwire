@@ -108,7 +108,6 @@ pub fn entryColor(e: FileEntry) Color {
     };
 }
 
-
 /// The columns for a pane `w` cells wide whose icons are `icon_px` tall
 /// in `cell_w`-pixel cells: name always, then size and date as they fit.
 pub fn columns(w: usize, icon_px: u32, cell_w: u32) Columns {
@@ -296,4 +295,3 @@ pub fn writeFooter(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row:
         try b.writeText(text, .{ .layer = layer, .row = row, .col = 1, .fg = if (marked > 0) style.fg_marked else style.fg_footer, .bg = style.bg_footer, .max_cols = left_max });
     }
 }
-

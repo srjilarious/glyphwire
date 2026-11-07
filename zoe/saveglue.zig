@@ -26,6 +26,9 @@ const Editor = editor.Editor;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const backupglue = @import("backupglue.zig");
+const lspglue = @import("lspglue.zig");
+const syntaxglue = @import("syntaxglue.zig");
 const Slot = ui.Slot;
 
 /// Writes the focused buffer: to `target` (`:w <name>`, which also
@@ -78,22 +81,22 @@ pub fn saveSlot(self: *Ui, slot: *Slot, target: ?[]const u8, force: bool) bool {
         // The buffer is a different file now, so the cached absolute
         // path and whatever the servers were told about the old name
         // both stop being true.
-        self.invalidateAbs(slot);
+        lspglue.invalidateAbs(self, slot);
         slot.doc.lsp_opened = false;
         // Saved under a new name, it may be another language now --
         // unless one was picked by hand, which goes with it.
-        self.languageFollowsRename(slot);
+        syntaxglue.languageFollowsRename(self, slot);
     }
     slot.ed.markSaved();
     // On disk for real now: the backup has nothing left to keep.
-    self.dropBackup(slot);
+    backupglue.dropBackup(self, slot);
     // Our own write moves the mtime too; this is the version on disk
     // now, not an outside change to react to.
     slot.doc.disk = self.diskStamp(slot.ed.path orelse dest);
     slot.doc.disk_warned = null;
     // A deleted file just came back.
     slot.doc.gone = false;
-    self.lspDidSave(slot);
+    lspglue.lspDidSave(self, slot);
     // The tab loses its `+` (and any deleted mark), and a `:w <name>`
     // also renamed it -- in every group showing the file.
     for (self.group_list.items) |g| {
@@ -165,7 +168,7 @@ fn shownEarlier(self: *Ui, slot: *Slot, gi: usize, si: usize) bool {
 /// What a save of `slot` does to its text: the buffer's own `:set`
 /// overrides over its language's and the global config's.
 pub fn saveFixupsFor(self: *Ui, slot: *Slot) Editor.SaveFixups {
-    const lang = self.languageOf(slot);
+    const lang = syntaxglue.languageOf(self, slot);
     var fx: Editor.SaveFixups = if (self.hl_config) |*cfg|
         cfg.saveFixups(lang)
     else

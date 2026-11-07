@@ -133,7 +133,6 @@ pub const Drag = struct {
     target: ?Target = null,
 };
 
-
 /// The card under the pointer while `d` is live: `+` when it would copy,
 /// the row's icon, then the name or how many there are -- just off the
 /// pointer's corner, pulled back inside a `win_cols` x `win_rows`

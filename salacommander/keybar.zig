@@ -117,7 +117,7 @@ fn writeModifiedBar(b: *Batch, st: State) !void {
     var col: usize = prefix.len + 1;
     var shown: std.EnumSet(Action) = .empty;
     for (0..12) |n| {
-        const fkey: glyphwire.Key = @enumFromInt(@intFromEnum(glyphwire.Key.F1) + n);
+        const fkey: glyphwire.Key = @fromBackingInt(@intCast(@backingInt(glyphwire.Key.F1) + n));
         const action = st.keymap.lookup(fkey, m) orelse continue;
         if (!try writeBarEntry(b, st, &col, fkey.name(), action)) return;
         shown.insert(action);
@@ -209,4 +209,3 @@ pub fn barKeyText(buf: []u8, key: glyphwire.Key) []const u8 {
     }
     return buf[0..n];
 }
-

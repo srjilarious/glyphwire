@@ -23,6 +23,10 @@ const syntaxglue = @import("syntaxglue.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const completionui = @import("completionui.zig");
+const pickglue = @import("pickglue.zig");
+const render_ui = @import("render.zig");
+const treepane = @import("treepane.zig");
 
 /// Ctrl+Shift+F, and `:grep` with no pattern: the popup, holding the last
 /// pattern and its results. A second Ctrl+Shift+F closes it.
@@ -32,14 +36,14 @@ pub fn openGrep(self: *Ui) !void {
         return;
     }
     // Only one modal popup at a time.
-    self.cancelFind();
-    _ = self.closeHover();
-    self.closeCompletion();
+    treepane.cancelFind(self);
+    _ = render_ui.closeHover(self);
+    completionui.closeCompletion(self);
     if (self.finder.isOpen()) self.finder.close();
     if (self.palette.isOpen()) self.palette.close();
     if (self.ext_list.isOpen()) self.ext_list.close();
     if (self.theme_picker.isOpen()) self.theme_picker.close();
-    self.closePick();
+    pickglue.closePick(self);
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const n = std.process.currentPath(self.io, &cwd_buf) catch 0;

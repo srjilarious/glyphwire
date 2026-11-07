@@ -28,6 +28,7 @@ const backup = @import("backup.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const lspglue = @import("lspglue.zig");
 const Slot = ui.Slot;
 
 /// Room for a scope key: a workspace file's path, or every folder's.
@@ -76,7 +77,7 @@ fn newId(self: *Ui, slot: *const Slot) u64 {
 /// buffer whose path can't be made absolute.
 fn nameFor(self: *Ui, slot: *Slot, buf: *[backup.name_len]u8) ?[]const u8 {
     if (slot.ed.path != null) {
-        const abs = self.slotAbs(slot) orelse return null;
+        const abs = lspglue.slotAbs(self, slot) orelse return null;
         return backup.fileName(buf, abs);
     }
     if (slot.doc.backup_id == null) slot.doc.backup_id = newId(self, slot);
@@ -104,7 +105,7 @@ pub fn writeBackup(self: *Ui, slot: *Slot) bool {
     const bytes = backup.serialize(self.alloc, .{
         .pid = selfPid(),
         .disk = slot.doc.disk,
-        .path = if (untitled) null else self.slotAbs(slot),
+        .path = if (untitled) null else lspglue.slotAbs(self, slot),
         .scope = if (untitled) scopeOf(self, &scope_buf) else null,
     }, text) catch return false;
     defer self.alloc.free(bytes);
@@ -223,7 +224,7 @@ pub fn discardBackups(self: *Ui) void {
 /// user (`recoverKey`).
 pub fn restoreBackup(self: *Ui, slot: *Slot) void {
     const dir = self.backup_dir orelse return;
-    const abs = self.slotAbs(slot) orelse return;
+    const abs = lspglue.slotAbs(self, slot) orelse return;
     var name_buf: [backup.name_len]u8 = undefined;
     const name = backup.fileName(&name_buf, abs);
     const bytes = backup.readFile(self.alloc, self.io, dir, name, read_limit) orelse return;

@@ -40,7 +40,7 @@ pub const DialogView = struct {
     }
 
     pub fn buttonAt(self: *const DialogView, d: *const Dialog, cell: glyphwire.CellPos) ?Button {
-            if (cell.row < self.pos.row or cell.col < self.pos.col) return null;
+        if (cell.row < self.pos.row or cell.col < self.pos.col) return null;
         const r = cell.row - self.pos.row;
         const c = cell.col - self.pos.col;
         for (d.buttons, 0..) |b, i| {
@@ -52,7 +52,7 @@ pub const DialogView = struct {
     }
 
     pub fn renderDialog(self: *DialogView, client: *glyphwire.Client, d: *const Dialog, win: Win) !void {
-            const layer = self.layer;
+        const layer = self.layer;
 
         // Size: wide enough for the longest message line and the buttons,
         // a comfortable width for a path field, never wider than the
@@ -268,7 +268,6 @@ pub const DialogView = struct {
         var sent = try b.send();
         sent.deinit();
     }
-
 };
 
 /// The line under the F1 menu's entries: the focused entry's first
@@ -285,4 +284,3 @@ pub fn menuHint(buf: []u8, menu: *const attrdialog.Menu) []const u8 {
     }
     return "";
 }
-

@@ -197,7 +197,6 @@ pub fn errorText(err: anyerror) []const u8 {
     };
 }
 
-
 // ── The popup ────────────────────────────────────────────────────────
 
 /// Up to this many columns wide, and this many jobs before it scrolls.

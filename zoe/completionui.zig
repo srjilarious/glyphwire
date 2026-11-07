@@ -13,6 +13,8 @@ const complete = @import("complete.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const lspglue = @import("lspglue.zig");
+const render_ui = @import("render.zig");
 const complete_auto_delay_ms = ui.complete_auto_delay_ms;
 const complete_kind_cols = ui.complete_kind_cols;
 const complete_max_cols = ui.complete_max_cols;
@@ -33,14 +35,14 @@ pub fn requestCompletion(self: *Ui, trigger: ?[]const u8, explicit: bool) void {
         return;
     };
     if (self.buf.ed.mode != .insert) return;
-    const grammar = self.lspGrammarFor(self.buf) orelse return;
-    const abs = self.slotAbs(self.buf) orelse return;
+    const grammar = lspglue.lspGrammarFor(self, self.buf) orelse return;
+    const abs = lspglue.slotAbs(self, self.buf) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
 
     // The server must see what was just typed, or it completes the word
     // as it was before the last few keys.
-    self.lspFlushChange();
+    lspglue.lspFlushChange(self);
 
     const cursor = self.buf.ed.pos();
     const line_text = self.buf.ed.buf.lineText(self.alloc, cursor.line) catch return;
@@ -93,7 +95,7 @@ pub fn applyCompletion(
 
     if (items.len == 0) {
         if (!incomplete) self.completion_empty_at = start;
-        self.closeCompletion();
+        closeCompletion(self);
         return;
     }
 
@@ -115,10 +117,10 @@ pub fn applyCompletion(
         }
     }
 
-    self.closeCompletion();
+    closeCompletion(self);
     owned = null;
     self.completion = complete.Menu.init(self.alloc, items, start, cursor.line, incomplete);
-    self.refilterCompletion();
+    refilterCompletion(self);
 }
 
 /// Narrows the open popup to what is now typed after its word start,
@@ -126,17 +128,17 @@ pub fn applyCompletion(
 pub fn refilterCompletion(self: *Ui) void {
     const m = if (self.completion) |*x| x else return;
     const typed = self.buf.ed.buf.read(self.alloc, m.word_start, self.buf.ed.cursor) catch {
-        self.closeCompletion();
+        closeCompletion(self);
         return;
     };
     defer self.alloc.free(typed);
     m.refilter(typed) catch {
-        self.closeCompletion();
+        closeCompletion(self);
         return;
     };
     if (m.count() == 0) {
         if (!m.incomplete) self.completion_empty_at = m.word_start;
-        self.closeCompletion();
+        closeCompletion(self);
         return;
     }
     self.popups.completion.dirty = true;
@@ -154,7 +156,7 @@ pub fn closeCompletion(self: *Ui) void {
 /// on the current buffer.
 pub fn isCompletionTrigger(self: *Ui, text: []const u8) bool {
     const pool = if (self.lsp_pool) |*p| p else return false;
-    const grammar = self.lspGrammarFor(self.buf) orelse return false;
+    const grammar = lspglue.lspGrammarFor(self, self.buf) orelse return false;
     var it = pool.forLanguage(grammar);
     while (it.next()) |s| if (s.ready() and s.isCompletionTrigger(text)) return true;
     return false;
@@ -171,7 +173,7 @@ pub fn isCompletionTrigger(self: *Ui, text: []const u8) bool {
 pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
     if (self.lsp_pool == null) return;
     if (self.buf.ed.mode != .insert or self.focus != .buffer) {
-        self.closeCompletion();
+        closeCompletion(self);
         return;
     }
     const cursor = self.buf.ed.pos();
@@ -183,9 +185,9 @@ pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
     // The word an empty answer was for is gone; a new one gets asked.
     if (!at_word) self.completion_empty_at = null;
 
-    if (typed) |t| if (self.isCompletionTrigger(t)) {
-        self.closeCompletion();
-        self.requestCompletion(t, false);
+    if (typed) |t| if (isCompletionTrigger(self, t)) {
+        closeCompletion(self);
+        requestCompletion(self, t, false);
         return;
     };
 
@@ -193,11 +195,11 @@ pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
         // Left the word: typed a space or punctuation, or deleted past
         // its start.
         if (m.line != cursor.line or m.word_start != ws) {
-            self.closeCompletion();
+            closeCompletion(self);
         } else {
             const incomplete = m.incomplete;
-            self.refilterCompletion();
-            if (incomplete) self.armCompletion();
+            refilterCompletion(self);
+            if (incomplete) armCompletion(self);
             return;
         }
     }
@@ -209,7 +211,7 @@ pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
     // Already asked about this word; the reply will be filtered by what
     // has been typed since.
     if (self.completion_request != null and self.completion_req_start == ws) return;
-    self.armCompletion();
+    armCompletion(self);
 }
 
 pub fn armCompletion(self: *Ui) void {
@@ -228,12 +230,12 @@ pub fn syncCompletion(self: *Ui) void {
         self.timers.disarm(.completion);
         self.completion_request = null;
         self.completion_empty_at = null;
-        self.closeCompletion();
+        closeCompletion(self);
         return;
     }
     const m = if (self.completion) |*x| x else return;
     const cursor = self.buf.ed.pos();
-    if (cursor.line != m.line or self.buf.ed.cursor < m.word_start) self.closeCompletion();
+    if (cursor.line != m.line or self.buf.ed.cursor < m.word_start) closeCompletion(self);
 }
 
 /// Inserts the selected completion over the word it completes: the
@@ -242,7 +244,7 @@ pub fn syncCompletion(self: *Ui) void {
 pub fn acceptCompletion(self: *Ui) !void {
     const m = if (self.completion) |*x| x else return;
     const item = m.current() orelse {
-        self.closeCompletion();
+        closeCompletion(self);
         return;
     };
     var start = m.word_start;
@@ -253,7 +255,7 @@ pub fn acceptCompletion(self: *Ui) !void {
     // Whatever comes next starts a new word; don't let this one's empty
     // answer (or its request) hold that up.
     self.completion_empty_at = null;
-    self.closeCompletion();
+    closeCompletion(self);
     self.buf.full_redraw = true;
     self.grp.buffer_dirty = true;
     self.status_dirty = true;
@@ -273,7 +275,7 @@ pub fn completionKey(self: *Ui, k: glyphwire.KeyEvent) !bool {
     // Alt+Up/Down moves the line, not the popup's cursor; the popup
     // closes like it does for any other cursor move.
     if (k.alt() and (k.key == .up or k.key == .down)) {
-        self.closeCompletion();
+        closeCompletion(self);
         return false;
     }
     if (k.key == .down or (ctrl and k.key == .n)) {
@@ -285,16 +287,16 @@ pub fn completionKey(self: *Ui, k: glyphwire.KeyEvent) !bool {
     } else if (k.key == .page_up) {
         m.move(-@as(i64, @intCast(rows)), rows);
     } else if (!ctrl and (k.key == .tab or k.key == .enter or k.key == .kp_enter)) {
-        try self.acceptCompletion();
+        try acceptCompletion(self);
         return true;
     } else if (k.key == .escape) {
-        self.closeCompletion();
+        closeCompletion(self);
         return true;
     } else {
         if (k.key == .left or k.key == .right or
             k.key == .home or k.key == .end)
         {
-            self.closeCompletion();
+            closeCompletion(self);
         }
         return false;
     }
@@ -344,8 +346,8 @@ pub fn renderCompletion(self: *Ui, batch: *glyphwire.client.Client.Batch) !void 
     defer self.alloc.free(before);
     // Relative to the caret row's first column: the horizontal scroll
     // unwrapped, the row's start in the line wrapped.
-    const word_col = display.width(before, self.displayOpts()) -| self.caret_at.left;
-    const label_col = b.col + self.gutterWidth() + word_col;
+    const word_col = display.width(before, render_ui.displayOpts(self)) -| self.caret_at.left;
+    const label_col = b.col + render_ui.gutterWidth(self) + word_col;
     const want_col = label_col -| (1 + complete_kind_cols);
     const col = @max(b.col, @min(want_col, b.col + (b.cols -| cols)));
 

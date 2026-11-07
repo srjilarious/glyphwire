@@ -34,7 +34,7 @@
 //! owns `top_line`/`left_col`, and it repaints the visible rows -- but on
 //! a pure scroll of less than a screen it shifts the rows it already drew
 //! with one `move_content` and repaints only the exposed band
-//! (`planBufferRender`), rather than rewriting the whole pane every tick.
+//! (`render_ui.planBufferRender`), rather than rewriting the whole pane every tick.
 //!
 //! **The caret is drawn by two parties.** Insert mode uses the host's own
 //! caret as a thin bar on the buffer layer (`set_caret_shape`), the way
@@ -59,6 +59,7 @@ const display = @import("display.zig");
 const softwrap = @import("wrap.zig");
 const search = @import("search.zig");
 const tree_mod = @import("tree.zig");
+pub const Tree = tree_mod.Tree;
 const finder_mod = @import("applib").finder;
 const finderpopup = @import("applib").finderpopup;
 const palette_mod = @import("applib").palette;
@@ -81,6 +82,7 @@ const findbar = @import("findbar.zig");
 pub const FindBarPlace = struct { row: usize, col: usize, layout: findbar.Layout };
 const tabs = @import("tabs.zig");
 const groups = @import("groups.zig");
+pub const Direction = groups.Direction;
 const lsp = @import("lsp.zig");
 const zoe_workspace = @import("workspace.zig");
 const session = @import("session.zig");
@@ -116,7 +118,6 @@ const shellpanel = @import("applib").shellpanel;
 
 const Editor = editor.Editor;
 const Document = @import("document.zig").Document;
-pub const Tree = tree_mod.Tree;
 const Finder = finder_mod.Finder;
 const lineedit = @import("applib").lineedit;
 const treepane = @import("treepane.zig");
@@ -588,7 +589,6 @@ pub const WorkspaceStart = struct {
 };
 
 /// Which way a Ctrl+direction chord moves the focus.
-pub const Direction = groups.Direction;
 
 /// A key that only modifies others. The host reports each one as a key
 /// of its own, under its `left_*` / `right_*` name.
@@ -1245,9 +1245,9 @@ pub const Ui = struct {
     /// `fillSpanRun`'s line list and per-line bounds into `hl_scratch`.
     hl_lines: std.ArrayList(syntax.LineRange) = .empty,
     /// What each screen row of the buffer pane being drawn shows -- see
-    /// `RowView`. Rebuilt by `layoutRows` for whichever group a caller
+    /// `render_ui.RowView`. Rebuilt by `layoutRows` for whichever group a caller
     /// is about to paint or hit-test, never read stale.
-    row_map: std.ArrayList(RowView) = .empty,
+    row_map: std.ArrayList(render_ui.RowView) = .empty,
     /// Where the focused group's caret was last drawn: its screen row in
     /// the buffer pane, and the display column that row starts at. The
     /// hover and completion popups hang off it, which with `wrap` on is
@@ -1441,10 +1441,10 @@ pub const Ui = struct {
         self.loadConfig(cfg_owned.?, environ);
         cfg_owned = null;
         // Before the first buffer, whose file may have a backup to put back.
-        self.startBackups();
+        backupglue.startBackups(self);
         // Before the first buffer too, which may have a language picked
         // by hand last time.
-        self.loadSyntaxMemo();
+        syntaxglue.loadSyntaxMemo(self);
         if (self.hl_config) |*cfg| {
             self.shell.setPosition(cfg.shell_position, cfg.shell_float_percent, self.winSize());
             // Borrowed from the config's arena, which outlives the tree.
@@ -1457,7 +1457,7 @@ pub const Ui = struct {
 
         // After the config (which carries the server list) and before the
         // first buffer (which announces itself to whatever started).
-        self.startLsp(folders, environ);
+        lspglue.startLsp(self, folders, environ);
 
         const target_path: ?[]const u8 = switch (target) {
             .file => |f| f.path,
@@ -1548,7 +1548,7 @@ pub const Ui = struct {
         };
         // Untitled buffers left behind by the last session over these
         // folders (or this workspace file).
-        self.restoreUntitled();
+        backupglue.restoreUntitled(self);
         if (start.theme != null and ws_choice == null) {
             self.buf.ed.setStatus("E185: Cannot find color scheme '{s}' (workspace theme ignored)", .{start.theme.?});
         }
@@ -1746,8 +1746,8 @@ pub const Ui = struct {
     /// keystroke is the shell's.
     pub fn focusShell(self: *Ui) void {
         if (self.shell.isFocused()) return;
-        _ = self.closeHover();
-        self.closeCompletion();
+        _ = render_ui.closeHover(self);
+        completionui.closeCompletion(self);
         self.dismissTabTip();
         self.shell.focus();
         // The shell takes the caret; what zoe last sent no longer stands.
@@ -1855,7 +1855,7 @@ pub const Ui = struct {
             if (filetype.looksBinary(t)) return error.NotTextFile;
         }
 
-        const default_ending = self.defaultLineEnding();
+        const default_ending = saveglue.defaultLineEnding(self);
         const doc = try Document.create(self.alloc, text orelse "", default_ending);
         errdefer doc.destroy(self.alloc);
         slot.* = .{ .ed = try Editor.initView(self.alloc, &doc.buf, path), .doc = doc };
@@ -1865,7 +1865,7 @@ pub const Ui = struct {
             doc.disk = self.diskStamp(path.?);
             // A file this user can't write opens read-only rather than
             // taking edits that `:w` will then refuse to land.
-            if (!self.writable(path.?)) doc.buf.format.read_only = true;
+            if (!saveglue.writable(self, path.?)) doc.buf.format.read_only = true;
         }
         slot.ed.author = self.next_author;
         self.next_author += 1;
@@ -1874,9 +1874,9 @@ pub const Ui = struct {
         slot.ed.search_history = &self.cmdline.search_history;
         // A language picked by hand for this file last time, before
         // anything below asks which language it is in.
-        self.applyRememberedSyntax(slot);
-        slot.ed.line_comment = self.lineCommentFor(slot);
-        slot.ed.colon_block = self.colonBlockFor(slot);
+        syntaxglue.applyRememberedSyntax(self, slot);
+        slot.ed.line_comment = syntaxglue.lineCommentFor(self, slot);
+        slot.ed.colon_block = syntaxglue.colonBlockFor(self, slot);
         slot.ed.hot_exit = self.backup_dir != null;
         // The edit journal: the wrapped scrollbar's row counts follow it
         // (`syncRowCounts`), and so does the incremental reparse when a
@@ -1916,7 +1916,7 @@ pub const Ui = struct {
                 // shared registry; `injections` is the `zoe.conf.lua` switch.
                 const reg: ?*syntax.Registry = if (self.grammars) |*g| g else null;
                 slot.doc.hl.?.configureInjections(reg, cfg.injections);
-                self.selectHighlightLanguage(slot);
+                syntaxglue.selectHighlightLanguage(self, slot);
             } else |_| {}
         }
 
@@ -1924,7 +1924,7 @@ pub const Ui = struct {
         // site, so `:e`, Ctrl+P, the file tree and the first buffer `init`
         // opens all announce it the same way. A no-op without a server, or
         // for a scratch buffer with no path.
-        self.lspDidOpen(slot);
+        lspglue.lspDidOpen(self, slot);
 
         // A `:set lineno=…` typed this session beats the config default,
         // so a buffer opened afterwards matches the ones already open.
@@ -1942,7 +1942,7 @@ pub const Ui = struct {
 
         // Last, so the edits land on a buffer set up like any other --
         // highlighter, language server and all.
-        if (path != null) self.restoreBackup(slot);
+        if (path != null) backupglue.restoreBackup(self, slot);
         return slot;
     }
 
@@ -2242,8 +2242,8 @@ pub const Ui = struct {
             // The host's caret, when it is drawing one, sits on a group's
             // buffer layer: point it at the new one.
             self.caret_host = null;
-            self.closeCompletion();
-            _ = self.closeHover();
+            completionui.closeCompletion(self);
+            _ = render_ui.closeHover(self);
         }
         self.setFocus(.buffer);
         self.status_dirty = true;
@@ -2625,7 +2625,7 @@ pub const Ui = struct {
         switch (action) {
             // Ctrl+S is the plain `:w`: a read-only buffer refuses it.
             .save => {
-                self.save(null, false);
+                saveglue.save(self, null, false);
                 self.status_dirty = true;
             },
             // The file finder, in every mode -- the chord every editor
@@ -2636,16 +2636,16 @@ pub const Ui = struct {
             .commandPalette => try self.openPalette(),
             .listExtensions => try self.openExtList(),
             .selectTheme => try self.openThemePicker(),
-            .selectSyntax => try self.openSyntaxPicker(),
-            .findInGroup => try self.openGroupFiles(),
-            .findInFiles => try self.openGrep(),
+            .selectSyntax => try pickglue.openSyntaxPicker(self),
+            .findInGroup => try pickglue.openGroupFiles(self),
+            .findInFiles => try grepglue.openGrep(self),
             .toggleTree => try self.toggleTree(),
             // Dotfiles and everything `.gitignore` excludes, in one flag --
             // the sidebar, both tree searches and Ctrl+P alike. Global so
             // it works from either pane: which files exist is a
             // session-wide question, not a sidebar-local one.
             .toggleHidden => try self.toggleHidden(),
-            .revealInTree => try self.revealInTree(),
+            .revealInTree => try treepane.revealInTree(self),
             .zoomGroup => try self.zoomToggle(),
             .toggleShell => self.toggleShell(),
             .nextTab => self.stepBuffer(true),
@@ -2677,7 +2677,7 @@ pub const Ui = struct {
                 if (!in_buffer) return false;
                 self.jumpStep(action == .jumpBack);
             },
-            .jump => return self.startJump(),
+            .jump => return jumpglue.startJump(self),
             // Through the system clipboard. (Ctrl+Shift+C / V are
             // swallowed by glyphwire-host, which broadcasts a
             // `copy_request` or sends a `paste` instead -- see those
@@ -2694,7 +2694,7 @@ pub const Ui = struct {
             .cut => {
                 if (self.focus == .tree) {
                     if (self.tree_edit != null or self.tree_ask != null) return false;
-                    try self.treeClipTake(true);
+                    try treepane.treeClipTake(self, true);
                     return true;
                 }
                 if (!in_buffer or self.buf.ed.inPrompt()) return false;
@@ -2706,7 +2706,7 @@ pub const Ui = struct {
             .paste => {
                 if (self.focus == .tree) {
                     if (self.tree_edit != null or self.tree_ask != null) return false;
-                    try self.treePaste();
+                    try treepane.treePaste(self);
                     return true;
                 }
                 if (!in_buffer) return false;
@@ -2714,7 +2714,7 @@ pub const Ui = struct {
                 defer self.alloc.free(text);
                 if (text.len == 0) return true;
                 self.buf.ed.status.clearRetainingCapacity();
-                self.closeCompletion();
+                completionui.closeCompletion(self);
                 try self.pasteIntoBuffer(text);
                 self.status_dirty = true;
             },
@@ -2722,16 +2722,16 @@ pub const Ui = struct {
             // cursor is in.
             .gotoDefinition, .showHover => {
                 if (!in_buffer) return false;
-                self.requestLsp(if (action == .gotoDefinition) .definition else .hover);
+                lspglue.requestLsp(self, if (action == .gotoDefinition) .definition else .hover);
             },
             // Completions here and now, whatever has (or hasn't) been
             // typed. The space the chord also types is swallowed.
             .complete => {
                 if (!in_buffer or self.buf.ed.mode != .insert) return false;
                 self.swallow_text = .space;
-                self.closeCompletion();
+                completionui.closeCompletion(self);
                 self.completion_empty_at = null;
-                self.requestCompletion(null, true);
+                completionui.requestCompletion(self, null, true);
             },
             else => return false,
         }
@@ -2832,52 +2832,11 @@ pub const Ui = struct {
         if (self.tree_visible and self.tree_bounds.cols > 0) {
             try self.client.setLayerSize(
                 self.tree_layer,
-                self.treeContentCols(),
-                self.treeContentRows(),
+                treepane.treeContentCols(self),
+                treepane.treeContentRows(self),
             );
         }
     }
-
-    // ── Tree pane (treepane.zig) ────────────────────────────────────────
-    pub const treeContentRows = treepane.treeContentRows;
-    pub const treeListedRows = treepane.treeListedRows;
-    pub const treeRowEntry = treepane.treeRowEntry;
-    pub const treeContentCols = treepane.treeContentCols;
-    pub const clampTreeScroll = treepane.clampTreeScroll;
-    pub const endsTreeSearch = treepane.endsTreeSearch;
-    pub const treeKey = treepane.treeKey;
-    pub const treePageRows = treepane.treePageRows;
-    pub const treeText = treepane.treeText;
-    pub const treeMove = treepane.treeMove;
-    pub const treeGoto = treepane.treeGoto;
-    pub const revealInTree = treepane.revealInTree;
-    pub const scrollTreeToCursor = treepane.scrollTreeToCursor;
-    pub const scrollTreeToRow = treepane.scrollTreeToRow;
-    pub const treeScrollTop = treepane.treeScrollTop;
-    pub const treeActivate = treepane.treeActivate;
-    pub const startFind = treepane.startFind;
-    pub const cancelFind = treepane.cancelFind;
-    pub const findKey = treepane.findKey;
-    pub const findText = treepane.findText;
-    pub const refilterFind = treepane.refilterFind;
-    pub const applyFind = treepane.applyFind;
-    pub const startTreeCreate = treepane.startTreeCreate;
-    pub const startTreeRename = treepane.startTreeRename;
-    pub const showTreeEdit = treepane.showTreeEdit;
-    pub const cancelTreeEdit = treepane.cancelTreeEdit;
-    pub const treeEditKey = treepane.treeEditKey;
-    pub const treeEditText = treepane.treeEditText;
-    pub const commitTreeEdit = treepane.commitTreeEdit;
-    pub const treeEditError = treepane.treeEditError;
-    pub const retargetBuffers = treepane.retargetBuffers;
-    pub const treeClipTake = treepane.treeClipTake;
-    pub const dropTreeClip = treepane.dropTreeClip;
-    pub const treePaste = treepane.treePaste;
-    pub const copyTreePath = treepane.copyTreePath;
-    pub const startTreeAsk = treepane.startTreeAsk;
-    pub const cancelTreeAsk = treepane.cancelTreeAsk;
-    pub const treeAskKey = treepane.treeAskKey;
-    pub const treeAskText = treepane.treeAskText;
 
     // ── Loop ────────────────────────────────────────────────────────────
 
@@ -2888,22 +2847,22 @@ pub const Ui = struct {
             // the way `:q` would, minus the dirty-buffer guard -- there's
             // no one left to answer it.
             if (hangup.requested()) {
-                _ = self.syncBackups();
+                _ = backupglue.syncBackups(self);
                 _ = self.autosaveWorkspace();
                 break;
             }
             // Before the frame: everything the language servers have said
             // since the last turn, so an arriving diagnostic is drawn in the
             // frame it arrived for rather than the one after.
-            self.drainLsp();
+            lspglue.drainLsp(self);
             // And whatever `zoe <file>` in the shell panel asked for, which
             // wakes this the same way.
             self.drainRemote();
             // And find in files' hits, which ripgrep's reader thread wakes
             // this for as each file finishes.
-            self.drainGrep();
+            grepglue.drainGrep(self);
             self.syncViews();
-            if (self.anyDirty()) try self.render();
+            if (render_ui.anyDirty(self)) try render_ui.render(self);
             if (self.quit) break;
             // After the frame, not before: entering insert mode's frame
             // is what places the host's bar on the buffer layer's cursor,
@@ -2939,14 +2898,14 @@ pub const Ui = struct {
             // polling, so an idle zoe wakes on that beat too; or shortly
             // after inotify reports something, its thread having already
             // woken this wait (`armDiskCheck`).
-            self.armLspChange();
+            lspglue.armLspChange(self);
             self.armDiskCheck();
-            self.armBackup();
+            backupglue.armBackup(self);
             const timeout: std.Io.Timeout = if (self.nextDeadline()) |due|
                 .{ .deadline = due }
             else
                 .none;
-            const parsing = self.highlightPending();
+            const parsing = render_ui.highlightPending(self);
             var batch = if (parsing) self.listener.pollBatch() else self.listener.batch(timeout);
             // Input time runs from the first event's arrival, not from
             // the start of the wait.
@@ -2971,25 +2930,25 @@ pub const Ui = struct {
             if (t_input) |t| self.prof.add(.input, t);
             if (parsing and !self.quit) {
                 const t_parse = self.prof.now();
-                self.stepHighlight();
+                render_ui.stepHighlight(self);
                 self.prof.add(.parse, t_parse);
             }
             // A wake with nothing queued, or the deadline passing: either way
             // this is where the debounced change goes out.
-            if (self.timers.due(self.io, .lsp_change)) self.lspFlushChange();
+            if (self.timers.due(self.io, .lsp_change)) lspglue.lspFlushChange(self);
             // The popup closes if its reason went away in that batch (insert
             // mode left, a click moved the cursor), before a delayed request
             // gets the chance to reopen it.
-            self.syncCompletion();
-            if (self.timers.due(self.io, .completion)) self.requestCompletion(null, false);
+            completionui.syncCompletion(self);
+            if (self.timers.due(self.io, .completion)) completionui.requestCompletion(self, null, false);
             if (self.timers.due(self.io, .tab_tip)) self.showTabTip();
             // Disarmed as it fires, so the next turn arms the next one.
             if (self.timers.take(self.io, .disk_check)) {
                 self.checkDisk();
                 try self.checkTreeDisk();
             }
-            if (self.timers.take(self.io, .backup)) _ = self.syncBackups();
-            if (self.timers.take(self.io, .grep)) self.runGrep();
+            if (self.timers.take(self.io, .backup)) _ = backupglue.syncBackups(self);
+            if (self.timers.take(self.io, .grep)) grepglue.runGrep(self);
             // After the events, before the frame they produced: a mode
             // change in that batch retimes the host's key repeat before
             // the user can hold anything down in the new mode.
@@ -3000,7 +2959,7 @@ pub const Ui = struct {
     /// The soonest thing `run` has to wake for with no input: an armed
     /// timer, or an outstanding language-server request's timeout.
     pub fn nextDeadline(self: *Ui) ?std.Io.Clock.Timestamp {
-        return timers_mod.earlier(self.timers.next(), self.lspRequestDeadline());
+        return timers_mod.earlier(self.timers.next(), lspglue.lspRequestDeadline(self));
     }
 
     pub fn handleEvent(self: *Ui, ev: glyphwire.Event) !void {
@@ -3014,7 +2973,7 @@ pub const Ui = struct {
         // The jump labels were placed against the rows on screen; anything
         // that can move those, or the keyboard, takes them down.
         if (self.jump != null) switch (ev) {
-            .layout, .resize, .scroll_offset, .mouse_button, .focus => self.cancelJump(),
+            .layout, .resize, .scroll_offset, .mouse_button, .focus => jumpglue.cancelJump(self),
             else => {},
         };
         switch (ev) {
@@ -3028,13 +2987,13 @@ pub const Ui = struct {
                 try self.syncContentSizes();
                 if (self.tree_reveal_pending and self.tree_bounds.rows > 0) {
                     self.tree_reveal_pending = false;
-                    self.scrollTreeToCursor();
+                    treepane.scrollTreeToCursor(self);
                 }
                 // The buffer layers' grids were resized: the rows they
                 // hold no longer line up with the panes, so the next frame
                 // can't shift them -- it has to repaint. Every pane moved.
                 for (self.group_list.items) |g| g.markRedraw();
-                self.markTreeDirty(.full);
+                render_ui.markTreeDirty(self, .full);
                 self.status_dirty = true;
                 // The popup is outside the split tree, so this
                 // notification never mentions it -- but it is placed
@@ -3071,7 +3030,7 @@ pub const Ui = struct {
                 self.cell_px_h = r.cell.h;
                 self.buf.full_redraw = true;
                 self.grp.buffer_dirty = true;
-                self.markTreeDirty(.full);
+                render_ui.markTreeDirty(self, .full);
                 self.grp.tabs_dirty = true;
                 self.status_dirty = true;
                 if (self.finder.isOpen()) self.finder.dirty = true;
@@ -3105,7 +3064,7 @@ pub const Ui = struct {
                 // Any group's pane, not just the focused one: the wheel
                 // scrolls whatever is under the pointer.
                 for (self.group_list.items) |g| {
-                    if (so.layer == g.buffer_layer) self.scrollGroupTo(g, so.row, so.col);
+                    if (so.layer == g.buffer_layer) render_ui.scrollGroupTo(self, g, so.row, so.col);
                     // A wheel (plain or shifted) over a tab strip. Only
                     // the column matters -- the strip is one row tall --
                     // and the offset is recorded as already pushed so
@@ -3165,7 +3124,7 @@ pub const Ui = struct {
         if (self.palette.isOpen()) return .palette;
         if (self.finder.isOpen()) return .finder;
         if (self.jump != null) return .jump;
-        if (self.recoverPending()) return .recover;
+        if (backupglue.recoverPending(self)) return .recover;
         return null;
     }
 
@@ -3190,7 +3149,7 @@ pub const Ui = struct {
         const before = EdSnapshot.of(&self.buf.ed);
         // The editor's row motions break lines where the pane does, and a
         // resize, a split or a gutter widening can all move that.
-        self.buf.ed.wrap_cols = self.textCols();
+        self.buf.ed.wrap_cols = render_ui.textCols(self);
 
         switch (ev) {
             .key => |k| {
@@ -3215,14 +3174,14 @@ pub const Ui = struct {
                 // so nothing below here runs. The backup question lets a
                 // bare modifier by: it is on the way to the answer.
                 if (self.activeModal()) |m| switch (m) {
-                    .grep => return self.grepKey(k),
-                    .pick => return self.pickKey(k),
+                    .grep => return grepglue.grepKey(self, k),
+                    .pick => return pickglue.pickKey(self, k),
                     .theme_picker => return self.themePickerKey(k),
                     .ext_list => return self.extListKey(k),
                     .palette => return self.paletteKey(k),
                     .finder => return self.finderKey(k),
-                    .jump => return self.jumpKey(k),
-                    .recover => if (!isModifierKey(k.key)) return self.recoverKey(k),
+                    .jump => return jumpglue.jumpKey(self, k),
+                    .recover => if (!isModifierKey(k.key)) return backupglue.recoverKey(self, k),
                 };
 
                 // The key after Ctrl+W. A modifier pressed on the way to
@@ -3254,7 +3213,7 @@ pub const Ui = struct {
                 // anything: it was never what the keystroke was for.
                 self.dismissTabTip();
                 if (self.hover != null) {
-                    _ = self.closeHover();
+                    _ = render_ui.closeHover(self);
                     if (k.key == .escape) return;
                 }
                 self.swallow_text = .none;
@@ -3262,7 +3221,7 @@ pub const Ui = struct {
                 // below: with it up, Ctrl+N / Ctrl+P move through it
                 // rather than toggling the sidebar or opening the finder.
                 if (self.completion != null and self.focus == .buffer and self.buf.ed.mode == .insert) {
-                    if (try self.completionKey(k)) return;
+                    if (try completionui.completionKey(self, k)) return;
                 }
                 // The same for the `:` line's filename popup, which also
                 // owns Tab there whether it is up or not.
@@ -3293,7 +3252,7 @@ pub const Ui = struct {
                     if (a.isUi() and try self.performUi(a)) return;
                 }
                 if (self.focus == .tree) {
-                    try self.treeKey(k);
+                    try treepane.treeKey(self, k);
                     self.status_dirty = true;
                     return;
                 }
@@ -3304,7 +3263,7 @@ pub const Ui = struct {
                 try self.syncPathMenu();
                 // Out of insert mode (into select mode, say), the popup has
                 // nothing left to complete.
-                if (self.completion != null and self.buf.ed.mode != .insert) self.closeCompletion();
+                if (self.completion != null and self.buf.ed.mode != .insert) completionui.closeCompletion(self);
                 if (was_insert) {
                     if (action) |a| switch (a) {
                         .backspace,
@@ -3313,7 +3272,7 @@ pub const Ui = struct {
                         .deleteWordForward,
                         .deleteSubwordBack,
                         .deleteSubwordForward,
-                        => self.afterInsertEdit(null),
+                        => completionui.afterInsertEdit(self, null),
                         else => {},
                     };
                 }
@@ -3326,52 +3285,52 @@ pub const Ui = struct {
                 // Typing with no key behind it (an input method) doesn't
                 // answer the backup question.
                 if (self.activeModal()) |m| switch (m) {
-                    .grep => return self.grepText(t.text),
-                    .pick => return self.pickText(t.text),
+                    .grep => return grepglue.grepText(self, t.text),
+                    .pick => return pickglue.pickText(self, t.text),
                     .theme_picker => return self.themePickerText(t.text),
                     .ext_list, .recover => return,
                     .palette => return self.palette.text(t.text),
                     .finder => return self.finder.text(t.text),
-                    .jump => return self.jumpText(t.text),
+                    .jump => return jumpglue.jumpText(self, t.text),
                 };
                 self.buf.ed.status.clearRetainingCapacity();
                 if (self.focus == .tree) {
-                    try self.treeText(t.text);
+                    try treepane.treeText(self, t.text);
                     self.status_dirty = true;
                     return;
                 }
                 const was_insert = self.buf.ed.mode == .insert;
                 try self.applyOutcome(try self.buf.ed.feedText(t.text));
-                if (was_insert) self.afterInsertEdit(t.text);
+                if (was_insert) completionui.afterInsertEdit(self, t.text);
                 try self.syncPathMenu();
             },
             .paste => |t| {
                 if (self.shell.isFocused()) return;
                 if (self.activeModal()) |m| switch (m) {
-                    .grep => return self.grepText(t.text),
-                    .pick => return self.pickText(t.text),
+                    .grep => return grepglue.grepText(self, t.text),
+                    .pick => return pickglue.pickText(self, t.text),
                     .theme_picker => return self.themePickerText(t.text),
                     .ext_list, .recover => return,
                     .palette => return self.palette.text(t.text),
                     .finder => return self.finder.text(t.text),
                     // Not a label typed: the jump ends, and the paste
                     // with it.
-                    .jump => return self.cancelJump(),
+                    .jump => return jumpglue.cancelJump(self),
                 };
                 self.buf.ed.status.clearRetainingCapacity();
                 // A paste is not typing: it neither narrows nor opens the
                 // popup.
-                self.closeCompletion();
+                completionui.closeCompletion(self);
                 if (self.focus == .buffer) {
                     try self.pasteIntoBuffer(t.text);
                 } else if (self.tree_edit != null) {
                     // Into the name field, as typing.
-                    try self.treeEditText(t.text);
+                    try treepane.treeEditText(self, t.text);
                 } else if (self.tree_ask == null and self.find == null) {
                     // Ctrl+Shift+V in the sidebar pastes its own
                     // clipboard (`p`); the system clipboard's text has
                     // nowhere to go there.
-                    try self.treePaste();
+                    try treepane.treePaste(self);
                 }
                 self.status_dirty = true;
             },
@@ -3462,15 +3421,15 @@ pub const Ui = struct {
         // describes where the tree cursor is, and the tree cursor stops
         // being what the keyboard drives.
         if (to != .tree) {
-            self.cancelFind();
+            treepane.cancelFind(self);
             // A half-typed name is abandoned the same way, and so is
             // a delete question: no is the safe answer.
-            self.cancelTreeEdit();
-            self.cancelTreeAsk();
+            treepane.cancelTreeEdit(self);
+            treepane.cancelTreeAsk(self);
         }
         // Only the highlight appears or disappears: the listing itself is
         // untouched by a focus change.
-        self.markTreeDirty(.selection);
+        render_ui.markTreeDirty(self, .selection);
         self.status_dirty = true;
     }
 
@@ -3482,8 +3441,8 @@ pub const Ui = struct {
             self.focus = .tree;
         } else if (self.focus == .tree) {
             self.focus = .buffer;
-            self.cancelFind();
-            self.cancelTreeAsk();
+            treepane.cancelFind(self);
+            treepane.cancelTreeAsk(self);
         }
         try self.setTreeVisible(!self.tree_visible);
     }
@@ -3507,7 +3466,7 @@ pub const Ui = struct {
         // re-laid-out wider or narrower.
         self.buf.full_redraw = true;
         self.grp.buffer_dirty = true;
-        self.markTreeDirty(.full);
+        render_ui.markTreeDirty(self, .full);
         self.grp.tabs_dirty = true;
         self.status_dirty = true;
     }
@@ -3520,14 +3479,14 @@ pub const Ui = struct {
     /// A search in progress is dropped: its candidates are indices into
     /// the listing that is about to be replaced.
     pub fn toggleHidden(self: *Ui) !void {
-        self.cancelFind();
-        self.cancelTreeEdit();
+        treepane.cancelFind(self);
+        treepane.cancelTreeEdit(self);
         self.tree.visible.show_hidden = !self.tree.visible.show_hidden;
         self.tree.reload(self.io) catch {};
-        self.clampTreeScroll();
+        treepane.clampTreeScroll(self);
         try self.syncContentSizes();
-        self.scrollTreeToCursor();
-        self.markTreeDirty(.full);
+        treepane.scrollTreeToCursor(self);
+        render_ui.markTreeDirty(self, .full);
         self.buf.ed.setStatus("hidden files {s}", .{
             if (self.tree.visible.show_hidden) "shown" else "hidden",
         });
@@ -3547,8 +3506,8 @@ pub const Ui = struct {
         // A click dismisses the popups the way a keystroke does, with any
         // button, and then does whatever it was going to do.
         if (ev.pressed) {
-            _ = self.closeHover();
-            self.closeCompletion();
+            _ = render_ui.closeHover(self);
+            completionui.closeCompletion(self);
             self.dismissTabTip();
         }
         const middle = ev.button == .middle;
@@ -3573,11 +3532,11 @@ pub const Ui = struct {
         // pointer; the list popups do.
         if (self.activeModal()) |m| switch (m) {
             .grep => {
-                if (ev.pressed) try self.grepClick(ev.cell);
+                if (ev.pressed) try grepglue.grepClick(self, ev.cell);
                 return;
             },
             .pick => {
-                if (ev.pressed) try self.pickClick(ev.cell);
+                if (ev.pressed) try pickglue.pickClick(self, ev.cell);
                 return;
             },
             .theme_picker => {
@@ -3953,11 +3912,11 @@ pub const Ui = struct {
     /// it isn't one: off the column, a wrapped line's continuation row,
     /// or below the buffer's end.
     pub fn foldMarkerAt(self: *Ui, cell: glyphwire.CellPos) ?usize {
-        if (self.foldWidth() == 0) return null;
+        if (render_ui.foldWidth(self) == 0) return null;
         const b = self.grp.buffer_bounds;
         if (cell.row < b.row or cell.row >= b.row + b.rows) return null;
-        if (cell.col != b.col + self.signWidth()) return null;
-        self.layoutRows() catch return null;
+        if (cell.col != b.col + render_ui.signWidth(self)) return null;
+        render_ui.layoutRows(self) catch return null;
         const r = cell.row - b.row;
         if (r >= self.row_map.items.len) return null;
         const rv = self.row_map.items[r];
@@ -3984,25 +3943,25 @@ pub const Ui = struct {
         const rows = @max(b.rows, 1);
         const screen_row = std.math.clamp(cell.row, b.row, b.row + rows - 1) - b.row;
         const last_line = self.buf.ed.buf.lineCount() - 1;
-        self.layoutRows() catch return self.buf.ed.buf.lineStart(@min(self.buf.top_line, last_line));
-        var rv: RowView = if (screen_row < self.row_map.items.len)
+        render_ui.layoutRows(self) catch return self.buf.ed.buf.lineStart(@min(self.buf.top_line, last_line));
+        var rv: render_ui.RowView = if (screen_row < self.row_map.items.len)
             self.row_map.items[screen_row]
         else
-            .{ .line = last_line + 1, .sub = 0, .left = self.buf.left_col, .cols = self.textCols(), .last = true };
+            .{ .line = last_line + 1, .sub = 0, .left = self.buf.left_col, .cols = render_ui.textCols(self), .last = true };
         const line = @min(rv.line, last_line);
 
         const line_text = self.buf.ed.buf.lineText(self.alloc, line) catch
             return self.buf.ed.buf.lineStart(line);
         defer self.alloc.free(line_text);
-        const opts = self.displayOpts();
+        const opts = render_ui.displayOpts(self);
         // Below the end of the buffer: the last line's last row, as if
         // the click had landed on it.
         if (rv.line > last_line and self.buf.ed.wrap) {
-            const place = softwrap.rowAt(line_text, opts, self.textCols(), std.math.maxInt(usize));
+            const place = softwrap.rowAt(line_text, opts, render_ui.textCols(self), std.math.maxInt(usize));
             rv = .{ .line = line, .sub = place.index, .left = place.row.start_col, .cols = place.row.end_col - place.row.start_col, .last = true };
         }
 
-        const text_left = b.col + self.gutterWidth();
+        const text_left = b.col + render_ui.gutterWidth(self);
         const rel_col = if (cell.col > text_left) cell.col - text_left else 0;
         var dcol = rv.left + rel_col;
         // Past the end of a wrapped row that isn't its line's last is
@@ -4030,17 +3989,17 @@ pub const Ui = struct {
         // A click abandons a name being typed -- and takes the virtual
         // row with it, so the index below is the tree's own. A delete
         // question is answered no.
-        self.cancelTreeEdit();
-        self.cancelTreeAsk();
+        treepane.cancelTreeEdit(self);
+        treepane.cancelTreeAsk(self);
 
         const index = self.tree_scroll.row + (ev.cell.row - b.row);
         if (index >= self.tree.len()) return;
         // A click is a new starting point, so it drops any search the way
         // every other cursor move does.
-        self.cancelFind();
+        treepane.cancelFind(self);
         self.setFocus(.tree);
-        self.treeGoto(index);
-        try self.treeActivate();
+        treepane.treeGoto(self, index);
+        try treepane.treeActivate(self);
         self.status_dirty = true;
     }
 
@@ -4073,9 +4032,9 @@ pub const Ui = struct {
     /// backups off, there must be none -- and the workspace is saved.
     fn quitChecked(self: *Ui, force: bool) void {
         if (force) {
-            self.discardBackups();
+            backupglue.discardBackups(self);
         } else {
-            if (!self.hotExitReady()) return;
+            if (!backupglue.hotExitReady(self)) return;
             if (!self.autosaveWorkspace()) return;
         }
         self.quit = true;
@@ -4087,9 +4046,9 @@ pub const Ui = struct {
             .none => {},
             // The editor has already refused a plain `:w` on a read-only
             // buffer (E45), so whatever arrives here is let through.
-            .write => |target| self.save(self.expandArg(target, &home_buf), true),
+            .write => |target| saveglue.save(self, self.expandArg(target, &home_buf), true),
             .write_quit => |target| {
-                self.save(self.expandArg(target, &home_buf), true);
+                saveglue.save(self, self.expandArg(target, &home_buf), true);
                 if (self.buf.ed.buf.dirty) return;
                 self.quitChecked(false);
             },
@@ -4098,13 +4057,13 @@ pub const Ui = struct {
             // the name people type when they have several open.
             .quit => |q| self.quitChecked(q.force),
             .quit_all => |q| self.quitChecked(q.force),
-            .write_all => _ = self.saveAll(),
-            .write_quit_all => if (self.saveAll()) self.quitChecked(false),
+            .write_all => _ = saveglue.saveAll(self),
+            .write_quit_all => if (saveglue.saveAll(self)) self.quitChecked(false),
             // `:e <path>` opens a tab; a bare `:e` re-reads this one.
             .edit => |target| {
                 if (self.expandArg(target, &home_buf)) |t| try self.openFile(t) else try self.reloadCurrent();
             },
-            .grep => |pattern| if (pattern) |p| try self.openGrepWith(p) else try self.openGrep(),
+            .grep => |pattern| if (pattern) |p| try grepglue.openGrepWith(self, p) else try grepglue.openGrep(self),
             // `:view <path>`: opened like `:e`, then made read-only --
             // a tab already showing it included.
             .view => |target| {
@@ -4132,7 +4091,7 @@ pub const Ui = struct {
                     self.status_dirty = true;
                     return;
                 };
-                if (o.force) self.discardBackups() else if (!self.hotExitReady()) return;
+                if (o.force) backupglue.discardBackups(self) else if (!backupglue.hotExitReady(self)) return;
                 try self.workspaceOpen(path);
             },
             .pwd => {
@@ -4152,16 +4111,16 @@ pub const Ui = struct {
 
             // The language-server commands. The editor core named them; the
             // servers, the diagnostics and the jumplist all live here.
-            .lsp_hover => self.requestLsp(.hover),
-            .lsp_definition => self.requestLsp(.definition),
-            .diag_step => |d| self.stepDiagnostic(d.forward),
-            .lsp_status => |arg| self.lspStatus(arg),
-            .diag_list => self.diagList(),
+            .lsp_hover => lspglue.requestLsp(self, .hover),
+            .lsp_definition => lspglue.requestLsp(self, .definition),
+            .diag_step => |d| lspglue.stepDiagnostic(self, d.forward),
+            .lsp_status => |arg| lspglue.lspStatus(self, arg),
+            .diag_list => lspglue.diagList(self),
             .extensions_list => try self.openExtList(),
             .theme_picker => try self.openThemePicker(),
-            .syntax_picker => try self.openSyntaxPicker(),
-            .set_syntax => |arg| self.setSyntaxCommand(arg),
-            .recover => try self.recoverAll(),
+            .syntax_picker => try pickglue.openSyntaxPicker(self),
+            .set_syntax => |arg| syntaxglue.setSyntaxCommand(self, arg),
+            .recover => try backupglue.recoverAll(self),
             .theme => |arg| self.themeCommand(arg),
             .shell_position => |arg| self.shellPositionCommand(arg),
         }
@@ -4205,7 +4164,7 @@ pub const Ui = struct {
     /// line to the system clipboard, or in the sidebar the entry's path.
     fn copyToClipboard(self: *Ui) !void {
         if (self.focus == .tree) {
-            try self.copyTreePath();
+            try treepane.copyTreePath(self);
             self.status_dirty = true;
             return;
         }
@@ -4277,12 +4236,12 @@ pub const Ui = struct {
         // Re-root the tree at the resolved absolute cwd. (A name field
         // can't be up -- `:cd` is typed in the buffer pane, and leaving
         // the tree closed it -- but its rows are about to vanish.)
-        self.cancelTreeEdit();
+        treepane.cancelTreeEdit(self);
 
         if (Tree.init(self.alloc, self.io, new_root, self.tree.visible)) |fresh| {
             // A search's candidates are indices into the listing that is
             // about to be replaced.
-            self.cancelFind();
+            treepane.cancelFind(self);
             self.tree.deinit();
             self.tree = fresh;
             self.tree_scroll = .{};
@@ -4291,7 +4250,7 @@ pub const Ui = struct {
             self.syncContentSizes() catch {};
         } else |_| {}
 
-        self.markTreeDirty(.full);
+        render_ui.markTreeDirty(self, .full);
         self.status_dirty = true;
         self.buf.ed.setStatus("{s}", .{new_root});
     }
@@ -4324,8 +4283,8 @@ pub const Ui = struct {
         }
 
         // Row indices are about to move under both.
-        self.cancelFind();
-        self.cancelTreeEdit();
+        treepane.cancelFind(self);
+        treepane.cancelTreeEdit(self);
         const name = zoe_workspace.defaultName(abs);
         if (!try self.tree.addRoot(self.io, .{ .path = abs, .name = name })) {
             self.buf.ed.setStatus("\"{s}\" is already in the workspace", .{abs});
@@ -4364,8 +4323,8 @@ pub const Ui = struct {
             return;
         }
 
-        self.cancelFind();
-        self.cancelTreeEdit();
+        treepane.cancelFind(self);
+        treepane.cancelTreeEdit(self);
         const path = try self.alloc.dupe(u8, self.tree.roots.items[index].path);
         defer self.alloc.free(path);
         try self.tree.removeRoot(self.io, index);
@@ -4509,7 +4468,7 @@ pub const Ui = struct {
                 var active: usize = 0;
                 for (g.buffers.items, 0..) |slot, i| {
                     // A scratch buffer has no file to come back from.
-                    const abs = self.slotAbs(slot) orelse continue;
+                    const abs = lspglue.slotAbs(self, slot) orelse continue;
                     if (i == g.active) active = files.items.len;
                     try files.append(arena, abs);
                 }
@@ -4579,7 +4538,7 @@ pub const Ui = struct {
             self.tree_cols = sb.width;
             self.client.setLayerVisible(self.tree_layer, sb.visible) catch {};
             try self.applySplitChildren();
-            self.markTreeDirty(.full);
+            render_ui.markTreeDirty(self, .full);
         }
 
         if (!theme_found) {
@@ -4595,7 +4554,7 @@ pub const Ui = struct {
         self.ws_file = null;
         if (zoe_workspace.formatOf(abs) == .zoe) self.ws_file = abs else self.alloc.free(abs);
         // With `ws_file` set: the new scope is what picks them.
-        self.restoreUntitled();
+        backupglue.restoreUntitled(self);
     }
 
     /// Re-roots the sidebar on `folders`, telling the language servers
@@ -4607,8 +4566,8 @@ pub const Ui = struct {
         const fresh = try Tree.initRoots(self.alloc, self.io, specs, self.tree.visible);
 
         // Row indices are about to mean nothing.
-        self.cancelFind();
-        self.cancelTreeEdit();
+        treepane.cancelFind(self);
+        treepane.cancelTreeEdit(self);
         if (self.lsp_pool) |*pool| {
             // New folders first, so a server never sees an empty workspace.
             for (folders) |f| {
@@ -4636,8 +4595,8 @@ pub const Ui = struct {
         self.tab_drag = null;
         self.showDropTarget(null);
         self.drag = null;
-        _ = self.closeHover();
-        self.closeCompletion();
+        _ = render_ui.closeHover(self);
+        completionui.closeCompletion(self);
         self.dismissTabTip();
         self.tab_tip_group = null;
         self.tab_tip_index = null;
@@ -4665,7 +4624,7 @@ pub const Ui = struct {
     /// Closes and frees every buffer in `g`, leaving its list empty.
     pub fn releaseSlots(self: *Ui, g: *Group) void {
         for (g.buffers.items) |slot| {
-            if (slot.doc.refs == 1) self.lspDidClose(slot);
+            if (slot.doc.refs == 1) lspglue.lspDidClose(self, slot);
             slot.deinit(self.alloc);
         }
         g.buffers.clearRetainingCapacity();
@@ -4788,10 +4747,10 @@ pub const Ui = struct {
     /// expand or collapse: the viewport pulled back, the grid resized, the
     /// cursor followed, everything repainted.
     pub fn treeChanged(self: *Ui) !void {
-        self.clampTreeScroll();
+        treepane.clampTreeScroll(self);
         try self.syncContentSizes();
-        self.scrollTreeToCursor();
-        self.markTreeDirty(.full);
+        treepane.scrollTreeToCursor(self);
+        render_ui.markTreeDirty(self, .full);
     }
 
     // ── Finder ──────────────────────────────────────────────────────────
@@ -4802,8 +4761,8 @@ pub const Ui = struct {
     pub fn openFinder(self: *Ui) !void {
         // The popup is modal, so a tree search underneath it would have
         // the statusline to itself with no way left to type into it.
-        self.cancelFind();
-        self.closePick();
+        treepane.cancelFind(self);
+        pickglue.closePick(self);
         // Every workspace folder, each hit prefixed with its folder's
         // name; one folder lists exactly as it always has.
         var specs: std.ArrayList(finder_mod.RootSpec) = .empty;
@@ -4896,10 +4855,10 @@ pub const Ui = struct {
         // Modal, like the finder: a tree search left running under it
         // would have nothing to type into, and the hover and completion
         // popups would float over it.
-        self.cancelFind();
-        _ = self.closeHover();
-        self.closeCompletion();
-        self.closePick();
+        treepane.cancelFind(self);
+        _ = render_ui.closeHover(self);
+        completionui.closeCompletion(self);
+        pickglue.closePick(self);
         if (self.finder.isOpen()) self.finder.close();
 
         const scope = self.keyScope();
@@ -4992,10 +4951,10 @@ pub const Ui = struct {
     /// what `startExtensions` made of `config.extensions`. Modal like the
     /// palette, which it closes.
     pub fn openExtList(self: *Ui) !void {
-        self.cancelFind();
-        _ = self.closeHover();
-        self.closeCompletion();
-        self.closePick();
+        treepane.cancelFind(self);
+        _ = render_ui.closeHover(self);
+        completionui.closeCompletion(self);
+        pickglue.closePick(self);
         if (self.finder.isOpen()) self.finder.close();
         if (self.palette.isOpen()) self.palette.close();
 
@@ -5221,7 +5180,7 @@ pub const Ui = struct {
                 try self.openFile(if (open) |slot| slot.ed.path.? else req.path);
                 // `openFile` refuses a binary file with only a status
                 // message, leaving the tab that was shown.
-                const shown = self.slotAbs(self.buf);
+                const shown = lspglue.slotAbs(self, self.buf);
                 if (shown == null or !std.mem.eql(u8, shown.?, req.path)) {
                     var buf: [512]u8 = undefined;
                     const why = if (self.buf.ed.status.items.len > 0) self.buf.ed.status.items else "can't open";
@@ -5249,7 +5208,7 @@ pub const Ui = struct {
     fn findAbsolute(self: *Ui, abs: []const u8) ?*Slot {
         for (self.group_list.items) |g| {
             for (g.buffers.items) |slot| {
-                const p = self.slotAbs(slot) orelse continue;
+                const p = lspglue.slotAbs(self, slot) orelse continue;
                 if (std.mem.eql(u8, p, abs)) return slot;
             }
         }
@@ -5280,12 +5239,12 @@ pub const Ui = struct {
 
         // `loadText` re-owns the path, freeing the string `path` points
         // at, so everything below reads it back off the editor.
-        self.buf.ed.default_line_ending = self.defaultLineEnding();
+        self.buf.ed.default_line_ending = saveglue.defaultLineEnding(self);
         try self.buf.ed.loadText(bytes, path);
         self.buf.doc.disk = self.diskStamp(self.buf.ed.path.?);
         self.buf.doc.disk_warned = null;
         self.buf.doc.gone = false;
-        self.selectHighlightLanguage(self.buf);
+        syntaxglue.selectHighlightLanguage(self, self.buf);
         // Wholly different contents: the servers' copy is stale in a way the
         // edit watermark can't express, so force the next flush to send.
         self.buf.doc.lsp_sent_edits = self.buf.ed.buf.edits -% 1;
@@ -5354,7 +5313,7 @@ pub const Ui = struct {
         w.begin();
         for (self.group_list.items) |g| {
             for (g.buffers.items) |slot| {
-                const abs = self.slotAbs(slot) orelse continue;
+                const abs = lspglue.slotAbs(self, slot) orelse continue;
                 const dir = std.fs.path.dirname(abs) orelse continue;
                 w.want(dir) catch {};
             }
@@ -5441,13 +5400,13 @@ pub const Ui = struct {
         if (active) {
             // Byte offsets into the old text are meaningless now.
             self.drag = null;
-            _ = self.closeHover();
-            self.closeCompletion();
+            _ = render_ui.closeHover(self);
+            completionui.closeCompletion(self);
         }
 
         // Null path: `loadText` keeps the one it has.
         slot.ed.loadText(bytes, null) catch return;
-        self.selectHighlightLanguage(slot);
+        syntaxglue.selectHighlightLanguage(self, slot);
         // Same as `reloadCurrent`: the servers' copy is stale in a way the
         // edit watermark can't express. A background buffer's goes out
         // when it is next made active, like any of its edits would.
@@ -5634,10 +5593,10 @@ pub const Ui = struct {
             // A forced close throws the unsaved edits away, backup
             // included; a clean tab's backup is one still waiting to be
             // recovered.
-            if (slot.ed.buf.dirty) self.dropBackup(slot);
+            if (slot.ed.buf.dirty) backupglue.dropBackup(self, slot);
             // While the slot still exists: `didClose` needs its path, and
             // the stored diagnostics go with it.
-            self.lspDidClose(slot);
+            lspglue.lspDidClose(self, slot);
         }
 
         const closed_active = index == self.grp.active;
@@ -5713,44 +5672,6 @@ pub const Ui = struct {
         }
     }
 
-    // ── Per-language settings (syntaxglue.zig) ─────────────────────────
-    pub const languageOf = syntaxglue.languageOf;
-    pub const lineCommentFor = syntaxglue.lineCommentFor;
-    pub const colonBlockFor = syntaxglue.colonBlockFor;
-    pub const selectHighlightLanguage = syntaxglue.selectHighlightLanguage;
-    pub const refreshLanguage = syntaxglue.refreshLanguage;
-    pub const setSyntaxCommand = syntaxglue.setSyntaxCommand;
-    pub const loadSyntaxMemo = syntaxglue.loadSyntaxMemo;
-    pub const applyRememberedSyntax = syntaxglue.applyRememberedSyntax;
-    pub const languageFollowsRename = syntaxglue.languageFollowsRename;
-
-    // ── Language picker and group files (pickglue.zig) ─────────────────
-    pub const openSyntaxPicker = pickglue.openSyntaxPicker;
-    pub const openGroupFiles = pickglue.openGroupFiles;
-    pub const pickKey = pickglue.pickKey;
-    pub const pickText = pickglue.pickText;
-    pub const pickClick = pickglue.pickClick;
-    pub const closePick = pickglue.closePick;
-
-    // ── Find in files (grepglue.zig) ───────────────────────────────────
-    pub const openGrep = grepglue.openGrep;
-    pub const openGrepWith = grepglue.openGrepWith;
-    pub const closeGrep = grepglue.closeGrep;
-    pub const runGrep = grepglue.runGrep;
-    pub const drainGrep = grepglue.drainGrep;
-    pub const grepKey = grepglue.grepKey;
-    pub const grepText = grepglue.grepText;
-    pub const grepClick = grepglue.grepClick;
-    pub const grepHighlighting = grepglue.grepHighlighting;
-
-    // ── Saving (saveglue.zig) ──────────────────────────────────────────
-    pub const save = saveglue.save;
-    pub const saveSlot = saveglue.saveSlot;
-    pub const saveAll = saveglue.saveAll;
-    pub const saveFixupsFor = saveglue.saveFixupsFor;
-    pub const defaultLineEnding = saveglue.defaultLineEnding;
-    pub const writable = saveglue.writable;
-
     // ── Language servers ────────────────────────────────────────────────
     //
     // `zoe/lsp.zig`
@@ -5758,51 +5679,6 @@ pub const Ui = struct {
     // said, and everything here is the editor's half -- when to tell them
     // about a buffer, what to do with an answer, and how a diagnostic gets
     // onto the screen. The editor's half is `zoe/lspglue.zig`.
-    pub const startLsp = lspglue.startLsp;
-    pub const lspGrammarFor = lspglue.lspGrammarFor;
-    pub const lspDidOpen = lspglue.lspDidOpen;
-    pub const lspDidClose = lspglue.lspDidClose;
-    pub const lspDidSave = lspglue.lspDidSave;
-    pub const armLspChange = lspglue.armLspChange;
-    pub const lspFlushChange = lspglue.lspFlushChange;
-    pub const lspRequestDeadline = lspglue.lspRequestDeadline;
-    pub const slotAbs = lspglue.slotAbs;
-    pub const invalidateAbs = lspglue.invalidateAbs;
-    pub const drainLsp = lspglue.drainLsp;
-    pub const handleLspEvent = lspglue.handleLspEvent;
-    pub const applyTimeout = lspglue.applyTimeout;
-    pub const applyDiagnostics = lspglue.applyDiagnostics;
-    pub const byteColumn = lspglue.byteColumn;
-    pub const slotForPath = lspglue.slotForPath;
-    pub const requestLsp = lspglue.requestLsp;
-    pub const applyHover = lspglue.applyHover;
-    pub const highlightHoverBlocks = lspglue.highlightHoverBlocks;
-    pub const applyDefinition = lspglue.applyDefinition;
-    pub const stepDiagnostic = lspglue.stepDiagnostic;
-    pub const lspStatus = lspglue.lspStatus;
-    pub const restartLsp = lspglue.restartLsp;
-    pub const diagList = lspglue.diagList;
-
-    // ── Unsaved-change backups (backupglue.zig) ────────────────────────
-    pub const startBackups = backupglue.startBackups;
-    pub const writeBackup = backupglue.writeBackup;
-    pub const dropBackup = backupglue.dropBackup;
-    pub const syncBackups = backupglue.syncBackups;
-    pub const armBackup = backupglue.armBackup;
-    pub const hotExitReady = backupglue.hotExitReady;
-
-    pub const discardBackups = backupglue.discardBackups;
-    pub const restoreBackup = backupglue.restoreBackup;
-    pub const recoverPending = backupglue.recoverPending;
-    pub const recoverKey = backupglue.recoverKey;
-    pub const restoreUntitled = backupglue.restoreUntitled;
-    pub const recoverAll = backupglue.recoverAll;
-
-    // ── Jump labels (jumpglue.zig) ─────────────────────────────────────
-    pub const startJump = jumpglue.startJump;
-    pub const cancelJump = jumpglue.cancelJump;
-    pub const jumpKey = jumpglue.jumpKey;
-    pub const jumpText = jumpglue.jumpText;
 
     // ── Window title ────────────────────────────────────────────────────
     /// Names this context `zoe <file>` after the focused buffer (`~` for
@@ -5810,7 +5686,7 @@ pub const Ui = struct {
     /// when it changed, so the per-frame call is a string compare.
     pub fn syncTitle(self: *Ui) void {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const where = self.slotAbs(self.buf) orelse blk: {
+        const where = lspglue.slotAbs(self, self.buf) orelse blk: {
             const n = std.process.currentPath(self.io, &cwd_buf) catch 0;
             break :blk cwd_buf[0..n];
         };
@@ -5818,19 +5694,6 @@ pub const Ui = struct {
         const shown = homepath.collapseHome(where, self.environ.get("HOME"), &home_buf);
         self.title.set(self.client, "zoe", shown);
     }
-
-    // ── Completion (completionui.zig) ───────────────────────────────────
-    pub const requestCompletion = completionui.requestCompletion;
-    pub const applyCompletion = completionui.applyCompletion;
-    pub const refilterCompletion = completionui.refilterCompletion;
-    pub const closeCompletion = completionui.closeCompletion;
-    pub const isCompletionTrigger = completionui.isCompletionTrigger;
-    pub const afterInsertEdit = completionui.afterInsertEdit;
-    pub const armCompletion = completionui.armCompletion;
-    pub const syncCompletion = completionui.syncCompletion;
-    pub const acceptCompletion = completionui.acceptCompletion;
-    pub const completionKey = completionui.completionKey;
-    pub const renderCompletion = completionui.renderCompletion;
 
     // ── Jumps and themes ────────────────────────────────────────────────
 
@@ -5925,10 +5788,10 @@ pub const Ui = struct {
     /// which it closes.
     pub fn openThemePicker(self: *Ui) !void {
         if (self.theme_picker.isOpen()) return;
-        self.cancelFind();
-        _ = self.closeHover();
-        self.closeCompletion();
-        self.closePick();
+        treepane.cancelFind(self);
+        _ = render_ui.closeHover(self);
+        completionui.closeCompletion(self);
+        pickglue.closePick(self);
         if (self.finder.isOpen()) self.finder.close();
         if (self.palette.isOpen()) self.palette.close();
         if (self.ext_list.isOpen()) self.ext_list.close();
@@ -6081,8 +5944,8 @@ pub const Ui = struct {
         }
         if (self.hover_hl) |*h| h.setTheme(syn);
 
-        _ = self.closeHover();
-        self.closeCompletion();
+        _ = render_ui.closeHover(self);
+        completionui.closeCompletion(self);
         self.dismissTabTip();
         try self.popups.applyTheme(c, self.th.panelStyle(), frame_changed);
         if (frame_changed) self.shell.setFrameStyle(self.th.panelStyle());
@@ -6094,7 +5957,7 @@ pub const Ui = struct {
         // theme's.
         try self.grep.setStyle(paletteStyle(&self.th));
         // Restyled per list as it opens; one up now closes like the hover.
-        self.closePick();
+        pickglue.closePick(self);
 
         self.tree_dirty = .full;
         self.status_dirty = true;
@@ -6142,101 +6005,6 @@ pub const Ui = struct {
             .hint => role(.diag_hint),
         };
     }
-
-    // ── Render (render.zig) ─────────────────────────────────────────────
-    pub const render = render_ui.render;
-    pub const anyGroupDirty = render_ui.anyGroupDirty;
-    pub const anyDirty = render_ui.anyDirty;
-    pub const renderGroup = render_ui.renderGroup;
-    pub const markTreeDirty = render_ui.markTreeDirty;
-    pub const writeAt = render_ui.writeAt;
-    pub const renderBuffer = render_ui.renderBuffer;
-    pub const caretCell = render_ui.caretCell;
-    pub const repaintSelectionChange = render_ui.repaintSelectionChange;
-    pub const repaintCaretRows = render_ui.repaintCaretRows;
-    pub const syncHighlight = render_ui.syncHighlight;
-    pub const parsePrefixEnd = render_ui.parsePrefixEnd;
-    pub const parseBudget = render_ui.parseBudget;
-    pub const highlightPending = render_ui.highlightPending;
-    pub const stepHighlight = render_ui.stepHighlight;
-    pub const repaintViewsOf = render_ui.repaintViewsOf;
-    pub const addDirtyLine = render_ui.addDirtyLine;
-    pub const renderChangedRows = render_ui.renderChangedRows;
-    pub const dirtyLineListed = render_ui.dirtyLineListed;
-    pub const renderBufferRows = render_ui.renderBufferRows;
-    pub const gutterWidth = render_ui.gutterWidth;
-    pub const foldWidth = render_ui.foldWidth;
-    pub const signWidth = render_ui.signWidth;
-    pub const textCols = render_ui.textCols;
-    pub const renderGutterCell = render_ui.renderGutterCell;
-    pub const diagSeverityForLine = render_ui.diagSeverityForLine;
-    pub const renderBufferRow = render_ui.renderBufferRow;
-    pub const paintDiagnosticRow = render_ui.paintDiagnosticRow;
-    pub const paintFoldTail = render_ui.paintFoldTail;
-    pub const hoverRect = render_ui.hoverRect;
-    pub const renderHover = render_ui.renderHover;
-    pub const hideHover = render_ui.hideHover;
-    pub const renderTabTip = render_ui.renderTabTip;
-    pub const closeHover = render_ui.closeHover;
-    pub const paintMatchRow = render_ui.paintMatchRow;
-    pub const paintRowSpan = render_ui.paintRowSpan;
-    pub const paintSelectionRow = render_ui.paintSelectionRow;
-    pub const renderRowSpans = render_ui.renderRowSpans;
-    pub const span_run_gap = render_ui.span_run_gap;
-    pub const fillSpanCache = render_ui.fillSpanCache;
-    pub const fillSpanRun = render_ui.fillSpanRun;
-    pub const rowSpansImpl = render_ui.rowSpansImpl;
-    pub const RowRange = render_ui.RowRange;
-    pub const flushRowGroup = render_ui.flushRowGroup;
-    pub const writeSpaces = render_ui.writeSpaces;
-    pub const BufLines = render_ui.BufLines;
-    pub const layoutRows = render_ui.layoutRows;
-    pub const RowPos = render_ui.RowPos;
-    pub const lineRows = render_ui.lineRows;
-    pub const wrappedLineRows = render_ui.wrappedLineRows;
-    pub const cursorRowPos = render_ui.cursorRowPos;
-    pub const rowsBetween = render_ui.rowsBetween;
-    pub const rowsBack = render_ui.rowsBack;
-    pub const rowPosBefore = render_ui.rowPosBefore;
-    pub const scrollBufferToCursor = render_ui.scrollBufferToCursor;
-    pub const scrollWrappedToCursor = render_ui.scrollWrappedToCursor;
-    pub const scrollRowsToCursor = render_ui.scrollRowsToCursor;
-    pub const wrappedScrollDelta = render_ui.wrappedScrollDelta;
-    pub const scrollGroupTo = render_ui.scrollGroupTo;
-    pub const lastWholeLine = render_ui.lastWholeLine;
-    pub const syncBufferScrollbar = render_ui.syncBufferScrollbar;
-    pub const barRows = render_ui.barRows;
-    pub const placeOfRow = render_ui.placeOfRow;
-    pub const syncRowCounts = render_ui.syncRowCounts;
-    pub const displayOpts = render_ui.displayOpts;
-    pub const cursorDisplayCol = render_ui.cursorDisplayCol;
-    pub const cursorGrapheme = render_ui.cursorGrapheme;
-    pub const renderTree = render_ui.renderTree;
-    pub const renderTreeEditRow = render_ui.renderTreeEditRow;
-    pub const renderTreeSelection = render_ui.renderTreeSelection;
-    pub const iconFor = render_ui.iconFor;
-    pub const renderTabs = render_ui.renderTabs;
-    pub const writeStripRun = render_ui.writeStripRun;
-    pub const cursorDiagnostic = render_ui.cursorDiagnostic;
-    pub const renderStatus = render_ui.renderStatus;
-    pub const modeName = render_ui.modeName;
-
 };
-
-pub const RowView = render_ui.RowView;
-pub const layoutRowMap = render_ui.layoutRowMap;
-pub const rowMapHash = render_ui.rowMapHash;
-pub const BufferRenderState = render_ui.BufferRenderState;
-pub const BufferRender = render_ui.BufferRender;
-pub const planBufferRender = render_ui.planBufferRender;
-pub const gutterWidthFor = render_ui.gutterWidthFor;
-pub const gutterCellText = render_ui.gutterCellText;
-pub const selEql = render_ui.selEql;
-pub const spanColorAt = render_ui.spanColorAt;
-pub const colorOptEql = render_ui.colorOptEql;
-pub const HoverRow = render_ui.HoverRow;
-pub const spaces = render_ui.spaces;
-pub const wrapHover = render_ui.wrapHover;
-pub const colorRuns = render_ui.colorRuns;
 
 // ── Hover rows ─────────────────────────────────────────────────────────────

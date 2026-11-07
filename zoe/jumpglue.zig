@@ -17,6 +17,8 @@ const jump_mod = @import("jump.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const completionui = @import("completionui.zig");
+const render_ui = @import("render.zig");
 
 /// Shift+Enter: labels over the focused pane's word starts. False where
 /// there is no buffer cursor to move (the tree, the `:` / `/` lines, the
@@ -24,7 +26,7 @@ const Ui = ui.Ui;
 /// up takes the labels down.
 pub fn startJump(self: *Ui) !bool {
     if (self.jump != null) {
-        self.cancelJump();
+        cancelJump(self);
         return true;
     }
     if (self.focus != .buffer) return false;
@@ -32,14 +34,14 @@ pub fn startJump(self: *Ui) !bool {
         .command, .search, .find, .goto_line => return false,
         .normal, .insert, .visual, .visual_line, .select => {},
     }
-    _ = self.closeHover();
-    self.closeCompletion();
+    _ = render_ui.closeHover(self);
+    completionui.closeCompletion(self);
 
     // The rows as they are on screen: the frame that drew them may have
     // been another group's, and `row_map` is shared.
-    try self.layoutRows();
+    try render_ui.layoutRows(self);
     const buf = self.buf.ed.buf;
-    const opts = self.displayOpts();
+    const opts = render_ui.displayOpts(self);
     var found: std.ArrayList(jump_mod.Target) = .empty;
     defer found.deinit(self.alloc);
     for (self.row_map.items, 0..) |rv, r| {
@@ -57,9 +59,9 @@ pub fn startJump(self: *Ui) !bool {
     // Nearest to the caret; the top left if it is scrolled out of view.
     var caret_row: usize = 0;
     var caret_col: usize = 0;
-    if (try self.caretCell(self.buf.ed.pos().line)) |c| {
+    if (try render_ui.caretCell(self, self.buf.ed.pos().line)) |c| {
         caret_row = c.row;
-        caret_col = c.col - self.gutterWidth();
+        caret_col = c.col - render_ui.gutterWidth(self);
     }
     self.jump = try jump_mod.Jump.init(self.alloc, found.items, caret_row, caret_col);
     self.jump_group = self.grp;
@@ -97,7 +99,7 @@ pub fn jumpKey(self: *Ui, k: glyphwire.KeyEvent) void {
         markJumpDirty(self);
         return;
     }
-    self.cancelJump();
+    cancelJump(self);
 }
 
 /// Typed text while a jump is up: each letter narrows the labels, and
@@ -107,9 +109,9 @@ pub fn jumpText(self: *Ui, text: []const u8) void {
         const j = if (self.jump) |*j| j else return;
         switch (j.key(c)) {
             .narrowed => markJumpDirty(self),
-            .miss => self.cancelJump(),
+            .miss => cancelJump(self),
             .chosen => |off| {
-                self.cancelJump();
+                cancelJump(self);
                 self.pushJump();
                 _ = self.buf.ed.jumpTo(off);
                 self.grp.buffer_dirty = true;

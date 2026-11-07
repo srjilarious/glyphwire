@@ -26,6 +26,7 @@ const syntaxmemo = @import("syntaxmemo.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const lspglue = @import("lspglue.zig");
 const Slot = ui.Slot;
 const Document = @import("document.zig").Document;
 
@@ -45,7 +46,7 @@ pub fn langs(self: *const Ui) []const syntax.LangDef {
 /// `filenames` glob with a `/` in it means the same wherever zoe was
 /// started; the path as typed when that can't be resolved.
 fn matchPath(self: *Ui, slot: *Slot) ?[]const u8 {
-    return self.slotAbs(slot) orelse slot.ed.path;
+    return lspglue.slotAbs(self, slot) orelse slot.ed.path;
 }
 
 /// The language `slot`'s file is in by its name alone, ignoring a
@@ -173,11 +174,11 @@ pub fn reportLanguage(self: *Ui, slot: *Slot) void {
 /// remembered for the file -- or forgotten, for auto-detect.
 pub fn setSyntax(self: *Ui, slot: *Slot, lang: ?[]const u8) !void {
     // While the old language still resolves: these servers are its.
-    self.lspDidClose(slot);
+    lspglue.lspDidClose(self, slot);
     slot.doc.lsp_opened = false;
     try putOverride(self, slot.doc, lang);
     refreshLanguage(self, slot);
-    self.lspDidOpen(slot);
+    lspglue.lspDidOpen(self, slot);
     remember(self, slot, lang);
 }
 
@@ -199,7 +200,7 @@ pub fn loadSyntaxMemo(self: *Ui) void {
 /// document just opened, before anything asks for its language.
 pub fn applyRememberedSyntax(self: *Ui, slot: *Slot) void {
     if (slot.doc.lang_override != null) return;
-    const abs = self.slotAbs(slot) orelse return;
+    const abs = lspglue.slotAbs(self, slot) orelse return;
     const lang = self.syntax_memo.get(abs) orelse return;
     // A language the config no longer has is not worth setting.
     if (!isKnownLanguage(self, lang)) return;
@@ -211,7 +212,7 @@ pub fn applyRememberedSyntax(self: *Ui, slot: *Slot) void {
 /// and the result written back atomically. A scratch buffer has no file
 /// to remember it by.
 pub fn remember(self: *Ui, slot: *Slot, lang: ?[]const u8) void {
-    const abs = self.slotAbs(slot) orelse return;
+    const abs = lspglue.slotAbs(self, slot) orelse return;
     const dir = self.syntax_dir orelse return;
 
     var fresh = blk: {
