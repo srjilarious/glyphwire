@@ -5854,9 +5854,9 @@ pub fn hoverRowsWrapAndKeepIndentTest(_: std.Io, alloc: std.mem.Allocator) !void
     );
     defer doc.deinit();
 
-    var rows: std.ArrayList(zoe.render.HoverRow) = .empty;
+    var rows: std.ArrayList(zoe.hoverui.HoverRow) = .empty;
     defer rows.deinit(alloc);
-    try zoe.render.wrapHover(alloc, &doc, 24, &rows);
+    try zoe.hoverui.wrapLines(alloc, &doc, 24, &rows);
 
     const text = doc.lines[0].text;
     try testz.expectTrue(rows.items.len >= 2);

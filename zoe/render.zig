@@ -30,6 +30,7 @@ const lineedit = @import("applib").lineedit;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const hoverui = @import("hoverui.zig");
 const tabtip = @import("tabtip.zig");
 const completionui = @import("completionui.zig");
 const grepglue = @import("grepglue.zig");
@@ -123,10 +124,10 @@ pub fn render(self: *Ui) !void {
         const w = self.winSize();
         try self.grep.render(&batch, .{ .cols = w.cols, .rows = w.rows }, grepglue.grepHighlighting(self));
     }
-    if (self.popups.hover.dirty) try renderHover(self, &batch);
+    if (self.popups.hover.dirty) try hoverui.render(self, &batch);
     // Placed against the word being typed, so it follows a buffer
     // repaint (a scroll, a wrap) as well as its own changes.
-    if (self.popups.completion.dirty or (self.completion != null and focused_buffer_dirty))
+    if (self.popups.completion.dirty or (self.completion.menu != null and focused_buffer_dirty))
         try completionui.renderCompletion(self, &batch);
     if (self.popups.path_menu.dirty or self.cmdline.completer.changed) {
         const sb = self.status_bounds;
@@ -931,145 +932,6 @@ pub fn paintDiagnosticRow(
             .underline_color = self.diagColor(e.severity),
         });
     }
-}
-
-/// Where the hover popup goes: under the cursor when there is room
-/// below it, above it otherwise -- so it never covers the identifier it
-/// is describing. Clamped inside the buffer pane like `finderRect`.
-/// `want_rows` counts the frame's two rows.
-pub fn hoverRect(self: *const Ui, want_rows: usize) Bounds {
-    const b = self.grp.buffer_bounds;
-    const cols = @min(hover_max_cols, b.cols);
-    const rows = @min(@min(want_rows, hover_max_rows + 2), b.rows);
-
-    // The caret's screen row as last drawn -- not `line - top_line`
-    // once lines wrap.
-    const cursor_row = b.row + self.caret_at.row;
-    // Below if it fits, else above; if neither fits (a two-row pane),
-    // below and clipped by the clamp. Above leaves a row for the
-    // shadow when there is one to spare, so it doesn't darken the very
-    // line being described.
-    const below = cursor_row + 1 + rows <= b.row + b.rows;
-    const row = if (below)
-        cursor_row + 1
-    else if (cursor_row >= b.row + rows + hover_shadow_rows)
-        cursor_row - rows - hover_shadow_rows
-    else if (cursor_row >= b.row + rows)
-        cursor_row - rows
-    else
-        b.row;
-
-    // Left-aligned with the cursor's column, pulled back inside the
-    // pane's right edge rather than hanging off it.
-    const cursor_col = b.col + gutterWidth(self);
-    const col = @min(cursor_col, b.col + (b.cols -| cols));
-    return .{ .row = row, .col = col, .cols = cols, .rows = rows };
-}
-
-/// Draws the hover popup, or hides its layer when there is none.
-///
-/// The reply arrives as markdown and is drawn as three kinds of row (see
-/// `zoe/hover.zig`): fenced code in its grammar's colours on a darker
-/// band, prose with the markdown punctuation taken off, and a `---` rule
-/// as a line across. Headings, lists and emphasis are not styled -- that
-/// is the `md/` renderer's job, and a bigger one than it looks, since it
-/// draws into a layer of its own.
-///
-/// The panel is the `hover_panel_style` nine-patch over the whole layer:
-/// its rounded border sits in the outer ring of cells, which nothing
-/// writes to, and prose rows are transparent so its fill shows. The
-/// layer's host-drawn shadow (set once in `init`) stands it off an
-/// editor background of nearly its own colour. A `---` rule runs the
-/// full width, so it meets the border on both sides.
-pub fn renderHover(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    const h = if (self.hover) |*open| open else return hideHover(self, batch);
-
-    // Wrapped to the popup's width first, so the height is the height of
-    // what will actually be drawn rather than of the source text. Four
-    // columns go to the frame and a one-cell margin inside it each side.
-    const wrap_cols = @min(hover_max_cols, self.grp.buffer_bounds.cols) -| 4;
-    if (wrap_cols == 0) return hideHover(self, batch);
-    var rows: std.ArrayList(HoverRow) = .empty;
-    defer rows.deinit(self.alloc);
-    try wrapHover(self.alloc, &h.doc, wrap_cols, &rows);
-
-    const r = hoverRect(self, rows.items.len + 2);
-    if (r.cols < 4 or r.rows < 3) return hideHover(self, batch);
-    if (h.scroll >= rows.items.len) h.scroll = rows.items.len -| 1;
-
-    try self.popups.hover.place(batch, .{ .row = r.row, .col = r.col, .rows = r.rows, .cols = r.cols });
-    // A resize keeps whatever the old cells held, so the frame ring
-    // (which is otherwise never written) is blanked every time.
-    try batch.clear(.{ .layer = self.popups.hover.layer });
-
-    // A rule's run: `cols` wide, so it crosses the frame cells and
-    // meets the nine-patch's border at both edges.
-    var hline: std.ArrayList(u8) = .empty;
-    defer hline.deinit(self.alloc);
-    for (0..r.cols) |_| try hline.appendSlice(self.alloc, "\u{2500}");
-
-    var runs: std.ArrayList(glyphwire.client.Client.Span) = .empty;
-    defer runs.deinit(self.alloc);
-    const inner_rows = r.rows - 2;
-    for (0..inner_rows) |i| {
-        const row = i + 1;
-        const idx = h.scroll + i;
-        const hr: ?HoverRow = if (idx < rows.items.len) rows.items[idx] else null;
-        const kind: hover_mod.Kind = if (hr) |x| h.doc.lines[x.line].kind else .prose;
-
-        if (kind == .rule) {
-            try batch.writeText(hline.items, .{
-                .layer = self.popups.hover.layer,
-                .row = row,
-                .col = 0,
-                .fg = role(.popup_border),
-                .max_cols = r.cols,
-                .selectable = false,
-            });
-            continue;
-        }
-
-        // Prose is transparent, so the panel is its background.
-        const bg: ?Color = if (kind == .code) role(.popup_code_bg) else null;
-        runs.clearRetainingCapacity();
-        // The inner margin, in the row's own background so a code band
-        // runs from frame to frame.
-        try runs.append(self.alloc, .{ .text = " " });
-        if (hr) |x| {
-            const line = h.doc.lines[x.line];
-            if (x.indent > 0) try runs.append(self.alloc, .{ .text = spaces[0..@min(x.indent, spaces.len)] });
-            try colorRuns(self.alloc, line.text, h.spans[x.line], x.start, x.end, role(.popup_fg), &runs);
-        }
-        // One padded write inside the frame: `pad` fills the rest,
-        // right margin included, so a code band runs edge to edge
-        // whatever the text length.
-        try batch.writeSpans(runs.items, .{
-            .layer = self.popups.hover.layer,
-            .row = row,
-            .col = 1,
-            .fg = role(.popup_fg),
-            .bg = bg,
-            .max_cols = r.cols - 2,
-            .pad = true,
-        });
-    }
-    try self.popups.hover.show(batch);
-}
-
-pub fn hideHover(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    try self.popups.hover.hide(batch);
-}
-
-/// Closes the popup. Returns whether there was one, so a key can be
-/// swallowed by the closing (Escape) or fall through (anything else).
-pub fn closeHover(self: *Ui) bool {
-    if (self.hover) |*h| {
-        h.deinit();
-        self.hover = null;
-        self.popups.hover.dirty = true;
-        return true;
-    }
-    return false;
 }
 
 /// Paints every search match on buffer `line` -- `bg_match`, or
@@ -2546,56 +2408,7 @@ pub fn colorOptEql(a: ?Color, b: ?Color) bool {
     return a.?.eql(b.?);
 }
 
-/// One drawn row of the hover popup: bytes `[start, end)` of
-/// `doc.lines[line]`, shown after `indent` blank cells.
-pub const HoverRow = struct {
-    line: usize,
-    start: usize = 0,
-    end: usize = 0,
-    indent: usize = 0,
-};
-
 pub const spaces: [32]u8 = @splat(' ');
-
-/// Cuts a hover doc into rows `cols` wide. A line keeps its leading
-/// indentation on its first row, and its continuation rows are indented to
-/// match, so wrapped code still lines up under the line it came from.
-/// Wrapping is on spaces (`WrapIterator`), code included: a long signature
-/// is a list of parameters, and breaking between them reads better than
-/// clipping it.
-pub fn wrapHover(
-    alloc: std.mem.Allocator,
-    doc: *const hover_mod.Doc,
-    cols: usize,
-    out: *std.ArrayList(HoverRow),
-) !void {
-    for (doc.lines, 0..) |line, i| {
-        if (line.kind == .rule or line.text.len == 0) {
-            try out.append(alloc, .{ .line = i });
-            continue;
-        }
-        var indent: usize = 0;
-        while (indent < line.text.len and line.text[indent] == ' ') indent += 1;
-        // Deep indentation gives up its alignment rather than the text.
-        if (indent > cols / 2) indent = 0;
-        const body = line.text[indent..];
-        var wrap = glyphwire.WrapIterator.init(body, cols - indent);
-        var first = true;
-        while (wrap.next()) |piece| {
-            const start = indent + (@intFromPtr(piece.ptr) - @intFromPtr(body.ptr));
-            try out.append(alloc, .{
-                .line = i,
-                // The first row carries its own indentation in its bytes.
-                .start = if (first) 0 else start,
-                .end = start + piece.len,
-                .indent = if (first) 0 else indent,
-            });
-            first = false;
-        }
-        // All spaces: still a row.
-        if (first) try out.append(alloc, .{ .line = i });
-    }
-}
 
 /// Bytes `[start, end)` of `text` as client spans, coloured by `spans`
 /// (offsets into the whole of `text`, sorted, non-overlapping -- what

@@ -17,6 +17,7 @@ const jump_mod = @import("jump.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const render_ui = @import("render.zig");
 
@@ -34,7 +35,7 @@ pub fn startJump(self: *Ui) !bool {
         .command, .search, .find, .goto_line => return false,
         .normal, .insert, .visual, .visual_line, .select => {},
     }
-    _ = render_ui.closeHover(self);
+    _ = hoverui.close(self);
     completionui.closeCompletion(self);
 
     // The rows as they are on screen: the frame that drew them may have

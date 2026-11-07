@@ -27,6 +27,7 @@ const tabtip = @import("tabtip.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const hoverui = @import("hoverui.zig");
 
 /// The `:themes` popup and what it needs to put things back.
 pub const Picker = struct {
@@ -122,7 +123,7 @@ pub fn configSetsTheme(self: *Ui) bool {
 pub fn openPicker(self: *Ui) !void {
     if (self.theme_picker.popup.isOpen()) return;
     treepane.cancelFind(self);
-    _ = render_ui.closeHover(self);
+    _ = hoverui.close(self);
     completionui.closeCompletion(self);
     pickglue.closePick(self);
     if (self.finder.isOpen()) self.finder.close();
@@ -257,9 +258,9 @@ pub fn themeChanged(self: *Ui, st: themes.Stored) !void {
             slot.full_redraw = true;
         }
     }
-    if (self.hover_hl) |*h| h.setTheme(syn);
+    if (self.hover.hl) |*h| h.setTheme(syn);
 
-    _ = render_ui.closeHover(self);
+    _ = hoverui.close(self);
     completionui.closeCompletion(self);
     tabtip.dismiss(self);
     try self.popups.applyTheme(c, self.th.panelStyle(), frame_changed);

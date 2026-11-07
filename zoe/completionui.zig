@@ -50,7 +50,7 @@ pub fn requestCompletion(self: *Ui, trigger: ?[]const u8, explicit: bool) void {
     const ws = complete.wordStart(line_text, cursor.col);
     // A delayed identifier request whose word has gone by the time it
     // fires (the space after it was typed in the pause).
-    if (trigger == null and !explicit and ws == cursor.col and self.completion == null) return;
+    if (trigger == null and !explicit and ws == cursor.col and self.completion.menu == null) return;
 
     var it = pool.forLanguage(grammar);
     while (it.next()) |s| {
@@ -59,9 +59,9 @@ pub fn requestCompletion(self: *Ui, trigger: ?[]const u8, explicit: bool) void {
             .line = @intCast(cursor.line),
             .character = lsp.byteToCharacter(line_text, cursor.col, s.encoding),
         }, trigger) catch continue orelse continue;
-        self.completion_request = id;
-        self.completion_req_start = self.buf.ed.buf.lineStart(cursor.line) + ws;
-        self.completion_req_line = cursor.line;
+        self.completion.request = id;
+        self.completion.req_start = self.buf.ed.buf.lineStart(cursor.line) + ws;
+        self.completion.req_line = cursor.line;
         return;
     }
     if (explicit) {
@@ -83,18 +83,18 @@ pub fn applyCompletion(
     var owned: ?[]lsp.CompletionItem = items;
     defer if (owned) |o| lsp.freeCompletionItems(self.alloc, o);
 
-    if (self.completion_request != request_id) return;
-    self.completion_request = null;
+    if (self.completion.request != request_id) return;
+    self.completion.request = null;
     if (self.buf.ed.mode != .insert or self.focus != .buffer) return;
 
     // Still on the word it was asked about? A reply for a line the
     // cursor has left, or a word backspaced away, is stale.
     const cursor = self.buf.ed.pos();
-    const start = self.completion_req_start;
-    if (cursor.line != self.completion_req_line or self.buf.ed.cursor < start) return;
+    const start = self.completion.req_start;
+    if (cursor.line != self.completion.req_line or self.buf.ed.cursor < start) return;
 
     if (items.len == 0) {
-        if (!incomplete) self.completion_empty_at = start;
+        if (!incomplete) self.completion.empty_at = start;
         closeCompletion(self);
         return;
     }
@@ -119,14 +119,14 @@ pub fn applyCompletion(
 
     closeCompletion(self);
     owned = null;
-    self.completion = complete.Menu.init(self.alloc, items, start, cursor.line, incomplete);
+    self.completion.menu = complete.Menu.init(self.alloc, items, start, cursor.line, incomplete);
     refilterCompletion(self);
 }
 
 /// Narrows the open popup to what is now typed after its word start,
 /// closing it when nothing matches.
 pub fn refilterCompletion(self: *Ui) void {
-    const m = if (self.completion) |*x| x else return;
+    const m = if (self.completion.menu) |*x| x else return;
     const typed = self.buf.ed.buf.read(self.alloc, m.word_start, self.buf.ed.cursor) catch {
         closeCompletion(self);
         return;
@@ -137,7 +137,7 @@ pub fn refilterCompletion(self: *Ui) void {
         return;
     };
     if (m.count() == 0) {
-        if (!m.incomplete) self.completion_empty_at = m.word_start;
+        if (!m.incomplete) self.completion.empty_at = m.word_start;
         closeCompletion(self);
         return;
     }
@@ -145,9 +145,9 @@ pub fn refilterCompletion(self: *Ui) void {
 }
 
 pub fn closeCompletion(self: *Ui) void {
-    if (self.completion) |*m| {
+    if (self.completion.menu) |*m| {
         m.deinit();
-        self.completion = null;
+        self.completion.menu = null;
         self.popups.completion.dirty = true;
     }
 }
@@ -183,7 +183,7 @@ pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
     const ws = self.buf.ed.buf.lineStart(cursor.line) + ws_col;
     const at_word = ws < self.buf.ed.cursor;
     // The word an empty answer was for is gone; a new one gets asked.
-    if (!at_word) self.completion_empty_at = null;
+    if (!at_word) self.completion.empty_at = null;
 
     if (typed) |t| if (isCompletionTrigger(self, t)) {
         closeCompletion(self);
@@ -191,7 +191,7 @@ pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
         return;
     };
 
-    if (self.completion) |m| {
+    if (self.completion.menu) |m| {
         // Left the word: typed a space or punctuation, or deleted past
         // its start.
         if (m.line != cursor.line or m.word_start != ws) {
@@ -207,10 +207,10 @@ pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
     if (typed == null or !at_word) return;
     // `123` is a number being typed, not a name to complete.
     if (std.ascii.isDigit(line_text[ws_col])) return;
-    if (self.completion_empty_at == ws) return;
+    if (self.completion.empty_at == ws) return;
     // Already asked about this word; the reply will be filtered by what
     // has been typed since.
-    if (self.completion_request != null and self.completion_req_start == ws) return;
+    if (self.completion.request != null and self.completion.req_start == ws) return;
     armCompletion(self);
 }
 
@@ -228,12 +228,12 @@ pub fn syncCompletion(self: *Ui) void {
         !self.finder.isOpen() and !self.palette.isOpen() and !self.shell.isFocused();
     if (!in_insert) {
         self.timers.disarm(.completion);
-        self.completion_request = null;
-        self.completion_empty_at = null;
+        self.completion.request = null;
+        self.completion.empty_at = null;
         closeCompletion(self);
         return;
     }
-    const m = if (self.completion) |*x| x else return;
+    const m = if (self.completion.menu) |*x| x else return;
     const cursor = self.buf.ed.pos();
     if (cursor.line != m.line or self.buf.ed.cursor < m.word_start) closeCompletion(self);
 }
@@ -242,7 +242,7 @@ pub fn syncCompletion(self: *Ui) void {
 /// server's edit range when it sent one on this line, else the word
 /// before the cursor.
 pub fn acceptCompletion(self: *Ui) !void {
-    const m = if (self.completion) |*x| x else return;
+    const m = if (self.completion.menu) |*x| x else return;
     const item = m.current() orelse {
         closeCompletion(self);
         return;
@@ -254,7 +254,7 @@ pub fn acceptCompletion(self: *Ui) !void {
     try self.buf.ed.replaceBeforeCursor(start, item.insert);
     // Whatever comes next starts a new word; don't let this one's empty
     // answer (or its request) hold that up.
-    self.completion_empty_at = null;
+    self.completion.empty_at = null;
     closeCompletion(self);
     self.buf.full_redraw = true;
     self.grp.buffer_dirty = true;
@@ -269,7 +269,7 @@ pub fn acceptCompletion(self: *Ui) !void {
 /// accept, Escape closes only the popup so a second one leaves insert
 /// mode. Left/Right/Home/End close it and then move as usual.
 pub fn completionKey(self: *Ui, k: glyphwire.KeyEvent) !bool {
-    const m = if (self.completion) |*x| x else return false;
+    const m = if (self.completion.menu) |*x| x else return false;
     const rows = @min(m.count(), complete_max_rows);
     const ctrl = k.ctrl();
     // Alt+Up/Down moves the line, not the popup's cursor; the popup
@@ -309,7 +309,7 @@ pub fn completionKey(self: *Ui, k: glyphwire.KeyEvent) !bool {
 /// label column lines up with the word being typed, so the text you are
 /// finishing sits directly above the text that would finish it.
 pub fn renderCompletion(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    const m = if (self.completion) |*x| x else {
+    const m = if (self.completion.menu) |*x| x else {
         try self.popups.completion.hide(batch);
         return;
     };
@@ -391,3 +391,22 @@ pub fn renderCompletion(self: *Ui, batch: *glyphwire.client.Client.Batch) !void 
     }
     try self.popups.completion.show(batch);
 }
+
+/// The completion popup's state: its menu while it is up, and the
+/// request behind it.
+pub const State = struct {
+    /// The completion popup, non-null while it is up (insert mode only).
+    /// See `zoe/complete.zig` for the model and `afterInsertEdit` for when
+    /// it opens, narrows and closes.
+    menu: ?complete.Menu = null,
+    /// The newest outstanding completion request, and where the word it is
+    /// for starts -- a reply for a word the cursor has since left is
+    /// dropped, the same staleness rule hover has.
+    request: ?i64 = null,
+    req_start: usize = 0,
+    req_line: usize = 0,
+    /// The word start the last request came back empty for. Typing more of
+    /// that word doesn't ask again: a server with nothing for `fo` has
+    /// nothing for `foo` either (unless it said its list was incomplete).
+    empty_at: ?usize = null,
+};

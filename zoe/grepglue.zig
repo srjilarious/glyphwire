@@ -23,6 +23,7 @@ const syntaxglue = @import("syntaxglue.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const pickglue = @import("pickglue.zig");
 const render_ui = @import("render.zig");
@@ -37,7 +38,7 @@ pub fn openGrep(self: *Ui) !void {
     }
     // Only one modal popup at a time.
     treepane.cancelFind(self);
-    _ = render_ui.closeHover(self);
+    _ = hoverui.close(self);
     completionui.closeCompletion(self);
     if (self.finder.isOpen()) self.finder.close();
     if (self.palette.isOpen()) self.palette.close();

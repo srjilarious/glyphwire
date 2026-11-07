@@ -35,6 +35,7 @@ const Action = @import("actions.zig").Action;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const grepglue = @import("grepglue.zig");
 const render_ui = @import("render.zig");
@@ -67,7 +68,7 @@ fn style(self: *Ui, kind: Kind) palette_mod.Style {
 /// list of `kind`.
 fn prepare(self: *Ui, kind: Kind) !void {
     treepane.cancelFind(self);
-    _ = render_ui.closeHover(self);
+    _ = hoverui.close(self);
     completionui.closeCompletion(self);
     if (self.finder.isOpen()) self.finder.close();
     if (self.palette.isOpen()) self.palette.close();

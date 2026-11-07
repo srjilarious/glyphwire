@@ -16,6 +16,7 @@ const buffer_mod = @import("buffer.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const syntaxglue = @import("syntaxglue.zig");
 const Slot = ui.Slot;
@@ -225,7 +226,7 @@ pub fn handleLspEvent(self: *Ui, ev: lsp.Event) void {
     defer e.deinit(self.alloc);
     switch (e) {
         .diagnostics => |d| applyDiagnostics(self, d.path, d.server, d.items),
-        .hover => |h| applyHover(self, h.request_id, h.text),
+        .hover => |h| hoverui.applyHover(self, h.request_id, h.text),
         .definition => |d| applyDefinition(self, d.request_id, d.target),
         .completion => |*c| {
             // The items move into the popup rather than being copied:
@@ -252,9 +253,9 @@ pub fn handleLspEvent(self: *Ui, ev: lsp.Event) void {
 /// out (the user already asked again) is nobody's business.
 pub fn applyTimeout(self: *Ui, request_id: i64, server: []const u8, kind: lsp.RequestKind) void {
     const slot: *?i64 = switch (kind) {
-        .hover => &self.hover_request,
+        .hover => &self.hover.request,
         .definition => &self.definition_request,
-        .completion => &self.completion_request,
+        .completion => &self.completion.request,
         .initialize, .shutdown => return,
     };
     if (slot.* != request_id) return;
@@ -363,7 +364,7 @@ pub fn requestLsp(self: *Ui, kind: lsp.RequestKind) void {
             .character = character,
         }) catch continue orelse continue;
         switch (kind) {
-            .hover => self.hover_request = id,
+            .hover => self.hover.request = id,
             .definition => self.definition_request = id,
             else => {},
         }
@@ -379,88 +380,6 @@ pub fn requestLsp(self: *Ui, kind: lsp.RequestKind) void {
     } else {
         self.buf.ed.setStatus("LSP: no server for {s} (:lsp)", .{grammar});
     }
-}
-
-/// A hover reply. A reply to a request that is no longer the newest is
-/// dropped: the user asked again, or has moved on, and a popup for a
-/// cursor position two jumps back is worse than none.
-pub fn applyHover(self: *Ui, request_id: i64, text: ?[]const u8) void {
-    const want = self.hover_request orelse return;
-    if (request_id != want) return;
-    self.hover_request = null;
-
-    const t = text orelse {
-        self.buf.ed.setStatus("No hover information", .{});
-        self.status_dirty = true;
-        return;
-    };
-    // Parsed into the doc's own arena, so nothing is borrowed from the
-    // event, which frees `t` on return.
-    var doc = hover_mod.parse(self.alloc, t) catch return;
-    if (doc.lines.len == 0) {
-        doc.deinit();
-        self.buf.ed.setStatus("No hover information", .{});
-        self.status_dirty = true;
-        return;
-    }
-    const spans = highlightHoverBlocks(self, &doc) catch {
-        doc.deinit();
-        return;
-    };
-    if (self.hover) |*h| h.deinit();
-    self.hover = .{ .doc = doc, .spans = spans };
-    self.popups.hover.dirty = true;
-}
-
-/// Colours every fenced block in a hover with the grammar its fence
-/// names -- or, for a bare fence, the grammar of the buffer being
-/// hovered, which is what a language server means by one. A block whose
-/// language has no grammar installed stays plain; so does everything
-/// when highlighting is off.
-///
-/// Each block is parsed on its own, as a tiny buffer, rather than as
-/// part of the whole reply: a signature is a complete fragment in its
-/// language, and the prose around it is not.
-pub fn highlightHoverBlocks(self: *Ui, doc: *hover_mod.Doc) ![]const []const syntax.Span {
-    const a = doc.arena.allocator();
-    const out = try a.alloc([]const syntax.Span, doc.lines.len);
-    @memset(out, &.{});
-    if (doc.blocks.len == 0) return out;
-
-    const reg = if (self.grammars) |*g| g else return out;
-    const fallback: ?[]const u8 = if (self.buf.doc.hl) |*bh| bh.lang_name else null;
-    if (self.hover_hl == null) {
-        self.hover_hl = syntax.Highlighter.init(self.alloc, syntax.Theme.fromTheme(&self.th.theme)) catch return out;
-        // No injections: a hover's code block is a signature, and a
-        // grammar nested in one is not worth the second parse.
-        self.hover_hl.?.configureInjections(reg, false);
-    }
-    const h = &self.hover_hl.?;
-    // The language borrows the block's name out of the doc's arena, so
-    // it must not outlive this call.
-    defer h.clearLanguage();
-
-    var scratch: std.ArrayList(syntax.Span) = .empty;
-    defer scratch.deinit(self.alloc);
-    for (doc.blocks) |b| {
-        if (b.count == 0) continue;
-        const lang = if (b.lang.len > 0) b.lang else fallback orelse continue;
-        const grammar = reg.get(lang) orelse continue;
-        h.setLanguage(lang, grammar) catch continue;
-
-        const src = try doc.blockSource(self.alloc, b);
-        defer self.alloc.free(src);
-        var buf = try buffer_mod.Buffer.initFromText(self.alloc, src);
-        defer buf.deinit();
-        h.reparse(src) catch continue;
-
-        for (b.first..b.first + b.count) |i| {
-            const line = i - b.first;
-            h.lineSpans(buf.lineStart(line), buf.lineEnd(line), &scratch) catch continue;
-            out[i] = try a.dupe(syntax.Span, scratch.items);
-        }
-    }
-    return out;
 }
 
 /// A definition reply: jump, recording where we came from so Ctrl+O

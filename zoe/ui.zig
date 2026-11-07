@@ -48,6 +48,7 @@
 //! returns them to the shell.
 
 const std = @import("std");
+const hoverui = @import("hoverui.zig");
 const theming = @import("theming.zig");
 const tabtip = @import("tabtip.zig");
 const glyphwire = @import("glyphwire");
@@ -327,24 +328,6 @@ const JumpList = struct {
         self.back -= 1;
         if (self.back == 0) return null;
         return self.entries.items[self.entries.items.len - self.back];
-    }
-};
-
-/// An open hover popup: the reply cut into prose, rules and code lines
-/// (`zoe/hover.zig`), with each code line's syntax colours worked out once
-/// when the reply lands rather than on every redraw. `scroll` is the first
-/// wrapped row shown, since a hover on a documented function easily runs
-/// past the popup.
-const Hover = struct {
-    doc: hover_mod.Doc,
-    /// One entry per `doc.lines`: the colour spans of a code line, empty for
-    /// anything else (or for a block whose language has no grammar). In the
-    /// doc's arena, so `doc.deinit` frees them.
-    spans: []const []const syntax.Span,
-    scroll: usize = 0,
-
-    pub fn deinit(self: *Hover) void {
-        self.doc.deinit();
     }
 };
 
@@ -1047,20 +1030,8 @@ pub const Ui = struct {
     /// The single-layer floats: hover, completion, path menu, find
     /// widget and tab tooltip (`zoe/popup.zig`).
     popups: popup_mod.Popups,
-    /// The hover popup's content, non-null while it is up. Placed
-    /// against the cursor like the finder is against the pane.
-    hover: ?Hover = null,
-    /// The newest outstanding `hover` / `definition` request id. A reply
-    /// carrying anything else is stale -- the user asked again, or moved on
-    /// -- and is dropped rather than popping a popup for a cursor position
-    /// that is two jumps old.
-    hover_request: ?i64 = null,
+    hover: hoverui.State = .{},
     definition_request: ?i64 = null,
-    /// The highlighter hover code blocks are coloured with: its own, since a
-    /// buffer's is bound to that buffer's text and tree. Built on the first
-    /// hover with a fenced block; its language is set per block and cleared
-    /// again afterwards.
-    hover_hl: ?syntax.Highlighter = null,
 
     tab_tip: tabtip.State = .{},
     /// `config.file_watch`, after any fallback (`startFileWatch`).
@@ -1074,24 +1045,11 @@ pub const Ui = struct {
     /// file, which glyphwire-host shows in the window title.
     title: fullscreen.Title = .{},
 
-    /// The completion popup, non-null while it is up (insert mode only).
-    /// See `zoe/complete.zig` for the model and `afterInsertEdit` for when
-    /// it opens, narrows and closes.
-    completion: ?complete.Menu = null,
+    completion: completionui.State = .{},
     /// Where the find widget was last drawn (window cells) while it is
     /// showing -- what a click is tested against. Redrawn with the
     /// statusline, which every input repaints.
     find_bar: ?FindBarPlace = null,
-    /// The newest outstanding completion request, and where the word it is
-    /// for starts -- a reply for a word the cursor has since left is
-    /// dropped, the same staleness rule hover has.
-    completion_request: ?i64 = null,
-    completion_req_start: usize = 0,
-    completion_req_line: usize = 0,
-    /// The word start the last request came back empty for. Typing more of
-    /// that word doesn't ask again: a server with nothing for `fo` has
-    /// nothing for `foo` either (unless it said its list was incomplete).
-    completion_empty_at: ?usize = null,
     /// The `text` the host sends after a key that was already taken
     /// whole, to drop. Cleared by the next key either way.
     swallow_text: SwallowText = .none,
@@ -1728,7 +1686,7 @@ pub const Ui = struct {
     /// keystroke is the shell's.
     pub fn focusShell(self: *Ui) void {
         if (self.shell.isFocused()) return;
-        _ = render_ui.closeHover(self);
+        _ = hoverui.close(self);
         completionui.closeCompletion(self);
         tabtip.dismiss(self);
         self.shell.focus();
@@ -1993,9 +1951,9 @@ pub const Ui = struct {
         // Joined before the listener it wakes goes away.
         if (self.inotify) |w| w.stop();
         self.diags.deinit();
-        if (self.hover) |*h| h.deinit();
-        if (self.hover_hl) |*h| h.deinit();
-        if (self.completion) |*m| m.deinit();
+        if (self.hover.content) |*h| h.deinit();
+        if (self.hover.hl) |*h| h.deinit();
+        if (self.completion.menu) |*m| m.deinit();
         self.jumps.deinit(self.alloc);
         if (self.jump) |*j| j.deinit(self.alloc);
         // Before anything a command could reach: the Lua state goes first.
@@ -2225,7 +2183,7 @@ pub const Ui = struct {
             // buffer layer: point it at the new one.
             self.caret_host = null;
             completionui.closeCompletion(self);
-            _ = render_ui.closeHover(self);
+            _ = hoverui.close(self);
         }
         self.setFocus(.buffer);
         self.status_dirty = true;
@@ -2711,7 +2669,7 @@ pub const Ui = struct {
                 if (!in_buffer or self.buf.ed.mode != .insert) return false;
                 self.swallow_text = .space;
                 completionui.closeCompletion(self);
-                self.completion_empty_at = null;
+                self.completion.empty_at = null;
                 completionui.requestCompletion(self, null, true);
             },
             else => return false,
@@ -3193,15 +3151,15 @@ pub const Ui = struct {
                 // The tab tooltip goes the same way, without swallowing
                 // anything: it was never what the keystroke was for.
                 tabtip.dismiss(self);
-                if (self.hover != null) {
-                    _ = render_ui.closeHover(self);
+                if (self.hover.content != null) {
+                    _ = hoverui.close(self);
                     if (k.key == .escape) return;
                 }
                 self.swallow_text = .none;
                 // The completion popup reads its keys before the bindings
                 // below: with it up, Ctrl+N / Ctrl+P move through it
                 // rather than toggling the sidebar or opening the finder.
-                if (self.completion != null and self.focus == .buffer and self.buf.ed.mode == .insert) {
+                if (self.completion.menu != null and self.focus == .buffer and self.buf.ed.mode == .insert) {
                     if (try completionui.completionKey(self, k)) return;
                 }
                 // The same for the `:` line's filename popup, which also
@@ -3244,7 +3202,7 @@ pub const Ui = struct {
                 try self.syncPathMenu();
                 // Out of insert mode (into select mode, say), the popup has
                 // nothing left to complete.
-                if (self.completion != null and self.buf.ed.mode != .insert) completionui.closeCompletion(self);
+                if (self.completion.menu != null and self.buf.ed.mode != .insert) completionui.closeCompletion(self);
                 if (was_insert) {
                     if (action) |a| switch (a) {
                         .backspace,
@@ -3487,7 +3445,7 @@ pub const Ui = struct {
         // A click dismisses the popups the way a keystroke does, with any
         // button, and then does whatever it was going to do.
         if (ev.pressed) {
-            _ = render_ui.closeHover(self);
+            _ = hoverui.close(self);
             completionui.closeCompletion(self);
             tabtip.dismiss(self);
         }
@@ -4514,7 +4472,7 @@ pub const Ui = struct {
         self.tab_drag = null;
         self.showDropTarget(null);
         self.drag = null;
-        _ = render_ui.closeHover(self);
+        _ = hoverui.close(self);
         completionui.closeCompletion(self);
         tabtip.dismiss(self);
         self.tab_tip = .{};
@@ -4774,7 +4732,7 @@ pub const Ui = struct {
         // would have nothing to type into, and the hover and completion
         // popups would float over it.
         treepane.cancelFind(self);
-        _ = render_ui.closeHover(self);
+        _ = hoverui.close(self);
         completionui.closeCompletion(self);
         pickglue.closePick(self);
         if (self.finder.isOpen()) self.finder.close();
@@ -4870,7 +4828,7 @@ pub const Ui = struct {
     /// palette, which it closes.
     pub fn openExtList(self: *Ui) !void {
         treepane.cancelFind(self);
-        _ = render_ui.closeHover(self);
+        _ = hoverui.close(self);
         completionui.closeCompletion(self);
         pickglue.closePick(self);
         if (self.finder.isOpen()) self.finder.close();
@@ -5318,7 +5276,7 @@ pub const Ui = struct {
         if (active) {
             // Byte offsets into the old text are meaningless now.
             self.drag = null;
-            _ = render_ui.closeHover(self);
+            _ = hoverui.close(self);
             completionui.closeCompletion(self);
         }
 
@@ -5692,4 +5650,4 @@ pub const Ui = struct {
     }
 };
 
-// ── Hover rows ─────────────────────────────────────────────────────────────
+// ── hoverui.Hover rows ─────────────────────────────────────────────────────────────
