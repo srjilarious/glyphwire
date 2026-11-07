@@ -46,6 +46,38 @@
 //! it is closed or clicked away from: a click on the panes gives them back
 //! while the panel stays up, and a click on the panel (or Ctrl+` again)
 //! returns them to the shell.
+//!
+//! **Where things live.** This file is `Ui` itself -- startup, the event
+//! loop, routing each key, text and click to whatever has it, the UI
+//! actions (`performUi`), buffers and tabs -- and the `Slot` and `Group`
+//! types. Each feature beside it owns its own state, kept on `Ui` as one
+//! field of that module's type, and its functions take the `Ui` they act
+//! on (`theming.applyTheme(self, t)`), so a call says which module does
+//! the work:
+//!
+//!     render.zig        the render pass                       Ui.paint
+//!     treepane.zig      the sidebar                           Ui.side
+//!     groupops.zig      splitting, focusing, moving tabs
+//!     mouse.zig         clicks, drags, hit-testing            Ui.pointer
+//!     cmdline.zig       `:` line completion, histories        Ui.cmdline
+//!     completionui.zig  the completion popup                  Ui.completion
+//!     hoverui.zig       the hover popup                       Ui.hover
+//!     tabtip.zig        the tab tooltip                       Ui.tab_tip
+//!     theming.zig       `:theme`, the picker, repainting      Ui.theme_picker
+//!     pickglue.zig      `:syntax` and Alt+P's lists           Ui.pick
+//!     grepglue.zig      find in files                         Ui.grep
+//!     paletteglue.zig   the command palette
+//!     jumpglue.zig      Shift+Enter's jump labels             Ui.jump_labels
+//!     lspglue.zig       language servers, diagnostics         Ui.servers
+//!     syntaxglue.zig    which language a buffer is in         Ui.langs
+//!     saveglue.zig      writing files
+//!     backupglue.zig    unsaved-change backups                Ui.backups
+//!     diskglue.zig      following the disk, reloads           Ui.disk
+//!     workspaceglue.zig folders, workspaces, session memory   Ui.ws
+//!     extglue.zig       Lua extensions, `:extensions`         Ui.ext
+//!     remoteglue.zig    `zoe <file>` from the shell panel
+//!     caret.zig         who draws the caret                   Ui.caret
+//!     keyrepeat.zig     the host's key repeat per mode        Ui.key_repeat
 
 const std = @import("std");
 const remoteglue = @import("remoteglue.zig");
