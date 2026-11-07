@@ -30,6 +30,7 @@ const treepane = @import("treepane.zig");
 const zoe_workspace = @import("workspace.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const mouse = @import("mouse.zig");
 const Slot = ui.Slot;
 const Group = ui.Group;
 const Tree = ui.Tree;
@@ -444,9 +445,9 @@ pub fn replaceFolders(self: *Ui, folders: []const zoe_workspace.Folder) !void {
 /// with one scratch buffer that a fresh zoe starts with. Modified
 /// buffers are thrown away: callers check first.
 pub fn resetEditors(self: *Ui) !void {
-    self.tab_drag = null;
-    self.showDropTarget(null);
-    self.drag = null;
+    self.pointer.tab_drag = null;
+    mouse.showDropTarget(self, null);
+    self.pointer.text_drag = null;
     _ = hoverui.close(self);
     completionui.closeCompletion(self);
     tabtip.dismiss(self);

@@ -18,6 +18,7 @@ const role = glyphwire.Color.role;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const mouse = @import("mouse.zig");
 const Group = ui.Group;
 
 pub const State = struct {
@@ -50,9 +51,9 @@ pub fn track(self: *Ui, cell: glyphwire.CellPos) void {
     var over_group: ?*Group = null;
     const over: ?usize = blk: {
         // A drag and the modal popups own the pointer while they last.
-        if (self.drag != null or self.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext.list.isOpen() or self.theme_picker.popup.isOpen() or self.pick.popup.isOpen() or self.grep.popup.isOpen()) break :blk null;
-        const g = self.groupAt(cell) orelse break :blk null;
-        const h = Ui.tabAt(g, cell) orelse break :blk null;
+        if (self.pointer.text_drag != null or self.pointer.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext.list.isOpen() or self.theme_picker.popup.isOpen() or self.pick.popup.isOpen() or self.grep.popup.isOpen()) break :blk null;
+        const g = mouse.groupAt(self, cell) orelse break :blk null;
+        const h = mouse.tabAt(g, cell) orelse break :blk null;
         if (h.index >= g.buffers.items.len) break :blk null;
         // `[No Name]` has no path to show.
         if (g.buffers.items[h.index].ed.path == null) break :blk null;

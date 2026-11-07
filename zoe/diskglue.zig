@@ -223,7 +223,7 @@ pub fn reloadFromDisk(self: *Ui, g: *Group, slot: *Slot, stamp: diskwatch.Stamp)
     const active = slot == self.buf;
     if (active) {
         // Byte offsets into the old text are meaningless now.
-        self.drag = null;
+        self.pointer.text_drag = null;
         _ = hoverui.close(self);
         completionui.closeCompletion(self);
     }
