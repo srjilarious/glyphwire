@@ -34,19 +34,33 @@
 //! The open file is watched: written from elsewhere (an editor in the
 //! next pane), the page re-reads and redraws where it was scrolled to,
 //! the way `r` does by hand (`filewatch.zig`).
+//!
+//! `/` or Ctrl+F opens the find bar (`findbar.zig`) over the top-right
+//! corner, on a layer of its own. Every rendered line and table cell is a
+//! searchable `Line`; `search.zig` finds the hits, and each is shown by
+//! rewriting its line with the hit's characters on the theme's
+//! `match_bg` (`match_current_bg` for the one landed on). Every other
+//! piece's background is spelled out rather than left as it was, so a
+//! line that loses its hit is put back by the same write. Closing the
+//! bar leaves the hits lit for `n` / Shift+N; Escape then drops them.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
 const homepath = @import("applib").homepath;
 const inotify = @import("applib").inotify;
 const fullscreen = @import("applib").fullscreen;
+const lineedit = @import("applib").lineedit;
 const actions = @import("actions.zig");
+const config_mod = @import("config.zig");
+const search = @import("search.zig");
+const findbar = @import("findbar.zig");
 const zmd = @import("zmd");
 const layout_mod = @import("layout.zig");
 const nav = @import("nav.zig");
 const filewatch = @import("filewatch.zig");
 
 const Layout = layout_mod.Layout;
+const Piece = search.Piece;
 const Tone = layout_mod.Tone;
 const Color = glyphwire.Color;
 
@@ -78,6 +92,11 @@ const fg_h3 = role(.heading3);
 const fg_h4 = role(.heading4);
 const fg_h5 = role(.heading5);
 const fg_h6 = role(.heading6);
+const bg_match = role(.match_bg);
+const bg_match_current = role(.match_current_bg);
+/// Spelled out (alpha 0) where a rewrite must put a cell's background
+/// back to none: `transparent_bg` would keep a stale hit's.
+const bg_none: Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
 
 fn toneColor(t: Tone) Color {
     return switch (t) {
@@ -127,6 +146,24 @@ const Visit = struct {
     path: []u8,
     scroll: usize,
 };
+
+/// Which op of the layout a searchable line is: a text op (`r`, `c`
+/// zero) or cell `r`, `c` of a table op's body.
+const LineKey = struct { op: usize, r: usize = 0, c: usize = 0 };
+
+/// One searchable line of the page (`Ui.lines`).
+const Line = struct {
+    /// Where it sits on the page layer, for ordering and for scrolling
+    /// to a hit.
+    row: usize,
+    col: usize,
+    key: LineKey,
+    /// The op's or the cell's spans joined: what is searched. Owned.
+    text: []u8,
+};
+
+/// The find bar's spot in the window, while it is up.
+const FindPlace = struct { col: usize, layout: findbar.Layout };
 
 /// Everything about the open file. Replaced wholesale on navigation.
 const Page = struct {
@@ -183,8 +220,42 @@ pub const Ui = struct {
     message: ?[]u8 = null,
     status_dirty: bool = true,
     quit: bool = false,
-    /// Every key, by action: `actions.defaults`.
+    /// Every key, by action: `actions.defaults` under `config.keys`.
     keymap: actions.Keymap = .{},
+    /// The find bar's: `actions.find_defaults` under `config.find_keys`.
+    find_keymap: actions.FindKeymap = .{},
+
+    // ── Search ──
+    find_layer: glyphwire.LayerHandle,
+    /// The panel nine-patch behind the bar; null draws it flat.
+    find_patch: ?glyphwire.NinePatchHandle = null,
+    /// The theme's panel style the patch was made from, so a theme
+    /// switch that changes it is noticed.
+    panel_style_buf: [64]u8 = undefined,
+    panel_style_len: usize = 0,
+    /// Set while the bar is up and has the keyboard.
+    find: ?FindPlace = null,
+    query: lineedit.LineEdit,
+    /// The field still holds the last search, shown selected: the first
+    /// character typed replaces it.
+    query_fresh: bool = false,
+    search_opts: search.Options,
+    results: search.Results = .{},
+    /// Index into `results.hits` of the hit landed on.
+    current: ?usize = null,
+    /// Where typing searches from: the scroll position the bar opened at.
+    find_anchor: usize = 0,
+    /// The page's searchable lines in document order, rebuilt with every
+    /// layout, and two views of them `search` takes.
+    lines: std.ArrayList(Line) = .empty,
+    line_rows: std.ArrayList(usize) = .empty,
+    line_texts: std.ArrayList([]const u8) = .empty,
+    line_of: std.AutoHashMapUnmanaged(LineKey, usize) = .empty,
+    /// Per line, its hits' span of `results.hits` (`lo..hi`).
+    line_hits: std.ArrayList(struct { lo: usize, hi: usize }) = .empty,
+    /// The lines drawn with a hit on them right now, so a change knows
+    /// which to put back.
+    drawn_lit: std.AutoHashMapUnmanaged(usize, void) = .empty,
 
     /// The page's directory, watched so an outside write reloads it.
     /// Null where inotify can't start; the file is polled instead.
@@ -200,6 +271,7 @@ pub const Ui = struct {
         io: std.Io,
         client: *glyphwire.Client,
         listener: *glyphwire.InputListener,
+        cfg: *const config_mod.Config,
         max_width: usize,
         home: ?[]const u8,
     ) !*Ui {
@@ -208,7 +280,8 @@ pub const Ui = struct {
 
         // A dedicated context; the page layer draws its own scrollbar. A
         // reader: nothing takes typed text, so no caret.
-        const opened = try fullscreen.open(client, listener, .{ .title = "gwmd", .root_background = bg_page });
+        // The theme is kept for the find bar's frame, picked by name.
+        const opened = try fullscreen.open(client, listener, .{ .title = "gwmd", .root_background = bg_page, .keep_theme = true });
         errdefer opened.close(client);
         const context = opened.grant.context;
         const size = opened.size;
@@ -217,6 +290,10 @@ pub const Ui = struct {
         const page_layer = try client.createLayer(size.cols, size.rows, 0);
         // Created after the page, so it composites on top.
         const status_layer = try client.createLayer(size.cols, status_rows, 0);
+        // Last, over both; hidden until `/`.
+        const find_layer = try client.createLayer(findbar.fixed_cols + findbar.max_field_cols, 1, 0);
+        try client.setLayerVisible(find_layer, false);
+        try client.setLayerShadow(find_layer, glyphwire.Shadow.dialog);
 
         try client.setLayerBackground(page_layer, bg_page);
         try client.setLayerBackground(status_layer, bg_status);
@@ -224,9 +301,19 @@ pub const Ui = struct {
 
         var keymap = try actions.Keymap.initDefaults(alloc, &actions.defaults);
         errdefer keymap.deinit(alloc);
+        try keymap.apply(alloc, cfg.keys);
+        var find_keymap = try actions.FindKeymap.initDefaults(alloc, &actions.find_defaults);
+        errdefer find_keymap.deinit(alloc);
+        try find_keymap.apply(alloc, cfg.find_keys);
+        var query = try lineedit.LineEdit.init(alloc, "");
+        errdefer query.deinit(alloc);
 
         self.* = .{
             .keymap = keymap,
+            .find_keymap = find_keymap,
+            .find_layer = find_layer,
+            .query = query,
+            .search_opts = .{ .case = cfg.search_case, .fuzzy = cfg.search_fuzzy },
             .alloc = alloc,
             .io = io,
             .client = client,
@@ -241,6 +328,8 @@ pub const Ui = struct {
             // Without it the page still follows the file, a second late.
             .watcher = inotify.Watcher.start(alloc, listener) catch null,
         };
+        if (opened.th) |*th| self.setPanelStyle(th.panelStyle());
+        if (self.find_patch == null) try client.setLayerBackground(find_layer, role(.popup_bg));
         return self;
     }
 
@@ -255,6 +344,16 @@ pub const Ui = struct {
         self.forward.deinit(alloc);
         if (self.message) |m| alloc.free(m);
         self.keymap.deinit(alloc);
+        self.find_keymap.deinit(alloc);
+        self.query.deinit(alloc);
+        self.results.deinit(alloc);
+        self.freeLines();
+        self.lines.deinit(alloc);
+        self.line_rows.deinit(alloc);
+        self.line_texts.deinit(alloc);
+        self.line_of.deinit(alloc);
+        self.line_hits.deinit(alloc);
+        self.drawn_lit.deinit(alloc);
         if (self.watcher) |w| w.stop();
         self.client.destroyContext(self.context) catch {};
         alloc.destroy(self);
@@ -305,6 +404,19 @@ pub const Ui = struct {
             .mouse_move => |m| self.handleMouseMove(m),
             .mouse_button => |m| try self.handleMouseButton(m),
             .key => |k| if (k.pressed) try self.handleKey(k),
+            .text => |t| try self.handleText(t.text),
+            // Only the bar's frame is picked by name; every colour is a
+            // role the host has already recoloured.
+            .theme => {
+                const th = try self.client.getTheme();
+                if (!std.mem.eql(u8, th.panelStyle(), self.panel_style_buf[0..self.panel_style_len])) {
+                    if (self.find_patch) |np| self.client.destroyNinePatch(np) catch {};
+                    self.find_patch = null;
+                    self.setPanelStyle(th.panelStyle());
+                    try self.client.setLayerBackground(self.find_layer, if (self.find_patch == null) role(.popup_bg) else null);
+                    try self.drawFindBar();
+                }
+            },
             .shutdown => self.quit = true,
             else => {},
         }
@@ -475,8 +587,15 @@ pub const Ui = struct {
             .images = .{ .ctx = p, .sizeOf = imageSize },
         });
         self.tab_order = try self.lay.?.tabOrder(self.alloc);
+        try self.buildLines();
+        // The hits move with the text. Land on the first one in view
+        // again rather than keep the old index, which is another hit now.
+        const had_current = self.current != null;
+        try self.runSearch();
+        if (had_current) self.current = search.firstFrom(self.results.hits.items, self.line_rows.items, self.scroll);
         try self.render();
         self.status_dirty = true;
+        try self.drawFindBar();
     }
 
     /// Frees what the last render created server-side: tables, metadata.
@@ -539,33 +658,10 @@ pub const Ui = struct {
         try self.padMargins(&b, l);
         var spans: std.ArrayList(glyphwire.Client.Span) = .empty;
         defer spans.deinit(self.alloc);
-        for (l.ops) |op| switch (op) {
+        self.drawn_lit.clearRetainingCapacity();
+        for (l.ops, 0..) |op, op_i| switch (op) {
             .fill => |f| try b.clear(.{ .layer = self.page_layer, .row = f.row, .col = f.col, .rows = f.rows, .cols = f.cols, .bg = bg_code }),
-            .text => |t| {
-                spans.clearRetainingCapacity();
-                for (t.spans) |s| {
-                    const inline_code = s.style.code and s.tone != .code;
-                    try spans.append(self.alloc, .{
-                        .text = s.text,
-                        .fg = spanColor(s),
-                        .bg = if (inline_code) bg_inline_code else null,
-                        .transparent_bg = !inline_code,
-                        .metadata_id = if (s.link) |li| self.metas.items[li] else null,
-                        .scale = s.scale,
-                        // `~~struck~~`: the line, as well as the
-                        // `strike` colour `spanColor` gives it.
-                        .strikethrough = if (s.style.strike) true else null,
-                    });
-                }
-                try b.writeSpans(spans.items, .{
-                    .layer = self.page_layer,
-                    .row = t.row,
-                    .col = t.col,
-                    .transparent_bg = true,
-                    .selectable = t.selectable,
-                    .line_join = t.join,
-                });
-            },
+            .text => |t| try self.writeTextOp(&b, &spans, l, t, self.line_of.get(.{ .op = op_i })),
             .image => |im| {
                 const img = p.images.get(im.src) orelse continue;
                 const handle = img.handle orelse continue;
@@ -594,10 +690,59 @@ pub const Ui = struct {
         sent.deinit();
 
         // Tables last: each is a request (it hands back a handle).
-        for (l.ops) |op| switch (op) {
-            .table => |t| try self.drawTable(t),
+        for (l.ops, 0..) |op, op_i| switch (op) {
+            .table => |t| try self.drawTable(op_i, t),
             else => {},
         };
+    }
+
+    /// The background a text op's cells have under its text: a code
+    /// block's panel, or none.
+    fn baseBg(l: *const Layout, t: layout_mod.TextOp) Color {
+        for (l.ops) |op| switch (op) {
+            .fill => |f| if (t.row >= f.row and t.row < f.row + f.rows and t.col >= f.col and t.col < f.col + f.cols) return bg_code,
+            else => {},
+        };
+        return bg_none;
+    }
+
+    /// Writes one text op, cut wherever a search hit on it (`line`, its
+    /// searchable line) starts or ends, with every piece's background
+    /// spelled out: a rewrite is then all it takes to light or unlight it.
+    fn writeTextOp(
+        self: *Ui,
+        b: *glyphwire.Client.Batch,
+        spans: *std.ArrayList(glyphwire.Client.Span),
+        l: *const Layout,
+        t: layout_mod.TextOp,
+        line: ?usize,
+    ) !void {
+        const base = baseBg(l, t);
+        var pieces: std.ArrayList(Piece) = .empty;
+        defer pieces.deinit(self.alloc);
+        try self.linePieces(line, t.spans, &pieces);
+        spans.clearRetainingCapacity();
+        for (pieces.items) |p| {
+            const s = t.spans[p.span];
+            const inline_code = s.style.code and s.tone != .code;
+            try spans.append(self.alloc, .{
+                .text = s.text[p.start..p.end],
+                .fg = spanColor(s),
+                .bg = if (p.lit) hitBg(p) else if (inline_code) bg_inline_code else base,
+                .metadata_id = if (s.link) |li| self.metas.items[li] else null,
+                .scale = s.scale,
+                // `~~struck~~`: the line, as well as the `strike` colour
+                // `spanColor` gives it.
+                .strikethrough = if (s.style.strike) true else null,
+            });
+        }
+        try b.writeSpans(spans.items, .{
+            .layer = self.page_layer,
+            .row = t.row,
+            .col = t.col,
+            .selectable = t.selectable,
+            .line_join = t.join,
+        });
     }
 
     /// Writes the blank margin left of each row's text unselectable, so a
@@ -634,7 +779,7 @@ pub const Ui = struct {
         }
     }
 
-    fn drawTable(self: *Ui, t: layout_mod.TableOp) !void {
+    fn drawTable(self: *Ui, op_i: usize, t: layout_mod.TableOp) !void {
         const c = self.client;
         const cols = try self.alloc.alloc(glyphwire.Client.TableColumnInput, t.columns.len);
         defer self.alloc.free(cols);
@@ -646,30 +791,44 @@ pub const Ui = struct {
             .header_bg = role(.table_header_bg),
         });
         try self.tables.append(self.alloc, handle);
+        try self.setTableRows(handle, op_i, t);
+    }
 
+    /// Sends a table's body, each cell cut at its search hits the way
+    /// `writeTextOp` cuts a line. Sent again when a cell's hits change:
+    /// `table_set_rows` replaces every row.
+    fn setTableRows(self: *Ui, handle: glyphwire.TableHandle, op_i: usize, t: layout_mod.TableOp) !void {
         // Rows, cells and spans all live until the one send.
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         defer arena.deinit();
         const a = arena.allocator();
+        var pieces: std.ArrayList(Piece) = .empty;
+        defer pieces.deinit(self.alloc);
         const rows = try a.alloc([]glyphwire.Client.TableCellInput, t.rows.len);
-        for (t.rows, rows) |src, *dst| {
+        for (t.rows, rows, 0..) |src, *dst, ri| {
             dst.* = try a.alloc(glyphwire.Client.TableCellInput, src.len);
-            for (src, dst.*) |cell, *out| {
+            for (src, dst.*, 0..) |cell, *out, ci| {
                 // Each run styled as `render` styles it in a paragraph:
                 // its colour, inline code's background, a link's own
                 // metadata, `~~struck~~`'s line.
-                const spans = try a.alloc(glyphwire.Client.TableSpanInput, cell.spans.len);
-                for (cell.spans, spans) |s, *o| o.* = .{
-                    .text = s.text,
-                    .fg = spanColor(s),
-                    .bg = if (s.style.code) bg_inline_code else null,
-                    .metadata_id = if (s.link) |li| self.metas.items[li] else null,
-                    .strikethrough = if (s.style.strike) true else null,
-                };
+                pieces.clearRetainingCapacity();
+                try self.linePieces(self.line_of.get(.{ .op = op_i, .r = ri, .c = ci }), cell.spans, &pieces);
+                const spans = try a.alloc(glyphwire.Client.TableSpanInput, pieces.items.len);
+                for (pieces.items, spans) |p, *o| {
+                    const s = cell.spans[p.span];
+                    o.* = .{
+                        .text = s.text[p.start..p.end],
+                        .fg = spanColor(s),
+                        // Neither lit nor code: the row's own (a stripe).
+                        .bg = if (p.lit) hitBg(p) else if (s.style.code) bg_inline_code else null,
+                        .metadata_id = if (s.link) |li| self.metas.items[li] else null,
+                        .strikethrough = if (s.style.strike) true else null,
+                    };
+                }
                 out.* = .{ .spans = spans, .fg = fg_body };
             }
         }
-        try c.tableSetRows(handle, rows);
+        try self.client.tableSetRows(handle, rows);
     }
 
     fn renderStatus(self: *Ui) !void {
@@ -750,13 +909,42 @@ pub const Ui = struct {
 
     fn handleKey(self: *Ui, k: glyphwire.KeyEvent) !void {
         self.clearMessage();
+        // The bar has the keyboard: its own keys, then its field. Nothing
+        // falls through to the page, or typing `q` would quit.
+        if (self.find != null) return self.findKey(k);
         const action = self.keymap.lookup(k.key, k.mods) orelse return;
+        return self.perform(action);
+    }
+
+    /// A typed character: into the find field while the bar is up, else
+    /// a typed-character binding (`/`).
+    fn handleText(self: *Ui, text: []const u8) !void {
+        if (self.find != null) {
+            // Control characters arrive as keys; only printable text types.
+            if (text.len == 0 or text[0] < 0x20 or text[0] == 0x7f) return;
+            if (self.query_fresh) self.query.clear();
+            self.query_fresh = false;
+            _ = try self.query.insert(self.alloc, text);
+            return self.queryChanged();
+        }
+        self.clearMessage();
+        const action = self.keymap.lookupText(text) orelse return;
+        return self.perform(action);
+    }
+
+    fn perform(self: *Ui, action: actions.Action) !void {
         switch (action) {
             .quit => self.quit = true,
-            // Escape drops a Tab highlight before it quits.
-            .back => if (self.focus != null) self.setFocus(null) else {
+            // Escape drops a Tab highlight, then the search's, before it
+            // quits.
+            .back => if (self.focus != null) self.setFocus(null) else if (self.results.hits.items.len > 0) {
+                try self.clearSearch();
+            } else {
                 self.quit = true;
             },
+            .find => try self.openFind(),
+            .findNext => try self.stepHit(1),
+            .findPrev => try self.stepHit(-1),
             .historyBack => try self.goBack(),
             .historyForward => try self.goForward(),
             .scrollUp => self.scrollBy(-1),
@@ -847,6 +1035,7 @@ pub const Ui = struct {
 
     fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
         if (!ev.pressed or ev.button != .left) return;
+        if (try self.findBarClick(ev.cell)) return;
         if (ev.cell.row >= self.viewRows()) {
             if (ev.clicks == 2 and self.onStatusName(ev.cell.col)) try self.copyPath();
             return;
@@ -963,6 +1152,327 @@ pub const Ui = struct {
         if (!same) try self.open(v.path, "");
         self.setFocus(null);
         self.scrollTo(v.scroll);
+    }
+
+    // ── Search ──────────────────────────────────────────────────────────
+
+    fn freeLines(self: *Ui) void {
+        for (self.lines.items) |ln| self.alloc.free(ln.text);
+        self.lines.clearRetainingCapacity();
+        self.line_rows.clearRetainingCapacity();
+        self.line_texts.clearRetainingCapacity();
+        self.line_of.clearRetainingCapacity();
+        self.line_hits.clearRetainingCapacity();
+        self.drawn_lit.clearRetainingCapacity();
+    }
+
+    fn joinSpans(self: *Ui, spans: []const layout_mod.Span) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(self.alloc);
+        for (spans) |s| try out.appendSlice(self.alloc, s.text);
+        return out.toOwnedSlice(self.alloc);
+    }
+
+    /// Collects the layout's searchable lines: every selectable text op
+    /// (rules, quote bars and a code block's language tag are furniture)
+    /// and every table body cell, sorted into reading order.
+    fn buildLines(self: *Ui) !void {
+        self.freeLines();
+        const l = &(self.lay orelse return);
+        for (l.ops, 0..) |op, op_i| switch (op) {
+            .text => |t| if (t.selectable) {
+                const text = try self.joinSpans(t.spans);
+                errdefer self.alloc.free(text);
+                try self.lines.append(self.alloc, .{ .row = t.row, .col = t.col, .key = .{ .op = op_i }, .text = text });
+            },
+            .table => |t| {
+                // Top border, header, separator, then the body's rows.
+                var row = t.row + 3;
+                for (t.rows, 0..) |cells, ri| {
+                    var col = t.col;
+                    for (cells, t.columns, 0..) |cell, column, ci| {
+                        const text = try self.joinSpans(cell.spans);
+                        errdefer self.alloc.free(text);
+                        try self.lines.append(self.alloc, .{ .row = row, .col = col, .key = .{ .op = op_i, .r = ri, .c = ci }, .text = text });
+                        col += column.width + 1;
+                    }
+                    row += layout_mod.tableRowHeight(t.columns, cells);
+                }
+            },
+            else => {},
+        };
+        std.mem.sort(Line, self.lines.items, {}, struct {
+            fn lessThan(_: void, a: Line, b: Line) bool {
+                return if (a.row != b.row) a.row < b.row else a.col < b.col;
+            }
+        }.lessThan);
+        for (self.lines.items, 0..) |ln, i| {
+            try self.line_rows.append(self.alloc, ln.row);
+            try self.line_texts.append(self.alloc, ln.text);
+            try self.line_of.put(self.alloc, ln.key, i);
+        }
+    }
+
+    /// Re-runs the search over the current lines and indexes the hits
+    /// by line. Leaves `current` to the caller, clamped into range.
+    fn runSearch(self: *Ui) !void {
+        try self.results.run(self.alloc, self.line_texts.items, self.query.text(), self.search_opts);
+        try self.line_hits.resize(self.alloc, self.lines.items.len);
+        @memset(self.line_hits.items, .{ .lo = 0, .hi = 0 });
+        for (self.results.hits.items, 0..) |h, i| {
+            const e = &self.line_hits.items[h.line];
+            if (e.hi == e.lo) e.lo = i;
+            e.hi = i + 1;
+        }
+        if (self.current) |c| {
+            if (c >= self.results.hits.items.len) self.current = null;
+        }
+    }
+
+    /// Cuts `spans` (line `line`'s, or a line nobody searches) at the
+    /// line's hits, noting it as drawn lit if it has any.
+    fn linePieces(self: *Ui, line: ?usize, spans: []const layout_mod.Span, out: *std.ArrayList(Piece)) !void {
+        const texts = try self.alloc.alloc([]const u8, spans.len);
+        defer self.alloc.free(texts);
+        for (spans, texts) |s, *t| t.* = s.text;
+
+        const li = line orelse return search.splitSpans(self.alloc, texts, &.{}, 0, 0, out);
+        const lh = if (li < self.line_hits.items.len) self.line_hits.items[li] else return search.splitSpans(self.alloc, texts, &.{}, 0, 0, out);
+        if (lh.lo == lh.hi) return search.splitSpans(self.alloc, texts, &.{}, 0, 0, out);
+
+        const hits = self.results.hits.items;
+        const first = hits[lh.lo].first;
+        const last = hits[lh.hi - 1];
+        const ranges = self.results.ranges.items[first .. last.first + last.len];
+        var cur_lo: usize = 0;
+        var cur_hi: usize = 0;
+        if (self.current) |c| {
+            if (c >= lh.lo and c < lh.hi) {
+                cur_lo = hits[c].first - first;
+                cur_hi = cur_lo + hits[c].len;
+            }
+        }
+        try self.drawn_lit.put(self.alloc, li, {});
+        try search.splitSpans(self.alloc, texts, ranges, cur_lo, cur_hi, out);
+    }
+
+    fn hitBg(p: Piece) Color {
+        return if (p.current) bg_match_current else bg_match;
+    }
+
+    /// Redraws every line whose highlight may have changed: the ones lit
+    /// now and the ones lit before. A table with such a cell is sent
+    /// again whole.
+    fn redrawHits(self: *Ui) !void {
+        const l = &(self.lay orelse return);
+        var todo: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+        defer todo.deinit(self.alloc);
+        var it = self.drawn_lit.keyIterator();
+        while (it.next()) |k| try todo.put(self.alloc, k.*, {});
+        for (self.results.hits.items) |h| try todo.put(self.alloc, h.line, {});
+        self.drawn_lit.clearRetainingCapacity();
+        if (todo.count() == 0) return;
+
+        var tables_todo: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+        defer tables_todo.deinit(self.alloc);
+        var spans: std.ArrayList(glyphwire.Client.Span) = .empty;
+        defer spans.deinit(self.alloc);
+        var b = self.client.batch();
+        defer b.deinit();
+        for (todo.keys()) |li| {
+            const key = self.lines.items[li].key;
+            switch (l.ops[key.op]) {
+                .text => |t| try self.writeTextOp(&b, &spans, l, t, li),
+                .table => try tables_todo.put(self.alloc, key.op, {}),
+                else => {},
+            }
+        }
+        var sent = try b.send();
+        sent.deinit();
+
+        // `self.tables` holds the tables in op order.
+        var ti: usize = 0;
+        for (l.ops, 0..) |op, op_i| switch (op) {
+            .table => |t| {
+                if (tables_todo.contains(op_i)) try self.setTableRows(self.tables.items[ti], op_i, t);
+                ti += 1;
+            },
+            else => {},
+        };
+    }
+
+    /// Brings the current hit into view, with a little context above,
+    /// below the bar if it's up.
+    fn revealCurrent(self: *Ui) void {
+        const c = self.current orelse return;
+        const row = self.lines.items[self.results.hits.items[c].line].row;
+        const view = self.viewRows();
+        const top = self.scroll + @as(usize, if (self.find != null) 1 else 0);
+        if (row < top or row >= self.scroll + view) self.scrollTo(row -| view / 3);
+    }
+
+    /// `/` or Ctrl+F: the bar, holding the last search selected, so
+    /// typing starts a new one and Enter goes on with the old.
+    fn openFind(self: *Ui) !void {
+        if (self.lay == null) return;
+        self.setFocus(null);
+        self.find_anchor = self.scroll;
+        self.query_fresh = !self.query.isEmpty();
+        _ = self.query.end();
+        self.find = .{ .col = 0, .layout = undefined };
+        try self.drawFindBar();
+        if (self.find == null) {
+            try self.setMessage("window too narrow for the find bar", .{});
+        }
+    }
+
+    fn closeFind(self: *Ui) !void {
+        self.find = null;
+        self.query_fresh = false;
+        try self.client.setLayerVisible(self.find_layer, false);
+    }
+
+    /// Escape with the bar closed: the hits go dark, the query stays for
+    /// the next `/`.
+    fn clearSearch(self: *Ui) !void {
+        self.results.clear();
+        self.current = null;
+        @memset(self.line_hits.items, .{ .lo = 0, .hi = 0 });
+        try self.redrawHits();
+    }
+
+    /// The query or a toggle changed: search again from where the bar
+    /// opened and land on the first hit from there.
+    fn queryChanged(self: *Ui) !void {
+        try self.runSearch();
+        self.current = search.firstFrom(self.results.hits.items, self.line_rows.items, self.find_anchor);
+        try self.redrawHits();
+        if (self.current == null) self.scrollTo(self.find_anchor) else self.revealCurrent();
+        try self.drawFindBar();
+    }
+
+    /// Next / previous hit. With the bar closed after an Escape dropped
+    /// the hits, `n` searches for the last query again from the screen.
+    fn stepHit(self: *Ui, delta: i64) !void {
+        if (self.query.isEmpty()) {
+            try self.setMessage("nothing to find yet: / to search", .{});
+            return;
+        }
+        if (self.results.hits.items.len == 0 and self.find == null) try self.runSearch();
+        const n = self.results.hits.items.len;
+        if (n == 0) {
+            try self.setMessage("no matches for {s}", .{self.query.text()});
+            try self.drawFindBar();
+            return;
+        }
+        self.current = if (self.current) |c| search.step(c, n, delta) else blk: {
+            const first = search.firstFrom(self.results.hits.items, self.line_rows.items, self.scroll).?;
+            break :blk if (delta < 0) search.step(first, n, -1) else first;
+        };
+        try self.redrawHits();
+        self.revealCurrent();
+        if (self.find == null) {
+            try self.setMessage("{s}  {d} of {d}", .{ self.query.text(), self.current.? + 1, n });
+        }
+        try self.drawFindBar();
+    }
+
+    fn findKey(self: *Ui, k: glyphwire.KeyEvent) !void {
+        if (self.find_keymap.lookup(k.key, k.mods)) |a| return self.performFind(a);
+        const was_fresh = self.query_fresh;
+        switch (self.query.handleKey(k.key, k.mods)) {
+            .edited => {
+                // Backspace on a selected old query takes all of it.
+                if (was_fresh) self.query.clear();
+                self.query_fresh = false;
+                try self.queryChanged();
+            },
+            .moved => {
+                self.query_fresh = false;
+                try self.drawFindBar();
+            },
+            else => {},
+        }
+    }
+
+    fn performFind(self: *Ui, a: actions.FindAction) !void {
+        switch (a) {
+            .findNext => try self.stepHit(1),
+            .findPrev => try self.stepHit(-1),
+            .close => try self.closeFind(),
+            .toggleCase => {
+                self.search_opts.case = self.search_opts.case.next();
+                try self.setMessage("case: {s}", .{switch (self.search_opts.case) {
+                    .smart => "smart (sensitive once the query has a capital)",
+                    .sensitive => "sensitive",
+                    .insensitive => "insensitive",
+                }});
+                try self.queryChanged();
+            },
+            .toggleFuzzy => {
+                self.search_opts.fuzzy = !self.search_opts.fuzzy;
+                try self.setMessage("fuzzy {s}", .{if (self.search_opts.fuzzy) "on" else "off"});
+                try self.queryChanged();
+            },
+        }
+    }
+
+    /// Places and draws the bar over the page's top-right corner while
+    /// it is up; closes it when the window got too narrow for it.
+    fn drawFindBar(self: *Ui) !void {
+        if (self.find == null) return;
+        const l = findbar.layout(self.win.cols) orelse {
+            try self.closeFind();
+            return;
+        };
+        const col = self.win.cols - l.cols - 1;
+        self.find = .{ .col = col, .layout = l };
+        var b = self.client.batch();
+        defer b.deinit();
+        try b.setLayerSize(self.find_layer, l.cols, 1);
+        try b.setLayerCellPosition(self.find_layer, 0, col);
+        if (self.find_patch) |np| try b.updateNinePatch(np, .{ .rows = 1, .cols = l.cols });
+        try findbar.render(&b, self.find_layer, l, .{
+            .query = &self.query,
+            .fresh = self.query_fresh,
+            .sensitive = search.isSensitive(self.search_opts.case, self.query.text()),
+            .fuzzy = self.search_opts.fuzzy,
+            .index = if (self.current) |c| c + 1 else 0,
+            .total = self.results.hits.items.len,
+        });
+        try b.setLayerVisible(self.find_layer, true);
+        var sent = try b.send();
+        sent.deinit();
+    }
+
+    /// A press on the bar: a toggle, an arrow, the close button, or the
+    /// field. Returns whether `cell` was on the bar at all, so the click
+    /// doesn't also land on the page under it.
+    fn findBarClick(self: *Ui, cell: glyphwire.CellPos) !bool {
+        const fp = self.find orelse return false;
+        if (cell.row != 0 or cell.col < fp.col or cell.col >= fp.col + fp.layout.cols) return false;
+        const zone = findbar.hit(fp.layout, cell.col - fp.col) orelse return true;
+        switch (zone) {
+            .field => {},
+            .case => try self.performFind(.toggleCase),
+            .fuzzy => try self.performFind(.toggleFuzzy),
+            .prev => try self.performFind(.findPrev),
+            .next => try self.performFind(.findNext),
+            .close => try self.performFind(.close),
+        }
+        return true;
+    }
+
+    /// Remembers the theme's panel style and makes the bar's nine-patch
+    /// from it; a host without that style leaves the bar flat.
+    fn setPanelStyle(self: *Ui, style: []const u8) void {
+        const n = @min(style.len, self.panel_style_buf.len);
+        @memcpy(self.panel_style_buf[0..n], style[0..n]);
+        self.panel_style_len = n;
+        self.find_patch = self.client.createNinePatch(self.find_layer, 0, 0, 1, findbar.fixed_cols + findbar.max_field_cols, style) catch |err| blk: {
+            std.log.warn("gwmd: no '{s}' nine-patch for the find bar ({t}); drawing it flat", .{ style, err });
+            break :blk null;
+        };
     }
 
     // ── Following the file on disk ──────────────────────────────────────

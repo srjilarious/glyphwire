@@ -1,0 +1,67 @@
+-- gwmd configuration: ~/.config/glyphwire/md.conf.lua
+--
+-- Every key is listed below at its built-in default, with every line
+-- commented out. Uncomment and edit only the keys you want to override.
+--
+-- The file is plain Lua and must assign a global table named `config`.
+-- Unknown keys are ignored; a key of the wrong type is skipped and one
+-- out of range is clamped, each with a warning on stderr.
+--
+-- gwmd draws in the window's theme (Super+F10 switches it); its fonts
+-- and sizes come from host.conf.lua.
+
+config = {
+--     -- The widest the text column gets, however wide the window, in
+--     -- cells. 20..1000. `gwmd --max-width N` overrides it for one run.
+--     max_width = 100,
+--
+--     -- How the find bar (/ or Ctrl+F) matches case until Alt+C cycles
+--     -- it: "smart" (insensitive until the query has a capital letter),
+--     -- "sensitive" or "insensitive".
+--     search_case = "smart",
+--
+--     -- Start the find bar in fuzzy mode (Alt+F toggles it): a line
+--     -- matches when the query's characters appear in it in order, with
+--     -- anything between them, and each matched character is lit.
+--     search_fuzzy = false,
+--
+--     -- Rebinds keys by action name over the built-in bindings (list only
+--     -- what you change). `false` takes a key away.
+--     --
+--     -- Chords are "mod+mod+key", case-insensitive: ctrl, alt, shift,
+--     -- super; keys are glyphwire key names (up, page_down, F5, a, one)
+--     -- or the aliases esc, pgdn, del, 1, -. A single punctuation
+--     -- character ("/", "?") matches the character itself, whichever
+--     -- key the keyboard layout types it with.
+--     --
+--     -- Reading actions and their default keys:
+--     --   quit                     q
+--     --   back                     escape (drops the link highlight,
+--     --                            then the search's, else quits)
+--     --   historyBack              alt+left, backspace
+--     --   historyForward           alt+right
+--     --   scrollUp / scrollDown    up, k / down, j
+--     --   pageUp / pageDown        page_up, b / page_down, space
+--     --   top / bottom             home, g / end, shift+g
+--     --   nextLink / prevLink      tab / shift+tab
+--     --   followLink               enter, kp_enter
+--     --   reload                   r
+--     --   find                     /, ctrl+f
+--     --   findNext / findPrev      n, F3 / shift+n, shift+F3
+--     keys = {
+--         -- ["ctrl+s"] = "find",
+--         -- ["/"] = false,
+--     },
+--
+--     -- The find bar's own keys, taken before its text field sees them
+--     -- (anything not bound here is typing). Same chord spelling.
+--     --
+--     --   findNext                 enter, kp_enter, down, F3
+--     --   findPrev                 shift+enter, up, shift+F3
+--     --   close                    escape (the hits stay lit for n)
+--     --   toggleCase               alt+c (smart -> sensitive -> insensitive)
+--     --   toggleFuzzy              alt+f
+--     find_keys = {
+--         -- ["ctrl+g"] = "findNext",
+--     },
+}

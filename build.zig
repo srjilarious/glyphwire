@@ -166,9 +166,11 @@ const apps = [_]App{
     },
     .{
         .name = "gwmd",
-        .version = "0.12.0",
+        .version = "0.13.0",
         .root = "md/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "md_support", "applib" },
+        // md.conf.lua.
+        .lua = true,
         .shipped = true,
         .step = "gwmd",
         .description = "Run the glyphwire Markdown reader (gwmd <file.md>)",
@@ -527,6 +529,7 @@ pub fn build(b: *std.Build) void {
     read_support_mod.addImport("luaconf", luaconf_mod);
     salacommander_support_mod.addImport("luaconf", luaconf_mod);
     view_support_mod.addImport("luaconf", luaconf_mod);
+    md_support_mod.addImport("luaconf", luaconf_mod);
     host_support_mod.addImport("luaconf", luaconf_mod);
     // The programs whose own config can override the window's theme.
     shell_support_mod.addImport("themeconf", themeconf_mod);

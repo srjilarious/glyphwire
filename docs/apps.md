@@ -213,7 +213,11 @@ links that Tab steps through and Enter follows. The document is one tall layer t
 scrolls. Drag, double- or triple-click to select and Ctrl+Shift+C to copy:
 a wrapped paragraph copies as one line, without the margin, rules or
 quote bars. Double-clicking the filename in the statusline copies the
-file's absolute path.
+file's absolute path. `/` or Ctrl+F opens a find bar over its own layer:
+literal or fuzzy, smart case by default, each hit lit by rewriting its
+line with the theme's `match_bg`, and `n` / Shift+N stepping on after
+the bar closes. `md.conf.lua` holds `max_width`, `search_case`,
+`search_fuzzy`, `keys` and `find_keys`.
 
 ## gw-read
 

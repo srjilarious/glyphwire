@@ -45,7 +45,7 @@ pub fn main(init: std.process.Init) !void {
             .{
                 .longName = "max-width",
                 .shortName = "m",
-                .description = "Widest the text column may get, however wide the window (default 100)",
+                .description = "Widest the text column may get, however wide the window (default 100, or md.conf.lua's max_width)",
                 .minNumParams = 1,
                 .maxNumParams = 1,
             },
@@ -75,7 +75,10 @@ pub fn main(init: std.process.Init) !void {
     }
     const arg = args.positional.items[0];
 
-    const max_width = try numberOpt(io, &args, "max-width", 100);
+    var cfg = md.config.load(alloc, io, init.environ_map);
+    defer cfg.deinit();
+    // The flag wins over `md.conf.lua`'s `max_width`.
+    const max_width = try numberOpt(io, &args, "max-width", cfg.max_width);
     const dump_width = try numberOpt(io, &args, "width", 80);
 
     // `file.md#section`: split off the anchor, unless a file with the `#`
@@ -93,15 +96,19 @@ pub fn main(init: std.process.Init) !void {
 
     var conn = cli.connect(io, alloc, init.environ_map, &.{
         .key,
+        // The find bar's field, and `/` on any layout.
+        .text,
         .resize,
         .scroll,
         .mouse_button,
         .mouse_move,
         .context,
+        // A switch that changes the panel style redraws the bar's frame.
+        .theme,
     }) catch return dump(alloc, io, path, dump_width, max_width);
     defer conn.deinit();
 
-    const ui = try md.Ui.init(alloc, io, &conn.client, conn.listener, max_width, init.environ_map.get("HOME"));
+    const ui = try md.Ui.init(alloc, io, &conn.client, conn.listener, &cfg, max_width, init.environ_map.get("HOME"));
     defer ui.deinit();
 
     try ui.open(path, fragment);

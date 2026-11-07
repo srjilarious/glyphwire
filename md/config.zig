@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jeff DeWall
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Loads gwmd's optional startup config, `~/.config/glyphwire/md.conf.lua`:
+//! a Lua script that assigns a global `config` table, the same shape and
+//! loader skeleton `view.conf.lua` and `read.conf.lua` use. With no file,
+//! gwmd runs on its defaults and logs nothing.
+//!
+//! Small on purpose: the text column's width (which `--max-width` still
+//! overrides), how the find bar starts out (case mode, fuzzy), and the two
+//! key tables (see `actions.zig`). The colours are the window's theme.
+//!
+//! See `md/md.conf.template.lua` for the annotated reference copy.
+
+const std = @import("std");
+const luaconf = @import("luaconf");
+const actions = @import("actions.zig");
+const search = @import("search.zig");
+
+const Lua = luaconf.Lua;
+
+pub const conf_name = "md.conf.lua";
+const conf: luaconf.Conf = .{ .prog = "gwmd", .name = conf_name };
+
+/// The narrowest and widest a configured text column may be. Below 20
+/// cells a table or a list can't lay out; past 1000 there is no window.
+pub const max_width_min: usize = 20;
+pub const max_width_max: usize = 1000;
+
+pub const Config = struct {
+    arena: std.heap.ArenaAllocator,
+    /// The widest the text column gets, however wide the window.
+    max_width: usize = 100,
+    /// How the find bar matches case until Alt+C changes it.
+    search_case: search.CaseMode = .smart,
+    /// Whether the find bar starts in fuzzy mode.
+    search_fuzzy: bool = false,
+    /// `config.keys` and `config.find_keys`, validated, in the arena.
+    keys: []const actions.Override = &.{},
+    find_keys: []const actions.FindOverride = &.{},
+
+    pub fn deinit(self: *Config) void {
+        self.arena.deinit();
+    }
+};
+
+/// Reads `md.conf.lua` from glyphwire's config dir. A missing file is
+/// the normal case: defaults, nothing logged. A Lua error is logged and
+/// whatever the script set before it stands.
+pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Config {
+    // Allocate through `cfg.arena` itself, never a copy of it: an
+    // `ArenaAllocator` holds its block list by value (see gmux/config.zig).
+    var cfg = Config{ .arena = std.heap.ArenaAllocator.init(gpa) };
+    const src = conf.read(cfg.arena.allocator(), io, environ) orelse return cfg;
+    conf.runLogged(gpa, src, &cfg, apply);
+    return cfg;
+}
+
+/// Parses `source` (an `md.conf.lua`'s contents) without touching the
+/// file system, for the tests. Returns the Lua error, if any, owned by
+/// `gpa`; the config holds whatever ran before it.
+pub fn parse(gpa: std.mem.Allocator, source: [:0]const u8, cfg: *Config) ?[]u8 {
+    return conf.run(gpa, source, cfg, apply);
+}
+
+fn apply(cfg: *Config, lua: *Lua) void {
+    if (conf.uint(lua, usize, "max_width", .{ .min = max_width_min, .max = max_width_max })) |v| cfg.max_width = v;
+    if (conf.enumValue(lua, search.CaseMode, "search_case")) |v| cfg.search_case = v;
+    if (conf.boolean(lua, "search_fuzzy")) |v| cfg.search_fuzzy = v;
+    cfg.keys = conf.keys(lua, cfg.arena.allocator(), actions.Action);
+    cfg.find_keys = conf.keysNamed(lua, cfg.arena.allocator(), "find_keys", actions.FindAction);
+}

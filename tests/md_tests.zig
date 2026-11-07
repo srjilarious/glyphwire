@@ -565,3 +565,238 @@ pub fn fileWatchDecidesReloadAndGoneTest(_: std.Io, _: std.mem.Allocator) !void 
     // ...and back is read again, whatever its stamp.
     try testz.expectEqual(fw.decide(null, a), .reload);
 }
+
+// ─── Search ─────────────────────────────────────────────────────────────
+
+const search = md.search;
+
+fn hitRanges(r: *const search.Results, i: usize) []const search.Range {
+    return r.rangesOf(r.hits.items[i]);
+}
+
+/// Literal: every occurrence is its own hit, in line order, and an empty
+/// query finds nothing.
+pub fn searchLiteralFindsEveryOccurrenceTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var r: search.Results = .{};
+    defer r.deinit(alloc);
+    const lines = [_][]const u8{ "the cat sat", "no", "cat and cat" };
+    try r.run(alloc, &lines, "cat", .{});
+    try testz.expectEqual(r.hits.items.len, 3);
+    try testz.expectEqual(r.hits.items[0].line, 0);
+    try testz.expectEqual(hitRanges(&r, 0)[0].start, 4);
+    try testz.expectEqual(r.hits.items[1].line, 2);
+    try testz.expectEqual(hitRanges(&r, 2)[0].start, 8);
+
+    try r.run(alloc, &lines, "", .{});
+    try testz.expectEqual(r.hits.items.len, 0);
+}
+
+/// Smart case: insensitive for an all-lowercase query, sensitive once it
+/// has a capital. The explicit modes ignore the query.
+pub fn searchSmartCaseTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var r: search.Results = .{};
+    defer r.deinit(alloc);
+    const lines = [_][]const u8{"Zig zig ZIG"};
+    try r.run(alloc, &lines, "zig", .{ .case = .smart });
+    try testz.expectEqual(r.hits.items.len, 3);
+    try r.run(alloc, &lines, "Zig", .{ .case = .smart });
+    try testz.expectEqual(r.hits.items.len, 1);
+    try r.run(alloc, &lines, "zig", .{ .case = .sensitive });
+    try testz.expectEqual(r.hits.items.len, 1);
+    try r.run(alloc, &lines, "Zig", .{ .case = .insensitive });
+    try testz.expectEqual(r.hits.items.len, 3);
+
+    try testz.expectEqual(search.CaseMode.smart.next(), .sensitive);
+    try testz.expectEqual(search.CaseMode.insensitive.next(), .smart);
+}
+
+/// Fuzzy: one hit per line, the tightest span of the line highlighted
+/// character by character, adjacent characters merged into one range.
+pub fn searchFuzzyTightestSpanTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var r: search.Results = .{};
+    defer r.deinit(alloc);
+    // `fb` taken greedily from the first `f` spans most of the line;
+    // from the second it is just "fb".
+    const lines = [_][]const u8{ "foo bar fb", "nothing", "f-o-o" };
+    try r.run(alloc, &lines, "fb", .{ .fuzzy = true });
+    try testz.expectEqual(r.hits.items.len, 1);
+    const rs = hitRanges(&r, 0);
+    try testz.expectEqual(rs.len, 1);
+    try testz.expectEqual(rs[0].start, 8);
+    try testz.expectEqual(rs[0].end, 10);
+
+    try r.run(alloc, &lines, "foo", .{ .fuzzy = true });
+    try testz.expectEqual(r.hits.items.len, 2);
+    try testz.expectEqual(hitRanges(&r, 0).len, 1);
+    // "f-o-o": three one-character ranges.
+    try testz.expectEqual(r.hits.items[1].line, 2);
+    try testz.expectEqual(hitRanges(&r, 1).len, 3);
+}
+
+/// A multi-byte query character matches only that whole character, never
+/// bytes borrowed from two others.
+pub fn searchFuzzyWholeUtf8CharactersTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var r: search.Results = .{};
+    defer r.deinit(alloc);
+    // "é" is C3 A9. "Ã©" (C3 83 C2 A9) holds both bytes, in two
+    // characters.
+    const lines = [_][]const u8{ "\u{c3}\u{a9}x", "caf\u{e9}" };
+    try r.run(alloc, &lines, "\u{e9}", .{ .fuzzy = true });
+    try testz.expectEqual(r.hits.items.len, 1);
+    try testz.expectEqual(r.hits.items[0].line, 1);
+    const rs = hitRanges(&r, 0);
+    try testz.expectEqual(rs[0].start, 3);
+    try testz.expectEqual(rs[0].end, 5);
+}
+
+/// Spans cut at the hits: lit pieces line up with the ranges across a
+/// span boundary, and the current hit's pieces are marked.
+pub fn searchSplitSpansTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var out: std.ArrayList(search.Piece) = .empty;
+    defer out.deinit(alloc);
+    const spans = [_][]const u8{ "hello ", "world" };
+    // "o w" (4..7) crosses the span boundary; "d" (10..11) is current.
+    const ranges = [_]search.Range{ .{ .start = 4, .end = 7 }, .{ .start = 10, .end = 11 } };
+    try search.splitSpans(alloc, &spans, &ranges, 1, 2, &out);
+    const p = out.items;
+    try testz.expectEqual(p.len, 5);
+    try testz.expectEqualStr(spans[p[0].span][p[0].start..p[0].end], "hell");
+    try testz.expectFalse(p[0].lit);
+    try testz.expectEqualStr(spans[p[1].span][p[1].start..p[1].end], "o ");
+    try testz.expectTrue(p[1].lit);
+    try testz.expectFalse(p[1].current);
+    try testz.expectEqualStr(spans[p[2].span][p[2].start..p[2].end], "w");
+    try testz.expectTrue(p[2].lit);
+    try testz.expectEqualStr(spans[p[3].span][p[3].start..p[3].end], "orl");
+    try testz.expectFalse(p[3].lit);
+    try testz.expectTrue(p[4].current);
+
+    // No ranges: each span whole.
+    out.clearRetainingCapacity();
+    try search.splitSpans(alloc, &spans, &.{}, 0, 0, &out);
+    try testz.expectEqual(out.items.len, 2);
+    try testz.expectEqual(out.items[1].end, 5);
+}
+
+/// Landing: the first hit at or below a row, else round to the top; and
+/// stepping wraps both ways.
+pub fn searchFirstFromAndStepTest(_: std.Io, _: std.mem.Allocator) !void {
+    const hits = [_]search.Hit{
+        .{ .line = 0, .first = 0, .len = 1 },
+        .{ .line = 2, .first = 1, .len = 1 },
+    };
+    const rows = [_]usize{ 5, 9, 40 };
+    try testz.expectEqual(search.firstFrom(&hits, &rows, 0).?, 0);
+    try testz.expectEqual(search.firstFrom(&hits, &rows, 6).?, 1);
+    try testz.expectEqual(search.firstFrom(&hits, &rows, 41).?, 0);
+    try testz.expectEqual(search.firstFrom(&.{}, &rows, 0), null);
+    try testz.expectEqual(search.step(1, 2, 1), 0);
+    try testz.expectEqual(search.step(0, 2, -1), 1);
+}
+
+// ─── Find bar ───────────────────────────────────────────────────────────
+
+/// The field takes what the window leaves, up to its cap; every part a
+/// click can land on is found where it is drawn.
+pub fn findBarLayoutAndHitTest(_: std.Io, _: std.mem.Allocator) !void {
+    const fb = md.findbar;
+    try testz.expectEqual(fb.layout(fb.fixed_cols + fb.min_field_cols + 1), null);
+    const narrow = fb.layout(fb.fixed_cols + 10 + 2).?;
+    try testz.expectEqual(narrow.field_cols, 10);
+    const l = fb.layout(200).?;
+    try testz.expectEqual(l.field_cols, fb.max_field_cols);
+    try testz.expectEqual(l.cols, fb.fixed_cols + fb.max_field_cols);
+    // The close button, then a gap and the frame.
+    try testz.expectEqual(l.close_col + 3, l.cols);
+    try testz.expectEqual(fb.hit(l, l.field_col).?, .field);
+    try testz.expectEqual(fb.hit(l, l.case_col + 1).?, .case);
+    try testz.expectEqual(fb.hit(l, l.fuzzy_col).?, .fuzzy);
+    try testz.expectEqual(fb.hit(l, l.prev_col).?, .prev);
+    try testz.expectEqual(fb.hit(l, l.next_col).?, .next);
+    try testz.expectEqual(fb.hit(l, l.close_col).?, .close);
+    try testz.expectEqual(fb.hit(l, l.count_col), null);
+
+    var buf: [32]u8 = undefined;
+    try testz.expectEqualStr(fb.countText(&buf, 3, 12, false), "3 of 12");
+    try testz.expectEqualStr(fb.countText(&buf, 0, 0, false), "No results");
+    try testz.expectEqualStr(fb.countText(&buf, 0, 0, true), "");
+}
+
+/// `/` is the typed character, Ctrl+F and n / Shift+N keys; the bar's
+/// own table has Enter / Shift+Enter and the two toggles.
+pub fn mdFindKeysDefaultsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var km = try md.actions.Keymap.initDefaults(alloc, &md.actions.defaults);
+    defer km.deinit(alloc);
+    try testz.expectEqual(km.lookupText("/").?, md.actions.Action.find);
+    try testz.expectEqual(km.lookup(.f, .{ .ctrl = true }).?, md.actions.Action.find);
+    try testz.expectEqual(km.lookup(.n, .{}).?, md.actions.Action.findNext);
+    try testz.expectEqual(km.lookup(.n, .{ .shift = true }).?, md.actions.Action.findPrev);
+
+    var fk = try md.actions.FindKeymap.initDefaults(alloc, &md.actions.find_defaults);
+    defer fk.deinit(alloc);
+    try testz.expectEqual(fk.lookup(.enter, .{}).?, md.actions.FindAction.findNext);
+    try testz.expectEqual(fk.lookup(.enter, .{ .shift = true }).?, md.actions.FindAction.findPrev);
+    try testz.expectEqual(fk.lookup(.c, .{ .alt = true }).?, md.actions.FindAction.toggleCase);
+    try testz.expectEqual(fk.lookup(.f, .{ .alt = true }).?, md.actions.FindAction.toggleFuzzy);
+    // A plain letter is typing, never a bar action.
+    try testz.expectEqual(fk.lookup(.n, .{}), null);
+}
+
+// ─── md.conf.lua ────────────────────────────────────────────────────────
+
+fn parsedConfig(alloc: std.mem.Allocator, source: [:0]const u8) !md.config.Config {
+    var cfg = md.config.Config{ .arena = std.heap.ArenaAllocator.init(alloc) };
+    errdefer cfg.deinit();
+    if (md.config.parse(alloc, source, &cfg)) |err| {
+        alloc.free(err);
+        return error.LuaFailed;
+    }
+    return cfg;
+}
+
+pub fn mdConfigDefaultsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parsedConfig(alloc, "config = {}");
+    defer cfg.deinit();
+    try testz.expectEqual(cfg.max_width, 100);
+    try testz.expectEqual(cfg.search_case, .smart);
+    try testz.expectFalse(cfg.search_fuzzy);
+    try testz.expectEqual(cfg.keys.len, 0);
+    try testz.expectEqual(cfg.find_keys.len, 0);
+}
+
+/// Every option read, and both key tables applied over the defaults:
+/// one rebinding, one taken away.
+pub fn mdConfigReadsOptionsAndKeysTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parsedConfig(alloc,
+        \\config = {
+        \\  max_width = 5000,
+        \\  search_case = "insensitive",
+        \\  search_fuzzy = true,
+        \\  keys = { ["ctrl+s"] = "find", ["/"] = false },
+        \\  find_keys = { ["ctrl+g"] = "findNext" },
+        \\}
+    );
+    defer cfg.deinit();
+    // Clamped.
+    try testz.expectEqual(cfg.max_width, md.config.max_width_max);
+    try testz.expectEqual(cfg.search_case, .insensitive);
+    try testz.expectTrue(cfg.search_fuzzy);
+
+    var km = try md.actions.Keymap.initDefaults(alloc, &md.actions.defaults);
+    defer km.deinit(alloc);
+    try km.apply(alloc, cfg.keys);
+    try testz.expectEqual(km.lookup(.s, .{ .ctrl = true }).?, md.actions.Action.find);
+    try testz.expectEqual(km.lookupText("/"), null);
+
+    var fk = try md.actions.FindKeymap.initDefaults(alloc, &md.actions.find_defaults);
+    defer fk.deinit(alloc);
+    try fk.apply(alloc, cfg.find_keys);
+    try testz.expectEqual(fk.lookup(.g, .{ .ctrl = true }).?, md.actions.FindAction.findNext);
+}
+
+/// An unknown case mode is ignored, keeping smart case.
+pub fn mdConfigBadCaseModeIgnoredTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parsedConfig(alloc, "config = { search_case = \"loud\" }");
+    defer cfg.deinit();
+    try testz.expectEqual(cfg.search_case, .smart);
+}
