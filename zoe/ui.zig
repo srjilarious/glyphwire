@@ -48,6 +48,8 @@
 //! returns them to the shell.
 
 const std = @import("std");
+const remoteglue = @import("remoteglue.zig");
+const paletteglue = @import("paletteglue.zig");
 const groupops = @import("groupops.zig");
 const mouse = @import("mouse.zig");
 const extglue = @import("extglue.zig");
@@ -839,7 +841,7 @@ pub const Ui = struct {
     /// to the highlighter setup.
     environ: *const std.process.Environ.Map,
     /// The socket `zoe <file>` in the shell panel reaches this zoe on
-    /// (`zoe/remote.zig`), once `attachRemote` has it. Owned by `main`.
+    /// (`zoe/remote.zig`), once `remoteglue.attach` has it. Owned by `main`.
     remote: ?*remote.Server = null,
 
     /// The theme this context's colours resolve against, as the host has
@@ -1620,7 +1622,7 @@ pub const Ui = struct {
             // (previous completion) only applies with the completion popup
             // up, and `completionKey` takes it first then.
             .findFile => try self.openFinder(),
-            .commandPalette => try self.openPalette(),
+            .commandPalette => try paletteglue.open(self),
             .listExtensions => try extglue.openList(self),
             .selectTheme => try theming.openPicker(self),
             .selectSyntax => try pickglue.openSyntaxPicker(self),
@@ -1804,7 +1806,7 @@ pub const Ui = struct {
             lspglue.drainLsp(self);
             // And whatever `zoe <file>` in the shell panel asked for, which
             // wakes this the same way.
-            self.drainRemote();
+            remoteglue.drain(self);
             // And find in files' hits, which ripgrep's reader thread wakes
             // this for as each file finishes.
             grepglue.drainGrep(self);
@@ -2125,7 +2127,7 @@ pub const Ui = struct {
                     .pick => return pickglue.pickKey(self, k),
                     .theme_picker => return theming.pickerKey(self, k),
                     .ext_list => return extglue.listKey(self, k),
-                    .palette => return self.paletteKey(k),
+                    .palette => return paletteglue.key(self, k),
                     .finder => return self.finderKey(k),
                     .jump => return jumpglue.jumpKey(self, k),
                     .recover => if (!isModifierKey(k.key)) return backupglue.recoverKey(self, k),
@@ -2668,103 +2670,10 @@ pub const Ui = struct {
 
     // ── Command palette ─────────────────────────────────────────────────
 
-    /// Ctrl+Shift+P. Lists every action `inPalette` admits, each with the
-    /// chord that runs it where the keyboard is now -- the tree reads the
-    /// global table, a buffer its mode's -- and its `:` form when it has
-    /// one; then every `:` command that isn't an action's
-    /// (`excommands.zig`), then the extensions' commands.
-    pub fn openPalette(self: *Ui) !void {
-        // Modal, like the finder: a tree search left running under it
-        // would have nothing to type into, and the hover and completion
-        // popups would float over it.
-        treepane.cancelFind(self);
-        _ = hoverui.close(self);
-        completionui.closeCompletion(self);
-        pickglue.closePick(self);
-        if (self.finder.isOpen()) self.finder.close();
-
-        const scope = self.keyScope();
-        var list = palette_mod.List.init(self.alloc);
-        errdefer list.deinit();
-        var line_buf: [64]u8 = undefined;
-        for (std.enums.values(actions.Action)) |a| {
-            if (!a.inPalette()) continue;
-            const line = if (excommands.forAction(a)) |n| exLine(&line_buf, n) else "";
-            try list.addWithCommand(@intFromEnum(a), @tagName(a), a.paletteLabel(), self.keymaps.chordFor(scope, a), line);
-        }
-        for (excommands.commands, 0..) |c, i| {
-            if (c.action != null) continue;
-            try list.addWithCommand(ex_palette_base + @as(u32, @intCast(i)), c.name, c.label, null, exLine(&line_buf, c.name));
-        }
-        // Extension commands after the actions, numbered on from them.
-        if (self.ext.runtime) |rt| for (rt.commands.items, 0..) |c, i| {
-            const id: u32 = @intCast(i);
-            try list.add(ext_palette_base + id, c.name, c.label, rt.chordFor(scope, id));
-        };
-        try self.palette.open(list);
-    }
-
-    /// The first palette id that is a `:` command, not an action.
-    const ex_palette_base: u32 = std.enums.values(actions.Action).len;
-    /// The first palette id that is an extension command.
-    const ext_palette_base: u32 = ex_palette_base + excommands.commands.len;
-
-    /// `name` as the palette shows a `:` command: `:addfolder`.
-    fn exLine(buf: []u8, name: []const u8) []const u8 {
-        return std.fmt.bufPrint(buf, ":{s}", .{name}) catch name;
-    }
-
     /// The keymap table a key is looked up in where the keyboard is: the
     /// tree has no mode of its own and reads the global one.
     pub fn keyScope(self: *const Ui) actions.Scope {
         return if (self.focus == .tree) .global else self.buf.ed.keyScope();
-    }
-
-    /// Runs whatever the palette is on, closed first so the action sees
-    /// the editor as it was before Ctrl+Shift+P: the same mode, the same
-    /// focus. A window action goes to `performUi`, the rest to the
-    /// editor, and one that doesn't apply where the keyboard is says so
-    /// in the statusline rather than doing nothing silently.
-    pub fn acceptPalette(self: *Ui) !void {
-        const id = self.palette.selected() orelse return self.palette.close();
-        self.palette.close();
-        self.status_dirty = true;
-        if (id >= ext_palette_base) return extglue.runCommand(self, id - ext_palette_base);
-        if (id >= ex_palette_base) return self.runPaletteEx(excommands.commands[id - ex_palette_base]);
-        const action: actions.Action = @enumFromInt(id);
-        if (action.isUi()) {
-            if (!try self.performUi(action)) self.paletteNotHere(action);
-            return;
-        }
-        if (self.focus != .buffer) return self.paletteNotHere(action);
-        try self.applyOutcome(try self.buf.ed.runAction(action));
-        try self.syncPathMenu();
-    }
-
-    /// A `:` command picked from the palette, on the focused buffer's
-    /// `:` line whether the keyboard was in the buffer or the tree. One
-    /// that wants an argument waits there for it; the rest run.
-    fn runPaletteEx(self: *Ui, c: excommands.ExCommand) !void {
-        if (self.focus != .buffer) self.setFocus(.buffer);
-        if (c.prefill) |text| {
-            try self.buf.ed.openCommandLine(text);
-        } else {
-            try self.applyOutcome(try self.buf.ed.runCommandLine(c.name));
-        }
-        try self.syncPathMenu();
-    }
-
-    fn paletteNotHere(self: *Ui, action: actions.Action) void {
-        var buf: [palette_mod.max_label_len]u8 = undefined;
-        const label = action.paletteLabel() orelse palette_mod.labelFromName(&buf, @tagName(action));
-        self.buf.ed.setStatus("{s}: not available here", .{label});
-    }
-
-    /// A keystroke while the palette is open. Ctrl+Shift+P again closes
-    /// it; everything else is the palette's (`popupframe.applyKey`).
-    pub fn paletteKey(self: *Ui, k: glyphwire.KeyEvent) !void {
-        if (self.keymaps.lookup(self.keyScope(), k.key, k.mods) == .commandPalette) return self.palette.close();
-        if (try self.palette.key(k) == .accept) try self.acceptPalette();
     }
 
     // ── Opening files ───────────────────────────────────────────────────
@@ -2807,92 +2716,6 @@ pub const Ui = struct {
     }
 
     // ── Opening from the shell panel ────────────────────────────────────
-
-    /// Takes `server`'s requests from now on, and hands its path to the
-    /// shell panel's environment (already in `environ`, which `main` put
-    /// it in) so the shell, and every `zoe` run in it, can find it.
-    pub fn attachRemote(self: *Ui, server: *remote.Server) void {
-        self.remote = server;
-        self.shell.environ_map = self.environ;
-    }
-
-    /// `zoe <file>` / `zoe <dir>` typed into the shell panel
-    /// (`zoe/remote.zig`): everything the socket thread parked since the
-    /// last turn. A file opens as `:e` would, a directory joins the
-    /// sidebar as `:addfolder` would, and the keyboard comes back from
-    /// the panel to that one; the panel stays up, as after a click on the
-    /// panes.
-    pub fn drainRemote(self: *Ui) void {
-        const server = self.remote orelse return;
-        const reqs = server.take() catch return;
-        defer self.alloc.free(reqs);
-        for (reqs) |p| {
-            defer p.deinit(self.alloc);
-            self.openRemote(p) catch |err| {
-                var buf: [128]u8 = undefined;
-                remote.send(p.fd, std.fmt.bufPrint(&buf, "error: {t}\n", .{err}) catch "error\n");
-                remote.close(p.fd);
-            };
-        }
-    }
-
-    /// One request: answered, and its connection closed or, for
-    /// `--wait`, left with the tab to close. An error leaves both to the
-    /// caller.
-    fn openRemote(self: *Ui, p: remote.Pending) !void {
-        const req = p.req;
-        switch (req.kind) {
-            .dir => {
-                try workspaceglue.addFolder(self, req.path);
-                self.blurShell();
-                if (!self.side.visible) try treepane.setTreeVisible(self, true);
-                self.setFocus(.tree);
-                // Nothing to wait on: a folder has no tab to close.
-                remote.send(p.fd, "ok\n");
-                remote.close(p.fd);
-            },
-            .file => {
-                // The request's path is absolute and a tab's is whatever
-                // was typed, so an open tab is found by its absolute
-                // spelling and then switched to by its own.
-                const open = self.findAbsolute(req.path);
-                try self.openFile(if (open) |slot| slot.ed.path.? else req.path);
-                // `openFile` refuses a binary file with only a status
-                // message, leaving the tab that was shown.
-                const shown = lspglue.slotAbs(self, self.buf);
-                if (shown == null or !std.mem.eql(u8, shown.?, req.path)) {
-                    var buf: [512]u8 = undefined;
-                    const why = if (self.buf.ed.status.items.len > 0) self.buf.ed.status.items else "can't open";
-                    remote.send(p.fd, std.fmt.bufPrint(&buf, "error: {s}\n", .{why}) catch "error: can't open\n");
-                    remote.close(p.fd);
-                    return;
-                }
-                if (req.line) |line| {
-                    self.buf.ed.gotoStartLine(line);
-                    self.grp.buffer_dirty = true;
-                }
-                self.blurShell();
-                self.setFocus(.buffer);
-                remote.send(p.fd, "ok\n");
-                if (req.wait) {
-                    self.buf.doc.waiters.append(self.alloc, p.fd) catch remote.close(p.fd);
-                } else {
-                    remote.close(p.fd);
-                }
-            },
-        }
-    }
-
-    /// The open buffer whose file is `abs`, in any group.
-    fn findAbsolute(self: *Ui, abs: []const u8) ?*Slot {
-        for (self.group_list.items) |g| {
-            for (g.buffers.items) |slot| {
-                const p = lspglue.slotAbs(self, slot) orelse continue;
-                if (std.mem.eql(u8, p, abs)) return slot;
-            }
-        }
-        return null;
-    }
 
     // ── Disk watching and reload ────────────────────────────────────────
 

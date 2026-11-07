@@ -25,12 +25,13 @@
 //!
 //! The server thread only accepts and reads, then parks the request and
 //! wakes the run loop (`InputListener.wake`); opening the file is the main
-//! thread's (`Ui.drainRemote`). Everything is close-on-exec, so neither
+//! thread's (`remoteglue.drain`). Everything is close-on-exec, so neither
 //! the listening socket nor a waiting client's connection leaks into the
 //! panel's shell or a language server -- a leaked copy of the latter
 //! would keep `--wait` blocked after its tab closed.
 
 const std = @import("std");
+const remoteglue = @import("remoteglue.zig");
 const builtin = @import("builtin");
 const glyphwire = @import("glyphwire");
 const linux = std.os.linux;

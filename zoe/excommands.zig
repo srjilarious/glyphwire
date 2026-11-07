@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jeff DeWall
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `:` commands the command palette lists (`Ui.openPalette`), so
+//! The `:` commands the command palette lists (`paletteglue.open`), so
 //! everything typed on the statusline can be found by name too:
 //! "Add Folder to Workspace" is `:addfolder`. `Editor.runCommand` is
 //! still what parses and runs them; this table only names them.
@@ -14,6 +14,7 @@
 //! straight away.
 
 const std = @import("std");
+const paletteglue = @import("paletteglue.zig");
 const Action = @import("actions.zig").Action;
 
 pub const ExCommand = struct {

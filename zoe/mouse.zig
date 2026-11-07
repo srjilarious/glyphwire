@@ -34,6 +34,7 @@ const theming = @import("theming.zig");
 const treepane = @import("treepane.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const paletteglue = @import("paletteglue.zig");
 const groupops = @import("groupops.zig");
 const Slot = ui.Slot;
 const Group = ui.Group;
@@ -133,7 +134,7 @@ pub fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
             return;
         },
         .palette => {
-            if (ev.pressed and self.palette.click(ev.cell) == .accept) try self.acceptPalette();
+            if (ev.pressed and self.palette.click(ev.cell) == .accept) try paletteglue.accept(self);
             return;
         },
         .finder => {

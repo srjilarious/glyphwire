@@ -480,7 +480,7 @@ fn runUi(
         .sidebar = if (ws) |w| w.sidebar else null,
     }, environ);
     defer ui.deinit();
-    if (server) |srv| ui.attachRemote(srv);
+    if (server) |srv| zoe.remoteglue.attach(ui, srv);
 
     // Closing the window sends SIGHUP: catch it so the workspace file
     // still gets written on the way out.
