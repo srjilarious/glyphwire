@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The tab tooltip: a file's full path, hung from its tab after the
-//! pointer has rested on it a moment (`tab_tip_delay_ms` in the config).
+//! pointer has rested on it a moment (`tab_tooltip_delay_ms` in the config).
 //! A keystroke or click takes it down without forgetting the tab, so it
 //! stays down until the pointer moves onto another one. Its geometry is
 //! `tabs.tipRect` / `tabs.clipHead`; the delay is the `.tab_tip` timer.

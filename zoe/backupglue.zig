@@ -4,8 +4,7 @@
 //! zoe's side of the unsaved-change backups: when a buffer's backup is
 //! written, put back and thrown away, and the "hot exit" that lets `:q`
 //! leave modified buffers behind. The file format and where the files go
-//! are `zoe/backup.zig`'s. `Ui` methods moved out of ui.zig and aliased
-//! back.
+//! are `zoe/backup.zig`'s. Its state is `Ui.backups` (`Backups`).
 //!
 //! The rule is one line: **a modified buffer has a backup no more than
 //! `backup.delay_ms` behind it, and a clean one has none.** `syncBackups`

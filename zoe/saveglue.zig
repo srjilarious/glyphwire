@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! zoe's side of writing files: `:w`, `:w!`, `:wa`, Ctrl+S, and the save
-//! settings they apply. `Ui` methods moved out of ui.zig and aliased
-//! back, like the other glue files.
+//! settings they apply.
 //!
 //! A save is three steps. The fixups run on the buffer itself
 //! (`Editor.applySaveFixups`: trailing whitespace, the final newline), so

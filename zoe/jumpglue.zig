@@ -4,7 +4,7 @@
 //! zoe's side of the `jump` action: which word starts get labels, the
 //! keys that type one, and when the labels go away. The labels
 //! themselves are `zoe/jump.zig`'s, and `render.zig`'s `paintJumpRow`
-//! draws them. `Ui` methods moved out of ui.zig and aliased back.
+//! draws them. Its state is `Ui.jump_labels` (`Labels`).
 //!
 //! A jump is modal while it is up, like the palette: every key goes to
 //! it. A letter that is no label's next, or any other key, ends it

@@ -133,10 +133,12 @@ window.
 - `zoe/langconf.zig`: zoe's config parse. It keeps the config's source
   text, plus every `keys` entry whose name isn't a built-in action
   (`command_keys`), because those may name extension commands.
-- `zoe/ui.zig`: `startExtensions` builds the runtime once the first
-  buffer exists. `extCommandFor` looks up keys: a mode's own table is read
-  before `global`, with extension and built-in bindings checked together.
-  The palette lists commands after the actions.
+- `zoe/extglue.zig`: zoe's side. `start` builds the runtime once the
+  first buffer exists. `commandFor` looks up keys: a mode's own table is
+  read before `global`, with extension and built-in bindings checked
+  together. The hooks an extension calls back into the editor through
+  are here too. The palette (`zoe/paletteglue.zig`) lists commands after
+  the actions.
 - `zoe/extlist.zig`: the `:extensions` popup. The runtime records what
   came of each name in `config.extensions` (`Runtime.enabled`), and
   `extlist.build` merges that with the built-in names and the user

@@ -4,7 +4,8 @@
 //! zoe's side of the language servers: starting and restarting them,
 //! the didOpen/didChange/didSave notifications, draining their events,
 //! and applying what comes back -- diagnostics, hover, go-to-definition.
-//! `Ui` methods moved out of ui.zig and aliased back.
+//! The pool and what the servers said are `Ui.servers` (`Servers`);
+//! hover replies go on to `hoverui.zig`, completions to `completionui.zig`.
 
 const std = @import("std");
 const homepath = @import("applib").homepath;

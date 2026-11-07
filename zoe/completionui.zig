@@ -3,7 +3,7 @@
 
 //! zoe's completion popup: asking the language server, filtering as you
 //! type, the popup's keys, accepting a candidate, and drawing the list.
-//! `Ui` methods moved out of ui.zig and aliased back.
+//! Its state is `Ui.completion` (`State`).
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");

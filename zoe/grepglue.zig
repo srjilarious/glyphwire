@@ -5,7 +5,7 @@
 //! and closing the popup (`zoe/greppopup.zig`), the debounce between the
 //! pattern changing and ripgrep running, taking the hits the background
 //! search (`zoe/grepsearch.zig`) publishes each turn, and opening the
-//! picked one. `Ui` methods moved out of ui.zig and aliased back.
+//! picked one. Its state is `Ui.grep` (`Grep`).
 //!
 //! The search covers the sidebar's folders, from zoe's working
 //! directory: with one folder that is the working directory, ripgrep

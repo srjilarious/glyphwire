@@ -233,7 +233,7 @@ pub const hover_max_rows: usize = 14;
 // fallback for a host without it.
 
 /// The rows the popup's drop shadow (`glyphwire.Shadow.dialog`, drawn by
-/// the host) reaches below it: `hoverRect` keeps that row clear of the line
+/// the host) reaches below it: `hoverui.rect` keeps that row clear of the line
 /// being described when the popup goes above the cursor.
 pub const hover_shadow_rows: usize = 1;
 
@@ -862,7 +862,7 @@ pub const Ui = struct {
     /// every buffer's highlighter resolves through, and the search path
     /// it was built from. `grammars` is null when highlighting is off --
     /// no grammar directory resolved -- and every buffer then renders in
-    /// plain `fg_text`; `hl_config` is the parsed config either way, and
+    /// plain `fg_text`; `config` is the parsed config either way, and
     /// its arena backs `grammars`' language table, so it outlives the
     /// registry.
     /// Each buffer's own parse tree lives in its `Slot`. See applib/syntax.zig.
@@ -976,7 +976,7 @@ pub const Ui = struct {
         errdefer grep.deinit();
         // The single-layer floats, in stacking order (`zoe/popup.zig`).
         const popups: popup_mod.Popups = .{
-            // Placed against the cursor rather than the pane: `hoverRect`.
+            // Placed against the cursor rather than the pane: `hoverui.rect`.
             .hover = try .init(client, .{ .what = "hover popup", .look = .panel, .rows = 1, .cols = hover_max_cols }, th.panelStyle()),
             // Under the word being completed: `completionRect`.
             .completion = try .init(client, .{ .what = "completion popup", .look = .flat, .rows = 1, .cols = complete_max_cols }, th.panelStyle()),

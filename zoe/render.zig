@@ -3,9 +3,9 @@
 
 //! zoe's render pass: buffers (gutter, spans, selection, diagnostics,
 //! soft-wrap rows), the tree, the tab strip, hover and the statusline,
-//! plus `RowView` and the render plan they share. `Ui` methods moved out
-//! of ui.zig and aliased back; the top-level types are re-exported from
-//! ui.zig too.
+//! plus `RowView` and the render plan they share. Its working state is
+//! `Ui.paint` (`Paint`); everything else it draws from, it reads off the
+//! `Ui` it is handed.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
@@ -184,7 +184,7 @@ pub fn anyGroupDirty(self: *const Ui) bool {
 /// buffer `buf` -- because that is the one the keyboard edits and
 /// nearly every change is to. A group without the keyboard is drawn
 /// by pointing the pair at it for the duration, so the same code
-/// paints every group; `render_focused` keeps the caret off it.
+/// paints every group; `Paint.focused` keeps the caret off it.
 pub fn renderGroup(self: *Ui, batch: *glyphwire.client.Client.Batch, g: *Group) !void {
     const focused_grp = self.grp;
     const focused_buf = self.buf;
@@ -262,7 +262,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // A fresh edit (or the first parse after choosing a language)
     // means the tree is stale. `syncHighlight` reparses -- incremental
     // when it can, whole-buffer otherwise -- and reports whether the
-    // repaint can be confined to `hl_dirty_lines`.
+    // repaint can be confined to `Paint.dirty_lines`.
     var localized = false;
     if (self.buf.doc.hl) |*h| {
         if (h.languageSet() and self.buf.ed.buf.edits != self.buf.doc.hl_edits) {
@@ -475,7 +475,7 @@ pub fn repaintCaretRows(self: *Ui, batch: *glyphwire.client.Client.Batch, cursor
 
 /// Brings the highlighter's tree back in sync with the buffer after
 /// an edit. Returns true when it managed an incremental reparse and
-/// filled `hl_dirty_lines` with a bounded set of buffer lines that
+/// filled `Paint.dirty_lines` with a bounded set of buffer lines that
 /// -- together with the edited lines -- covers every highlighting
 /// change, so the caller can repaint just those rows. Returns false
 /// (and sets `Slot.full_redraw`) when the whole visible pane must
@@ -608,7 +608,7 @@ pub fn repaintViewsOf(self: *Ui, doc: *const Document) void {
     }
 }
 
-/// Adds `line` to `hl_dirty_lines` if it isn't already there. The set
+/// Adds `line` to `Paint.dirty_lines` if it isn't already there. The set
 /// stays small (bounded by the pane height), so a linear scan is fine.
 pub fn addDirtyLine(self: *Ui, line: usize) !void {
     for (self.paint.dirty_lines.items) |existing| {
@@ -2445,7 +2445,7 @@ pub const Paint = struct {
     focused: bool = true,
     /// Reused span buffer for `renderRowSpans` and `fillSpanRun`.
     spans: std.ArrayList(syntax.Span) = .empty,
-    /// `fillSpanRun`'s line list and per-line bounds into `hl_scratch`.
+    /// `fillSpanRun`'s line list and per-line bounds into `Paint.spans`.
     lines: std.ArrayList(syntax.LineRange) = .empty,
     /// What each screen row of the buffer pane being drawn shows -- see
     /// `RowView`. Rebuilt by `layoutRows` for whichever group a caller

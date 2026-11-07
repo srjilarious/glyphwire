@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Jeff DeWall
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Which language a buffer is in, and changing it by hand. `Ui` methods
-//! moved out of ui.zig and aliased back.
+//! Which language a buffer is in, and changing it by hand. The grammar
+//! registry and the hand-picked languages are `Ui.langs` (`Languages`).
 //!
 //! A buffer's language is, in order: the one picked by hand
 //! (`Document.lang_override`, from `:syntax`, `:setsyntax` or

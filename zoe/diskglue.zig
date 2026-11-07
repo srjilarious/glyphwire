@@ -186,7 +186,7 @@ pub fn checkDisk(self: *Ui) void {
 /// and the cursor's entry (`Tree.changedOnDisk`, `Tree.reload`).
 /// Skipped while a tree search or a name field is up -- both hold row
 /// indices a re-read would shift -- and caught on the next beat once
-/// they close (`disk_check_retry` makes sure there is one).
+/// they close (`disk.check_retry` makes sure there is one).
 pub fn checkTreeDisk(self: *Ui) !void {
     self.disk.check_retry = self.side.find != null or self.side.edit != null;
     if (self.disk.check_retry) return;

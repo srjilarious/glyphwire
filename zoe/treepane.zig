@@ -4,7 +4,10 @@
 //! zoe's file tree pane: its keys, scrolling, the tree search (`/` in
 //! the tree, and the finder's scopes), and creating or renaming entries
 //! in place, deleting them, and the sidebar's own cut/copy/paste of
-//! files. `Ui` methods moved out of ui.zig and aliased back.
+//! files, and showing or hiding it. The pane's state -- layer, scroll,
+//! what is painted where, and the search, name field, clipboard or
+//! question it has going -- is `Ui.side` (`Sidebar`); the folders it
+//! lists are `Ui.tree` (`tree.zig`).
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
@@ -257,7 +260,7 @@ pub fn revealInTree(self: *Ui) !void {
 /// Keeps the tree's cursor inside the host-scrolled viewport by
 /// queueing a new `scroll_offset`, since the host has no idea zoe has
 /// a cursor. Queued rather than sent so it rides out in the same
-/// batch as the frame it belongs to (`tree_scroll_pending`).
+/// batch as the frame it belongs to (`Sidebar.scroll_pending`).
 ///
 /// The cursor is kept `tree_scroll_margin` rows clear of both edges
 /// rather than merely on screen -- vim's `scrolloff`, and here it is
@@ -1133,7 +1136,7 @@ pub const Sidebar = struct {
     dirty: TreeDirty = .full,
 };
 
-/// Reads the sidebar's width back into `tree_cols`: a divider drag
+/// Reads the sidebar's width back into `Sidebar.cols`: a divider drag
 /// changes the host's `fixed` cells without telling zoe. A no-op
 /// while the sidebar is hidden (it has no slot to read), and on a
 /// failed read, which keeps the last width known.

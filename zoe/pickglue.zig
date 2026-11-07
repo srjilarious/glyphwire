@@ -3,13 +3,13 @@
 
 //! The two pick-one lists that share one palette popup (`Ui.pick`): the
 //! language picker (`:syntax`, "Change Syntax Language") and the focused
-//! group's files (Alt+P, "Go to File in Group"). `Ui` methods moved out
-//! of ui.zig and aliased back.
+//! group's files (Alt+P, "Go to File in Group"). Its state is `Ui.pick`
+//! (`Pick`).
 //!
 //! One popup rather than one each: only one can be up at a time, and
 //! each would otherwise need its own row in every place `ui.zig` routes
 //! keys, text, clicks, wheel and repaints to a modal (`Modal.pick`).
-//! `Ui.pick_kind` says which list it holds; a palette row's id is the
+//! `Pick.kind` says which list it holds; a palette row's id is the
 //! row's index in that list's own table.
 //!
 //! **Languages.** Auto Detect first, then every language the config and
@@ -84,7 +84,7 @@ fn prepare(self: *Ui, kind: Kind) !void {
 
 /// Puts the cursor on row id `id`. The popup hasn't been placed yet, so
 /// the rows it will show are estimated from the window, as
-/// `openThemePicker` does.
+/// `theming.openPicker` does.
 fn selectId(self: *Ui, id: u32) void {
     const l = &self.pick.popup.list.?;
     for (0..l.matchCount()) |row| {

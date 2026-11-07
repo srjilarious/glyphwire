@@ -222,7 +222,7 @@ pub fn workspaceSave(self: *Ui, target: ?[]const u8) bool {
         }
         return false;
     };
-    // `path` may be the old `ws_file`; it isn't read past `save`.
+    // `path` may be the old `ws.file`; it isn't read past `save`.
     if (self.ws.file) |old| self.alloc.free(old);
     self.ws.file = abs;
     self.buf.ed.setStatus("workspace saved: {s}", .{abs});
@@ -407,7 +407,7 @@ pub fn workspaceOpen(self: *Ui, path: []const u8) !void {
     if (self.ws.file) |old| self.alloc.free(old);
     self.ws.file = null;
     if (zoe_workspace.formatOf(abs) == .zoe) self.ws.file = abs else self.alloc.free(abs);
-    // With `ws_file` set: the new scope is what picks them.
+    // With `ws.file` set: the new scope is what picks them.
     backupglue.restoreUntitled(self);
 }
 
