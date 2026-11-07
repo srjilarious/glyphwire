@@ -107,9 +107,9 @@ pub fn render(self: *Ui) !void {
         try self.ext_list.render(&batch, .{ .cols = w.cols, .rows = w.rows });
     }
     // The theme picker, placed like the palette whose popup it is.
-    if (self.theme_picker.dirty) {
+    if (self.theme_picker.popup.dirty) {
         const w = self.winSize();
-        try self.theme_picker.render(&batch, .{ .cols = w.cols, .rows = w.rows });
+        try self.theme_picker.popup.render(&batch, .{ .cols = w.cols, .rows = w.rows });
     }
     // The language picker and Alt+P's group files: the palette's popup
     // again, placed like it.
@@ -167,7 +167,7 @@ pub fn render(self: *Ui) !void {
 pub fn anyDirty(self: *const Ui) bool {
     return anyGroupDirty(self) or self.tree_dirty != .none or self.status_dirty or
         self.tree_edit_dirty or self.tree_scroll_pending != null or
-        self.finder.dirty or self.palette.dirty or self.ext_list.dirty or self.theme_picker.dirty or
+        self.finder.dirty or self.palette.dirty or self.ext_list.dirty or self.theme_picker.popup.dirty or
         self.pick.dirty or self.grep.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
 }
 

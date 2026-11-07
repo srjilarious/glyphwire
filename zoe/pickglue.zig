@@ -72,7 +72,7 @@ fn prepare(self: *Ui, kind: Kind) !void {
     if (self.finder.isOpen()) self.finder.close();
     if (self.palette.isOpen()) self.palette.close();
     if (self.ext_list.isOpen()) self.ext_list.close();
-    if (self.theme_picker.isOpen()) self.theme_picker.close();
+    if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.close();
     if (self.pick.isOpen()) closePick(self);
     grepglue.closeGrep(self);
     // Row ids mean something different in every list: what was picked

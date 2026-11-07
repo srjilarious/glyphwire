@@ -48,6 +48,7 @@
 //! returns them to the shell.
 
 const std = @import("std");
+const theming = @import("theming.zig");
 const tabtip = @import("tabtip.zig");
 const glyphwire = @import("glyphwire");
 const ls_icons = @import("applib").icons;
@@ -178,7 +179,7 @@ pub const parse_slice_ms: i64 = 10;
 /// The Ctrl+P finder popup's look (`applib/finderpopup.zig`, shared with
 /// salacommander's F3): the theme's panel nine-patch and a drop shadow,
 /// with the theme's text colours.
-fn finderStyle(th: *const themes.Stored) finderpopup.Style {
+pub fn finderStyle(th: *const themes.Stored) finderpopup.Style {
     return .{
         .frame_style = th.panelStyle(),
         .bg = role(.popup_bg),
@@ -209,7 +210,7 @@ pub fn paletteStyle(th: *const themes.Stored) palette_mod.Style {
 
 /// The extension list's look: the palette's colours, centred like a
 /// dialog (`zoe/extlist.zig`).
-fn extListStyle(th: *const themes.Stored) extlist.Style {
+pub fn extListStyle(th: *const themes.Stored) extlist.Style {
     var s = extlist.default_style;
     const p = paletteStyle(th);
     s.frame_style = p.frame_style;
@@ -999,19 +1000,7 @@ pub const Ui = struct {
     /// `:extensions`: every extension and what became of it, modal like
     /// the palette and stacked over it.
     ext_list: extlist.Popup,
-    /// `:themes`: the palette's popup over every theme, modal the same
-    /// way. The highlighted one is applied as the cursor moves.
-    theme_picker: palette_mod.Popup,
-    /// The picker's rows, by palette id. Owned; empty while it's closed.
-    theme_choices: []themepicker.Choice = &.{},
-    /// What was showing when the picker opened, and where it came from:
-    /// Escape puts it back.
-    theme_before: themes.Stored = undefined,
-    theme_before_source: themepicker.Source = .window,
-    /// The row the picker opened on, which is already showing.
-    theme_start: ?u32 = null,
-    /// The choice the picker last applied; null until it applies one.
-    theme_previewed: ?u32 = null,
+    theme_picker: theming.Picker,
 
     /// `:syntax`'s language list and Alt+P's group files, in one palette
     /// popup (`zoe/pickglue.zig`); `pick_kind` says which is up.
@@ -1278,8 +1267,8 @@ pub const Ui = struct {
         // A workspace's theme wins over `zoe.conf.lua`'s; one that doesn't
         // resolve falls back to the usual choice, and says so once the
         // first buffer exists to carry the message.
-        const ws_choice: ?ThemeChoice = if (start.theme) |name| resolveThemeChoice(&cfg_owned.?, name) else null;
-        const theme_choice = ws_choice orelse resolveThemeChoice(&cfg_owned.?, null).?;
+        const ws_choice: ?theming.ThemeChoice = if (start.theme) |name| theming.resolveThemeChoice(&cfg_owned.?, name) else null;
+        const theme_choice = ws_choice orelse theming.resolveThemeChoice(&cfg_owned.?, null).?;
         const own_theme = theme_choice.theme;
 
         var keymaps = try actions.Keymaps.initDefaults(alloc, actions.defaults);
@@ -1405,7 +1394,6 @@ pub const Ui = struct {
             .finder = finder,
             .palette = palette,
             .ext_list = ext_list,
-            .theme_picker = theme_picker,
             .pick = pick,
             .grep = grep,
             .grep_search = grepsearch.Search.init(alloc, io, listener),
@@ -1422,6 +1410,7 @@ pub const Ui = struct {
             .prof = .init(io, environ.get("ZOE_PROFILE")),
             .th = th,
             .theme_source = theme_choice.source,
+            .theme_picker = .{ .popup = theme_picker },
         };
         errdefer self.tree.deinit();
         errdefer self.layout.deinit();
@@ -2018,8 +2007,8 @@ pub const Ui = struct {
         self.finder.deinit();
         self.palette.deinit();
         self.ext_list.deinit();
-        self.theme_picker.deinit();
-        if (self.theme_choices.len > 0) self.alloc.free(self.theme_choices);
+        self.theme_picker.popup.deinit();
+        if (self.theme_picker.choices.len > 0) self.alloc.free(self.theme_picker.choices);
         // `endPick`'s frees without `closePick`'s restore: every document
         // is about to go.
         if (self.pick_langs.len > 0) self.alloc.free(self.pick_langs);
@@ -2627,7 +2616,7 @@ pub const Ui = struct {
             .findFile => try self.openFinder(),
             .commandPalette => try self.openPalette(),
             .listExtensions => try self.openExtList(),
-            .selectTheme => try self.openThemePicker(),
+            .selectTheme => try theming.openPicker(self),
             .selectSyntax => try pickglue.openSyntaxPicker(self),
             .findInGroup => try pickglue.openGroupFiles(self),
             .findInFiles => try grepglue.openGrep(self),
@@ -2993,7 +2982,7 @@ pub const Ui = struct {
                 if (self.finder.isOpen()) self.finder.dirty = true;
                 if (self.palette.isOpen()) self.palette.dirty = true;
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
-                if (self.theme_picker.isOpen()) self.theme_picker.dirty = true;
+                if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
                 if (self.pick.isOpen()) self.pick.dirty = true;
                 if (self.grep.isOpen()) self.grep.dirty = true;
                 self.replaceShell();
@@ -3028,7 +3017,7 @@ pub const Ui = struct {
                 if (self.finder.isOpen()) self.finder.dirty = true;
                 if (self.palette.isOpen()) self.palette.dirty = true;
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
-                if (self.theme_picker.isOpen()) self.theme_picker.dirty = true;
+                if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
                 if (self.pick.isOpen()) self.pick.dirty = true;
                 if (self.grep.isOpen()) self.grep.dirty = true;
                 self.replaceShell();
@@ -3039,7 +3028,7 @@ pub const Ui = struct {
                 _ = self.finder.scrolled(so);
                 _ = self.palette.scrolled(so);
                 _ = self.ext_list.scrolled(so);
-                _ = self.theme_picker.scrolled(so);
+                _ = self.theme_picker.popup.scrolled(so);
                 _ = self.pick.scrolled(so);
                 _ = self.grep.scrolled(so);
                 if (so.layer == self.tree_layer) self.tree_scroll = .{ .row = so.row, .col = so.col };
@@ -3077,7 +3066,7 @@ pub const Ui = struct {
             },
             // Only sent while this context follows the window theme, so
             // the host's copy is the one to take.
-            .theme => try self.themeChanged(try self.client.getTheme()),
+            .theme => try theming.themeChanged(self, try self.client.getTheme()),
             .mouse_move => |m| {
                 if (!self.shell.isFocused()) try self.handleMouseDrag(m);
                 // The strip is never under the shell panel, so hovering a
@@ -3111,7 +3100,7 @@ pub const Ui = struct {
     pub fn activeModal(self: *Ui) ?Modal {
         if (self.grep.isOpen()) return .grep;
         if (self.pick.isOpen()) return .pick;
-        if (self.theme_picker.isOpen()) return .theme_picker;
+        if (self.theme_picker.popup.isOpen()) return .theme_picker;
         if (self.ext_list.isOpen()) return .ext_list;
         if (self.palette.isOpen()) return .palette;
         if (self.finder.isOpen()) return .finder;
@@ -3168,7 +3157,7 @@ pub const Ui = struct {
                 if (self.activeModal()) |m| switch (m) {
                     .grep => return grepglue.grepKey(self, k),
                     .pick => return pickglue.pickKey(self, k),
-                    .theme_picker => return self.themePickerKey(k),
+                    .theme_picker => return theming.pickerKey(self, k),
                     .ext_list => return self.extListKey(k),
                     .palette => return self.paletteKey(k),
                     .finder => return self.finderKey(k),
@@ -3279,7 +3268,7 @@ pub const Ui = struct {
                 if (self.activeModal()) |m| switch (m) {
                     .grep => return grepglue.grepText(self, t.text),
                     .pick => return pickglue.pickText(self, t.text),
-                    .theme_picker => return self.themePickerText(t.text),
+                    .theme_picker => return theming.pickerText(self, t.text),
                     .ext_list, .recover => return,
                     .palette => return self.palette.text(t.text),
                     .finder => return self.finder.text(t.text),
@@ -3301,7 +3290,7 @@ pub const Ui = struct {
                 if (self.activeModal()) |m| switch (m) {
                     .grep => return grepglue.grepText(self, t.text),
                     .pick => return pickglue.pickText(self, t.text),
-                    .theme_picker => return self.themePickerText(t.text),
+                    .theme_picker => return theming.pickerText(self, t.text),
                     .ext_list, .recover => return,
                     .palette => return self.palette.text(t.text),
                     .finder => return self.finder.text(t.text),
@@ -3532,7 +3521,7 @@ pub const Ui = struct {
                 return;
             },
             .theme_picker => {
-                if (ev.pressed) try self.themePickerOutcome(self.theme_picker.click(ev.cell));
+                if (ev.pressed) try theming.pickerOutcome(self, self.theme_picker.popup.click(ev.cell));
                 return;
             },
             .ext_list => {
@@ -4047,11 +4036,11 @@ pub const Ui = struct {
             .lsp_status => |arg| lspglue.lspStatus(self, arg),
             .diag_list => lspglue.diagList(self),
             .extensions_list => try self.openExtList(),
-            .theme_picker => try self.openThemePicker(),
+            .theme_picker => try theming.openPicker(self),
             .syntax_picker => try pickglue.openSyntaxPicker(self),
             .set_syntax => |arg| syntaxglue.setSyntaxCommand(self, arg),
             .recover => try backupglue.recoverAll(self),
-            .theme => |arg| self.themeCommand(arg),
+            .theme => |arg| theming.themeCommand(self, arg),
             .shell_position => |arg| self.shellPositionCommand(arg),
         }
     }
@@ -4335,7 +4324,7 @@ pub const Ui = struct {
                 .config => null,
                 // Reopening would take `zoe.conf.lua`'s theme if it sets
                 // one, so following the window has to be written down.
-                .window => if (self.configSetsTheme()) "window" else null,
+                .window => if (theming.configSetsTheme(self)) "window" else null,
             },
             .editors = try self.snapshotNode(arena, self.layout.root),
         };
@@ -4666,9 +4655,9 @@ pub const Ui = struct {
     /// doesn't resolve, in which case the usual choice applies instead.
     pub fn applyWorkspaceTheme(self: *Ui, name: ?[]const u8) bool {
         const cfg: ?*langconf.Config = if (self.hl_config) |*c| c else null;
-        const named: ?ThemeChoice = if (name) |n| resolveThemeChoice(cfg, n) else null;
+        const named: ?theming.ThemeChoice = if (name) |n| theming.resolveThemeChoice(cfg, n) else null;
         const found = name == null or named != null;
-        self.setThemeChoice(named orelse resolveThemeChoice(cfg, null).?) catch {};
+        theming.setThemeChoice(self, named orelse theming.resolveThemeChoice(cfg, null).?) catch {};
         return found;
     }
 
@@ -5639,185 +5628,7 @@ pub const Ui = struct {
         self.status_dirty = true;
     }
 
-    /// `:theme` reports the current theme; `:theme <name>` switches this
-    /// editor to a built-in or one of `zoe.conf.lua`'s or `theme.lua`'s
-    /// `themes`; `:theme window` goes back to following the window's.
-    /// `:theme <name>` switches to a theme by name; `:theme window`
-    /// follows the window's theme again and `:theme config` goes back to
-    /// `zoe.conf.lua`'s (the window's when it sets none), either undoing
-    /// a workspace's or an earlier `:theme`'s choice for this run.
-    /// `:theme` alone says what is showing and where it comes from.
-    pub fn themeCommand(self: *Ui, arg: ?[]const u8) void {
-        self.status_dirty = true;
-        const name = arg orelse return self.themeStatus();
-        const cfg: ?*langconf.Config = if (self.hl_config) |*c| c else null;
-        const choice = resolveThemeChoice(cfg, name) orelse {
-            self.buf.ed.setStatus("E185: Cannot find color scheme '{s}'", .{name});
-            return;
-        };
-        self.setThemeChoice(choice) catch |err| {
-            self.buf.ed.setStatus("E: theme switch failed ({t})", .{err});
-            return;
-        };
-        if (themepicker.Source.of(name) == .config and choice.source == .window) {
-            self.buf.ed.setStatus("theme: window ({s}; zoe.conf.lua sets no theme)", .{self.th.name()});
-        } else self.themeStatus();
-    }
-
-    /// `theme: nord`, or for a theme followed rather than picked by
-    /// name, where from: `theme: window (nord)`.
-    fn themeStatus(self: *Ui) void {
-        switch (self.theme_source) {
-            .named => self.buf.ed.setStatus("theme: {s}", .{self.th.name()}),
-            .window, .config => |src| self.buf.ed.setStatus("theme: {t} ({s})", .{ src, self.th.name() }),
-        }
-    }
-
-    /// What a theme choice resolves to: the theme to set as this
-    /// context's own, or null to follow the window's.
-    const ThemeChoice = struct {
-        theme: ?themes.Theme,
-        source: themepicker.Source,
-    };
-
-    /// `name` as `:theme` and a workspace's `theme` read it: `window`,
-    /// `config`, or a theme's name (null when no theme has it). A null
-    /// `name` is zoe's startup choice, which `config` is too:
-    /// `zoe.conf.lua`'s theme when it sets one, else the window's.
-    fn resolveThemeChoice(cfg: ?*langconf.Config, name: ?[]const u8) ?ThemeChoice {
-        const source: themepicker.Source = if (name) |n| .of(n) else .config;
-        switch (source) {
-            .window => return .{ .theme = null, .source = .window },
-            .config => {
-                const own = if (cfg) |c| c.ownTheme() else null;
-                return if (own) |t| .{ .theme = t, .source = .config } else .{ .theme = null, .source = .window };
-            },
-            .named => {
-                const t = (if (cfg) |c| c.findTheme(name.?) else themes.resolve(name.?, &.{})) orelse return null;
-                return .{ .theme = t, .source = .named };
-            },
-        }
-    }
-
-    fn setThemeChoice(self: *Ui, choice: ThemeChoice) !void {
-        if (choice.theme) |t| try self.applyTheme(t) else try self.followWindowTheme();
-        self.theme_source = choice.source;
-    }
-
-    /// Whether `zoe.conf.lua` sets a `theme` of its own.
-    fn configSetsTheme(self: *Ui) bool {
-        const cfg = if (self.hl_config) |*c| c else return false;
-        return cfg.themes.name != null;
-    }
-
     // ── Theme picker ────────────────────────────────────────────────────
-
-    /// `:themes`: every theme `:theme` could switch to, in the palette's
-    /// popup with the cursor on the one showing. Modal like the palette,
-    /// which it closes.
-    pub fn openThemePicker(self: *Ui) !void {
-        if (self.theme_picker.isOpen()) return;
-        treepane.cancelFind(self);
-        _ = render_ui.closeHover(self);
-        completionui.closeCompletion(self);
-        pickglue.closePick(self);
-        if (self.finder.isOpen()) self.finder.close();
-        if (self.palette.isOpen()) self.palette.close();
-        if (self.ext_list.isOpen()) self.ext_list.close();
-
-        const shared: []const themes.Custom = if (self.hl_config) |*cfg| cfg.shared_themes.customs else &.{};
-        const own: []const themes.Custom = if (self.hl_config) |*cfg| cfg.themes.customs else &.{};
-        const config_theme = if (self.hl_config) |*cfg| cfg.ownTheme() else null;
-        const list = try themepicker.choices(self.alloc, shared, own, config_theme);
-        errdefer self.alloc.free(list);
-        try self.theme_picker.open(try themepicker.paletteList(self.alloc, list));
-        self.theme_choices = list;
-        self.theme_before = self.th;
-        self.theme_before_source = self.theme_source;
-        self.theme_previewed = null;
-
-        // The cursor on the current theme. The popup hasn't been placed
-        // yet, so the rows it will show are estimated from the window.
-        const current = themepicker.current(list, self.theme_source, self.th.name()) orelse return;
-        self.theme_start = @intCast(current);
-        const l = &self.theme_picker.list.?;
-        for (0..l.matchCount()) |row| {
-            if (l.matchAt(row).?.id != current) continue;
-            l.list.selected = row;
-            const style = self.theme_picker.chrome.style;
-            l.follow(@max(@min(style.max_rows, self.winSize().rows) -| 3, 1));
-            break;
-        }
-    }
-
-    /// A keystroke while the picker is open. The chord that opens it
-    /// closes it again, as Escape does.
-    fn themePickerKey(self: *Ui, k: glyphwire.KeyEvent) !void {
-        if (self.keymaps.lookup(self.keyScope(), k.key, k.mods) == .selectTheme) {
-            self.theme_picker.close();
-            return self.themePickerOutcome(.closed);
-        }
-        try self.themePickerOutcome(try self.theme_picker.key(k));
-    }
-
-    /// Typing narrows the list, and the best match is shown at once.
-    fn themePickerText(self: *Ui, t: []const u8) !void {
-        try self.theme_picker.text(t);
-        try self.themePickerOutcome(.handled);
-    }
-
-    /// After the popup took a key or a click: the highlighted theme
-    /// shown, kept on `.accept`, and on `.closed` (the popup already
-    /// shut) the one from before put back.
-    fn themePickerOutcome(self: *Ui, outcome: palette_mod.Outcome) !void {
-        self.status_dirty = true;
-        switch (outcome) {
-            .handled => self.previewTheme(),
-            .accept => {
-                self.previewTheme();
-                self.theme_picker.close();
-                // Picking the row already showing changes nothing.
-                if (self.theme_previewed) |id| self.theme_source = self.theme_choices[id].source;
-                self.endThemePicker();
-                self.themeStatus();
-            },
-            .closed => {
-                if (self.theme_previewed != null) {
-                    var before = self.theme_before;
-                    const restored = if (self.theme_before_source != .window) blk: {
-                        var t = before.theme;
-                        t.name = before.name();
-                        t.panel_style = before.panelStyle();
-                        break :blk self.applyTheme(t);
-                    } else self.followWindowTheme();
-                    restored catch |err| self.buf.ed.setStatus("E: theme switch failed ({t})", .{err});
-                    self.theme_source = self.theme_before_source;
-                }
-                self.endThemePicker();
-            },
-        }
-    }
-
-    /// Applies the highlighted theme unless it is already the one
-    /// applied (or showing, before anything was).
-    fn previewTheme(self: *Ui) void {
-        const id = self.theme_picker.selected() orelse return;
-        if (self.theme_previewed == id) return;
-        const choice = &self.theme_choices[id];
-        if (self.theme_previewed == null and self.theme_start == id) return;
-        self.theme_previewed = id;
-        const applied = if (choice.theme) |t| self.applyTheme(t) else self.followWindowTheme();
-        applied catch |err| {
-            self.buf.ed.setStatus("E: theme switch failed ({t})", .{err});
-        };
-    }
-
-    fn endThemePicker(self: *Ui) void {
-        if (self.theme_choices.len > 0) self.alloc.free(self.theme_choices);
-        self.theme_choices = &.{};
-        self.theme_start = null;
-        self.theme_previewed = null;
-    }
 
     /// `:shell <position>` moves the Ctrl+` panel (`bottom`, `top`,
     /// `left`, `right`, `float`) for the rest of the run, open or not;
@@ -5835,61 +5646,6 @@ pub const Ui = struct {
         };
         self.shell.setPosition(pos, self.shell.float_percent, self.winSize());
         self.buf.ed.setStatus("shell: {t}", .{pos});
-    }
-
-    pub fn followWindowTheme(self: *Ui) !void {
-        try self.client.setTheme(null);
-        const st = try self.client.getTheme();
-        try self.themeChanged(st);
-    }
-
-    /// `:theme <name>`: `t` becomes this context's own theme.
-    pub fn applyTheme(self: *Ui, t: themes.Theme) !void {
-        try self.client.setTheme(&t);
-        try self.themeChanged(.init(t));
-    }
-
-    /// Catches up with a theme the host now resolves this context's
-    /// colours against. Every colour zoe draws is a role reference, so
-    /// what is on screen recolours by itself; what can't is the popups'
-    /// nine-patch frame (art, picked by name) and which capture groups
-    /// get a span at all, so every buffer is repainted once with the
-    /// highlighters' new capture table (their parse trees are kept). The
-    /// popups are closed rather than redrawn in place; they come back in
-    /// the new frame when next asked for.
-    pub fn themeChanged(self: *Ui, st: themes.Stored) !void {
-        const frame_changed = !std.mem.eql(u8, st.panelStyle(), self.th.panelStyle());
-        self.th = st;
-        const c = self.client;
-        const syn = syntax.Theme.fromTheme(&self.th.theme);
-
-        for (self.group_list.items) |g| {
-            g.buffer_dirty = true;
-            g.tabs_dirty = true;
-            for (g.buffers.items) |slot| {
-                if (slot.doc.hl) |*h| h.setTheme(syn);
-                slot.full_redraw = true;
-            }
-        }
-        if (self.hover_hl) |*h| h.setTheme(syn);
-
-        _ = render_ui.closeHover(self);
-        completionui.closeCompletion(self);
-        tabtip.dismiss(self);
-        try self.popups.applyTheme(c, self.th.panelStyle(), frame_changed);
-        if (frame_changed) self.shell.setFrameStyle(self.th.panelStyle());
-        try self.finder.setStyle(finderStyle(&self.th));
-        try self.palette.setStyle(paletteStyle(&self.th));
-        try self.ext_list.setStyle(extListStyle(&self.th));
-        try self.theme_picker.setStyle(themepicker.style(paletteStyle(&self.th)));
-        // Its preview's highlighter goes too: the colours were the old
-        // theme's.
-        try self.grep.setStyle(paletteStyle(&self.th));
-        // Restyled per list as it opens; one up now closes like the hover.
-        pickglue.closePick(self);
-
-        self.tree_dirty = .full;
-        self.status_dirty = true;
     }
 
     /// Records where the cursor is, before something moves it somewhere
