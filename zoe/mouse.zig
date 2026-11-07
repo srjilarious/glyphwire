@@ -77,8 +77,8 @@ pub const State = struct {
 
 /// A drop-target highlight and the layer it is on.
 const DropShown = struct {
-layer: glyphwire.LayerHandle,
-target: glyphwire.DropTarget,
+    layer: glyphwire.LayerHandle,
+    target: glyphwire.DropTarget,
 };
 
 /// A left-button press or release. In the buffer pane a press moves

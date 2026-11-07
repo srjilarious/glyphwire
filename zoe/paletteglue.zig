@@ -44,7 +44,7 @@ pub fn open(self: *Ui) !void {
     for (std.enums.values(actions.Action)) |a| {
         if (!a.inPalette()) continue;
         const line = if (excommands.forAction(a)) |n| exLine(&line_buf, n) else "";
-        try list.addWithCommand(@intFromEnum(a), @tagName(a), a.paletteLabel(), self.keymaps.chordFor(scope, a), line);
+        try list.addWithCommand(@backingInt(a), @tagName(a), a.paletteLabel(), self.keymaps.chordFor(scope, a), line);
     }
     for (excommands.commands, 0..) |c, i| {
         if (c.action != null) continue;
@@ -80,7 +80,7 @@ pub fn accept(self: *Ui) !void {
     self.status_dirty = true;
     if (id >= ext_palette_base) return extglue.runCommand(self, id - ext_palette_base);
     if (id >= ex_palette_base) return runEx(self, excommands.commands[id - ex_palette_base]);
-    const action: actions.Action = @enumFromInt(id);
+    const action: actions.Action = @fromBackingInt(@intCast(id));
     if (action.isUi()) {
         if (!try self.performUi(action)) notHere(self, action);
         return;
