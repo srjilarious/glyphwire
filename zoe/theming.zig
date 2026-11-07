@@ -128,7 +128,7 @@ pub fn openPicker(self: *Ui) !void {
     pickglue.closePick(self);
     if (self.finder.isOpen()) self.finder.close();
     if (self.palette.isOpen()) self.palette.close();
-    if (self.ext_list.isOpen()) self.ext_list.close();
+    if (self.ext.list.isOpen()) self.ext.list.close();
 
     const shared: []const themes.Custom = if (self.hl_config) |*cfg| cfg.shared_themes.customs else &.{};
     const own: []const themes.Custom = if (self.hl_config) |*cfg| cfg.themes.customs else &.{};
@@ -267,7 +267,7 @@ pub fn themeChanged(self: *Ui, st: themes.Stored) !void {
     if (frame_changed) self.shell.setFrameStyle(self.th.panelStyle());
     try self.finder.setStyle(ui.finderStyle(&self.th));
     try self.palette.setStyle(ui.paletteStyle(&self.th));
-    try self.ext_list.setStyle(ui.extListStyle(&self.th));
+    try self.ext.list.setStyle(ui.extListStyle(&self.th));
     try self.theme_picker.popup.setStyle(themepicker.style(ui.paletteStyle(&self.th)));
     // Its preview's highlighter goes too: the colours were the old
     // theme's.

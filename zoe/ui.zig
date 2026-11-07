@@ -48,6 +48,7 @@
 //! returns them to the shell.
 
 const std = @import("std");
+const extglue = @import("extglue.zig");
 const workspaceglue = @import("workspaceglue.zig");
 const diskglue = @import("diskglue.zig");
 const hoverui = @import("hoverui.zig");
@@ -123,7 +124,7 @@ const shellpanel = @import("applib").shellpanel;
 const caret_mod = @import("caret.zig");
 const keyrepeat = @import("keyrepeat.zig");
 
-const Editor = editor.Editor;
+pub const Editor = editor.Editor;
 const Document = @import("document.zig").Document;
 const Finder = finder_mod.Finder;
 const lineedit = @import("applib").lineedit;
@@ -984,9 +985,7 @@ pub const Ui = struct {
     /// The Ctrl+Shift+P command palette, floating like the finder (over
     /// it: it's created after). Modal while open, the same way.
     palette: palette_mod.Popup,
-    /// `:extensions`: every extension and what became of it, modal like
-    /// the palette and stacked over it.
-    ext_list: extlist.Popup,
+    ext: extglue.State,
     theme_picker: theming.Picker,
 
     pick: pickglue.Pick,
@@ -1084,9 +1083,6 @@ pub const Ui = struct {
     /// them. Each buffer's `Editor` points here (`Editor.keymaps`), which
     /// is safe because `Ui` lives on the heap and outlives its slots.
     keymaps: actions.Keymaps = .{},
-    /// The Lua extensions `zoe.conf.lua` turned on, and the commands and
-    /// bindings they added (`zoe/ext.zig`). Null with no config file.
-    extensions: ?*ext.Runtime = null,
     /// The `:` line's filename completion and the `:` and `/` lines'
     /// histories, shared by every buffer the same way `keymaps` is
     /// (`Editor.cmd_history`). See `zoe/cmdline.zig`.
@@ -1304,7 +1300,6 @@ pub const Ui = struct {
             .status_layer = status_layer,
             .finder = finder,
             .palette = palette,
-            .ext_list = ext_list,
             .popups = popups,
             .diags = diag.Store.init(alloc),
             .shell = shellpanel.Panel.init(alloc, io, client, opened.grant, shell_layers, environ),
@@ -1321,6 +1316,7 @@ pub const Ui = struct {
             .theme_picker = .{ .popup = theme_picker },
             .pick = .{ .popup = pick },
             .grep = .{ .popup = grep, .search = grepsearch.Search.init(alloc, io, listener) },
+            .ext = .{ .list = ext_list },
         };
         errdefer self.tree.deinit();
         errdefer self.layout.deinit();
@@ -1446,8 +1442,8 @@ pub const Ui = struct {
         }
         // Last, so a command can't be bound before the window it acts on
         // is whole, and a problem loading one has a statusline to say so.
-        self.startExtensions();
-        errdefer if (self.extensions) |rt| rt.deinit();
+        extglue.start(self);
+        errdefer if (self.ext.runtime) |rt| rt.deinit();
 
         // The `layout` broadcast goes to *other* connections, and the
         // listener is one -- but reading the bounds back directly avoids
@@ -1806,14 +1802,14 @@ pub const Ui = struct {
         self.jumps.deinit(self.alloc);
         if (self.jump_labels.shown) |*j| j.deinit(self.alloc);
         // Before anything a command could reach: the Lua state goes first.
-        if (self.extensions) |rt| rt.deinit();
+        if (self.ext.runtime) |rt| rt.deinit();
         self.keymaps.deinit(self.alloc);
         self.cmdline.deinit();
         self.client.destroyContext(self.context) catch {};
         self.tree.deinit();
         self.finder.deinit();
         self.palette.deinit();
-        self.ext_list.deinit();
+        self.ext.list.deinit();
         self.theme_picker.popup.deinit();
         if (self.theme_picker.choices.len > 0) self.alloc.free(self.theme_picker.choices);
         // `endPick`'s frees without `closePick`'s restore: every document
@@ -2422,7 +2418,7 @@ pub const Ui = struct {
             // up, and `completionKey` takes it first then.
             .findFile => try self.openFinder(),
             .commandPalette => try self.openPalette(),
-            .listExtensions => try self.openExtList(),
+            .listExtensions => try extglue.openList(self),
             .selectTheme => try theming.openPicker(self),
             .selectSyntax => try pickglue.openSyntaxPicker(self),
             .findInGroup => try pickglue.openGroupFiles(self),
@@ -2788,7 +2784,7 @@ pub const Ui = struct {
                 // against the buffer pane, which just moved.
                 if (self.finder.isOpen()) self.finder.dirty = true;
                 if (self.palette.isOpen()) self.palette.dirty = true;
-                if (self.ext_list.isOpen()) self.ext_list.dirty = true;
+                if (self.ext.list.isOpen()) self.ext.list.dirty = true;
                 if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
                 if (self.pick.popup.isOpen()) self.pick.popup.dirty = true;
                 if (self.grep.popup.isOpen()) self.grep.popup.dirty = true;
@@ -2823,7 +2819,7 @@ pub const Ui = struct {
                 self.status_dirty = true;
                 if (self.finder.isOpen()) self.finder.dirty = true;
                 if (self.palette.isOpen()) self.palette.dirty = true;
-                if (self.ext_list.isOpen()) self.ext_list.dirty = true;
+                if (self.ext.list.isOpen()) self.ext.list.dirty = true;
                 if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
                 if (self.pick.popup.isOpen()) self.pick.popup.dirty = true;
                 if (self.grep.popup.isOpen()) self.grep.popup.dirty = true;
@@ -2834,7 +2830,7 @@ pub const Ui = struct {
                 // checks below are for other layers, so it falls through).
                 _ = self.finder.scrolled(so);
                 _ = self.palette.scrolled(so);
-                _ = self.ext_list.scrolled(so);
+                _ = self.ext.list.scrolled(so);
                 _ = self.theme_picker.popup.scrolled(so);
                 _ = self.pick.popup.scrolled(so);
                 _ = self.grep.popup.scrolled(so);
@@ -2908,7 +2904,7 @@ pub const Ui = struct {
         if (self.grep.popup.isOpen()) return .grep;
         if (self.pick.popup.isOpen()) return .pick;
         if (self.theme_picker.popup.isOpen()) return .theme_picker;
-        if (self.ext_list.isOpen()) return .ext_list;
+        if (self.ext.list.isOpen()) return .ext_list;
         if (self.palette.isOpen()) return .palette;
         if (self.finder.isOpen()) return .finder;
         if (self.jump_labels.shown != null) return .jump;
@@ -2965,7 +2961,7 @@ pub const Ui = struct {
                     .grep => return grepglue.grepKey(self, k),
                     .pick => return pickglue.pickKey(self, k),
                     .theme_picker => return theming.pickerKey(self, k),
-                    .ext_list => return self.extListKey(k),
+                    .ext_list => return extglue.listKey(self, k),
                     .palette => return self.paletteKey(k),
                     .finder => return self.finderKey(k),
                     .jump => return jumpglue.jumpKey(self, k),
@@ -3031,8 +3027,8 @@ pub const Ui = struct {
                 const scope = self.keyScope();
                 // An extension's command is a binding like any other, and
                 // runs from the tree as well as a buffer.
-                if (self.extCommandFor(scope, k.key, k.mods)) |cmd| {
-                    self.runExtCommand(cmd);
+                if (extglue.commandFor(self, scope, k.key, k.mods)) |cmd| {
+                    extglue.runCommand(self, cmd);
                     return;
                 }
                 const action = self.keymaps.lookup(scope, k.key, k.mods);
@@ -3332,7 +3328,7 @@ pub const Ui = struct {
                 return;
             },
             .ext_list => {
-                if (ev.pressed and self.ext_list.click(ev.cell) == .accept) try self.acceptExtList();
+                if (ev.pressed and self.ext.list.click(ev.cell) == .accept) try extglue.acceptList(self);
                 return;
             },
             .palette => {
@@ -3842,7 +3838,7 @@ pub const Ui = struct {
             .diag_step => |d| lspglue.stepDiagnostic(self, d.forward),
             .lsp_status => |arg| lspglue.lspStatus(self, arg),
             .diag_list => lspglue.diagList(self),
-            .extensions_list => try self.openExtList(),
+            .extensions_list => try extglue.openList(self),
             .theme_picker => try theming.openPicker(self),
             .syntax_picker => try pickglue.openSyntaxPicker(self),
             .set_syntax => |arg| syntaxglue.setSyntaxCommand(self, arg),
@@ -4044,7 +4040,7 @@ pub const Ui = struct {
             try list.addWithCommand(ex_palette_base + @as(u32, @intCast(i)), c.name, c.label, null, exLine(&line_buf, c.name));
         }
         // Extension commands after the actions, numbered on from them.
-        if (self.extensions) |rt| for (rt.commands.items, 0..) |c, i| {
+        if (self.ext.runtime) |rt| for (rt.commands.items, 0..) |c, i| {
             const id: u32 = @intCast(i);
             try list.add(ext_palette_base + id, c.name, c.label, rt.chordFor(scope, id));
         };
@@ -4076,7 +4072,7 @@ pub const Ui = struct {
         const id = self.palette.selected() orelse return self.palette.close();
         self.palette.close();
         self.status_dirty = true;
-        if (id >= ext_palette_base) return self.runExtCommand(id - ext_palette_base);
+        if (id >= ext_palette_base) return extglue.runCommand(self, id - ext_palette_base);
         if (id >= ex_palette_base) return self.runPaletteEx(excommands.commands[id - ex_palette_base]);
         const action: actions.Action = @enumFromInt(id);
         if (action.isUi()) {
@@ -4112,149 +4108,6 @@ pub const Ui = struct {
     pub fn paletteKey(self: *Ui, k: glyphwire.KeyEvent) !void {
         if (self.keymaps.lookup(self.keyScope(), k.key, k.mods) == .commandPalette) return self.palette.close();
         if (try self.palette.key(k) == .accept) try self.acceptPalette();
-    }
-
-    // ── Extensions ──────────────────────────────────────────────────────
-
-    /// `:extensions`: the built-in extensions, the user directory's, and
-    /// what `startExtensions` made of `config.extensions`. Modal like the
-    /// palette, which it closes.
-    pub fn openExtList(self: *Ui) !void {
-        treepane.cancelFind(self);
-        _ = hoverui.close(self);
-        completionui.closeCompletion(self);
-        pickglue.closePick(self);
-        if (self.finder.isOpen()) self.finder.close();
-        if (self.palette.isOpen()) self.palette.close();
-
-        const dir = ext.userDir(self.alloc, self.environ);
-        defer if (dir) |d| self.alloc.free(d);
-        const user_files = if (dir) |d| try extlist.userFiles(self.alloc, self.io, d) else try self.alloc.alloc([]const u8, 0);
-        defer extlist.freeNames(self.alloc, user_files);
-
-        var built_in: [ext.bundled.len][]const u8 = undefined;
-        for (ext.bundled, 0..) |b, i| built_in[i] = b.name;
-        const enabled: []const ext.Enabled = if (self.extensions) |rt| rt.enabled.items else &.{};
-
-        var shown_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const shown: ?[]const u8 = if (dir) |d| homepath.collapseHome(d, self.environ.get("HOME"), &shown_buf) else null;
-        self.ext_list.open(try extlist.build(self.alloc, &built_in, user_files, dir, shown, enabled));
-    }
-
-    /// A keystroke while the extension list is open. The chord that
-    /// opens it closes it again, the way Ctrl+Shift+P does the palette.
-    fn extListKey(self: *Ui, k: glyphwire.KeyEvent) !void {
-        if (self.keymaps.lookup(self.keyScope(), k.key, k.mods) == .listExtensions) return self.ext_list.close();
-        if (self.ext_list.key(k) == .accept) try self.acceptExtList();
-    }
-
-    /// Enter on a row with a user file: open it, in the buffer pane.
-    fn acceptExtList(self: *Ui) !void {
-        const path = self.ext_list.selectedPath() orelse return;
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        if (path.len > buf.len) return;
-        @memcpy(buf[0..path.len], path);
-        self.ext_list.close();
-        try self.openFile(buf[0..path.len]);
-        if (self.focus == .tree) self.setFocus(.buffer);
-        self.status_dirty = true;
-    }
-
-    /// Loads the extensions `zoe.conf.lua` lists (`zoe/ext.zig`) and binds
-    /// the `keys` that name their commands. Best-effort like the rest of
-    /// the config: each problem is logged, and the first is put in the
-    /// statusline so a typo isn't silent.
-    fn startExtensions(self: *Ui) void {
-        const cfg = if (self.hl_config) |*c| c else return;
-        // No zoe.conf.lua still loads the default-on extensions.
-        const source = cfg.source orelse "";
-        const rt = ext.Runtime.init(self.alloc, self.io, self.environ.get("HOME"), .{
-            .ctx = self,
-            .vtable = &ext_host,
-        }) catch |err| {
-            std.log.warn("zoe: extensions not loaded ({t})", .{err});
-            return;
-        };
-        const dir = ext.userDir(self.alloc, self.environ);
-        defer if (dir) |d| self.alloc.free(d);
-        rt.load(source, dir, &ext.default_on);
-        rt.resolveKeys(cfg.command_keys, cfg.keys);
-        for (rt.problems.items) |p| std.log.warn("zoe: {s}", .{p});
-        if (rt.problems.items.len > 0) {
-            const more = rt.problems.items.len - 1;
-            if (more == 0)
-                self.buf.ed.setStatus("{s}", .{rt.problems.items[0]})
-            else
-                self.buf.ed.setStatus("{s} (+{d} more in the log)", .{ rt.problems.items[0], more });
-        }
-        self.extensions = rt;
-    }
-
-    /// The extension command a key runs where the keyboard is, if any.
-    /// A scope's own table is read before `global`'s, extension bindings
-    /// and built-in ones together, so a mode can still take a chord back
-    /// from a global command. Never in the `:` or `/` line, which own
-    /// their keys.
-    fn extCommandFor(self: *Ui, scope: actions.Scope, key: glyphwire.Key, mods: glyphwire.Mods) ?u32 {
-        const rt = self.extensions orelse return null;
-        if (self.focus == .buffer and self.buf.ed.inPrompt()) return null;
-        if (rt.lookup(scope, key, mods)) |cmd| return cmd;
-        if (scope == .global) return null;
-        if (self.keymaps.table(scope).lookup(key, mods) != null) return null;
-        return rt.lookup(.global, key, mods);
-    }
-
-    /// Runs extension command `cmd`. It may have edited the buffer,
-    /// opened another or said something, so everything it could touch is
-    /// redrawn.
-    fn runExtCommand(self: *Ui, cmd: u32) void {
-        const rt = self.extensions orelse return;
-        rt.run(cmd);
-        self.grp.buffer_dirty = true;
-        self.grp.tabs_dirty = true;
-        self.status_dirty = true;
-    }
-
-    const ext_host: ext.Host.VTable = .{
-        .editor = extEditor,
-        .open = extOpen,
-        .message = extMessage,
-        .modified = extModified,
-    };
-
-    fn extEditor(ctx: *anyopaque) ?*Editor {
-        const self: *Ui = @ptrCast(@alignCast(ctx));
-        return if (self.focus == .buffer) &self.buf.ed else null;
-    }
-
-    fn extOpen(ctx: *anyopaque, path: []const u8) anyerror!void {
-        const self: *Ui = @ptrCast(@alignCast(ctx));
-        // Opened into the buffer pane even from the tree, the way Enter
-        // on a file there leaves the keyboard -- a command that opens a
-        // file means to work in it.
-        try self.openFile(path);
-        if (self.focus == .tree) self.setFocus(.buffer);
-    }
-
-    fn extMessage(ctx: *anyopaque, text: []const u8) void {
-        const self: *Ui = @ptrCast(@alignCast(ctx));
-        self.buf.ed.setStatus("{s}", .{text});
-        self.status_dirty = true;
-    }
-
-    fn extModified(ctx: *anyopaque, path: []const u8) ?bool {
-        const self: *Ui = @ptrCast(@alignCast(ctx));
-        // Compared as absolute paths: a buffer opened with `:e` may hold
-        // its path relative to the cwd.
-        for (self.group_list.items) |g| {
-            for (g.buffers.items) |slot| {
-                const p = slot.ed.path orelse continue;
-                var buf: [std.fs.max_path_bytes]u8 = undefined;
-                const full = homepath.absoluteBuf(self.io, p, &buf) orelse p;
-                if (std.mem.eql(u8, full, path)) return slot.ed.buf.dirty;
-            }
-        }
-        return null;
     }
 
     // ── Opening files ───────────────────────────────────────────────────

@@ -42,7 +42,7 @@ pub fn openGrep(self: *Ui) !void {
     completionui.closeCompletion(self);
     if (self.finder.isOpen()) self.finder.close();
     if (self.palette.isOpen()) self.palette.close();
-    if (self.ext_list.isOpen()) self.ext_list.close();
+    if (self.ext.list.isOpen()) self.ext.list.close();
     if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.close();
     pickglue.closePick(self);
 
