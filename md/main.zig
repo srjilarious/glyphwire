@@ -28,6 +28,9 @@ pub fn main(init: std.process.Init) !void {
     var parser = try zargs.ArgParser.init(alloc, .{
         .name = "gwmd",
         .description = "Renders a Markdown file over a glyphwire connection.",
+        .positionals = &.{
+            .{ .name = "file", .description = "The Markdown file to render; end it with #heading to open at that heading" },
+        },
         .opts = &.{
             .{
                 .longName = "dump",
@@ -41,6 +44,7 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Width in columns for --dump (default 80)",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "columns",
             },
             .{
                 .longName = "max-width",
@@ -48,32 +52,24 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Widest the text column may get, however wide the window (default 100, or md.conf.lua's max_width)",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "columns",
             },
-            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0 },
-            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0 },
+            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
+            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
     });
     defer parser.deinit();
 
-    var args = parser.parse(init.minimal.args) catch |err|
-        cli.fail(io, "gwmd: error parsing args: {t}\n", .{err});
+    var args = cli.parseArgsOrFail(io, "gwmd", &parser, init.minimal.args);
     defer args.deinit();
 
     if (args.hasOption("version")) glyphwire.version.printAndExit(io, .of(build_info));
     if (args.hasOption("help")) {
-        var stdout = try zargs.print.Printer.stdout(alloc);
-        defer stdout.deinit();
-        var help = try zargs.help.HelpFormatter.init(&parser, stdout, zargs.help.DefaultTheme, alloc);
-        defer help.deinit();
-        help.printHelpText() catch |err| std.debug.print("gwmd: error printing help: {t}\n", .{err});
-        try stdout.flush();
+        cli.printHelp(alloc, "gwmd", &parser, &args);
         return;
     }
 
-    if (args.positional.items.len < 1) {
-        cli.fail(io, "usage: gwmd [--dump] [--width N] [--max-width N] <file.md>[#heading]\n", .{});
-    }
-    const arg = args.positional.items[0];
+    const arg = args.positional(0).?;
 
     var cfg = md.config.load(alloc, io, init.environ_map);
     defer cfg.deinit();

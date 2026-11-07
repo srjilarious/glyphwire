@@ -3,17 +3,17 @@
 
 .{
     .name = .glyphwire,
-    .version = "0.52.1",
+    .version = "0.53.0",
     .fingerprint = 0x13e00fabb58419a6,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .testz = .{
-            .url = "https://github.com/srjilarious/testz/archive/refs/tags/v1.8.0.tar.gz",
-            .hash = "testz-1.8.0-abaPyRvmAQDGYH65Owy9l-y_H8UX79PYnH9Jpp6TrY_1",
+            .url = "https://github.com/srjilarious/testz/archive/refs/tags/v1.9.1.tar.gz",
+            .hash = "testz-1.9.1-abaPyacsAgAYkkfiQ1D0oPbxmMGXexX6DczaLBR_yt3C",
         },
         .zargunaught = .{
-            .url = "https://github.com/srjilarious/zargunaught/archive/refs/tags/v1.4.0.tar.gz",
-            .hash = "zargunaught-1.4.0-aoeNI7jpAABLyZYY1PuerxHy8uT30_oN5QeExe6R333a",
+            .url = "https://github.com/srjilarious/zargunaught/archive/refs/tags/v2.0.1.tar.gz",
+            .hash = "zargunaught-2.0.1-aoeNI-FJAQAfI5TYYi11eKL5gOl4n7N0Z7S-_vPOvdKr",
         },
         // Vendored Lua 5.3 so glyphwire-shell can embed a Lua state for
         // ~/.config/glyphwire/shell.conf without pulling in the whole

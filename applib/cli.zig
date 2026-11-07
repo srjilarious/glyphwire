@@ -10,9 +10,13 @@
 //! fallback (gwmd's dump, gw-read's listing, zoe's message); `connectOrFail`
 //! is for one with none. Programs that write into the shell's own layer
 //! without a listener (gw-ls, gw-grep) don't use either.
+//!
+//! `parseArgsOrFail` and `printHelp` are the zargunaught side: one wording
+//! for argument errors and one way to print `--help` across the programs.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
+const zargs = @import("zargunaught");
 
 /// Prints `fmt` to stderr and exits with status 1. A write error is
 /// ignored: there's nowhere left to report it.
@@ -22,6 +26,35 @@ pub fn fail(io: std.Io, comptime fmt: []const u8, args: anytype) noreturn {
     w.interface.print(fmt, args) catch {};
     w.interface.flush() catch {};
     std.process.exit(1);
+}
+
+/// Parses the process arguments, exiting with `<prog>: <problem> <arg>`
+/// on stderr when they don't parse, e.g. `gw-view: unknown option --zoom`.
+pub fn parseArgsOrFail(io: std.Io, prog: []const u8, parser: *zargs.ArgParser, args: std.process.Args) zargs.ArgParserResult {
+    return parser.parse(args) catch |err| {
+        const problem: []const u8 = switch (err) {
+            error.UnknownOption => "unknown option",
+            error.TooFewOptionParams => "missing value for",
+            error.OptionTakesNoParams => "no value allowed for",
+            error.TooManyOptionOccurences => "given too many times:",
+            error.StackedOptionCantTakeParams => "an option that takes a value can't be grouped:",
+            error.TooFewPositionalArguments => "missing arguments",
+            error.TooManyPositionalArguments => "too many arguments",
+            else => @errorName(err),
+        };
+        if (parser.failedArg) |arg| fail(io, "{s}: {s} {s} (see --help)\n", .{ prog, problem, arg });
+        fail(io, "{s}: {s} (see --help)\n", .{ prog, problem });
+    };
+}
+
+/// Prints the `--help` text for what was parsed to stdout.
+pub fn printHelp(alloc: std.mem.Allocator, prog: []const u8, parser: *const zargs.ArgParser, result: *const zargs.ArgParserResult) void {
+    var stdout = zargs.print.Printer.stdout(alloc) catch return;
+    // Deinit flushes.
+    defer stdout.deinit();
+    var help = zargs.help.HelpFormatter.init(parser, stdout, zargs.help.DefaultTheme, alloc) catch return;
+    defer help.deinit();
+    help.printHelp(result) catch |err| std.debug.print("{s}: error printing help: {t}\n", .{ prog, err });
 }
 
 /// The two connections a full-screen client runs on. `client` is held by

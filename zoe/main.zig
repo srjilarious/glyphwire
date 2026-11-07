@@ -67,7 +67,7 @@ pub fn main(init: std.process.Init) !void {
         \\
         \\A directory argument changes into it (as `:cd` would) and starts on
         \\the file tree with an empty buffer; anything else is a file to open.
-        \\--line N (before the file) starts the cursor on line N.
+        \\--line N starts the cursor on line N.
         \\
         \\Several directory arguments, or one workspace file (zoe's own
         \\.zoe-workspace or VS Code's .code-workspace), open a workspace:
@@ -139,18 +139,23 @@ pub fn main(init: std.process.Init) !void {
         \\ZOE_PROFILE=<file> writes one timing line per drawn frame (input,
         \\parse, highlight queries, paint, send) to <file>.
         ,
+        .positionals = &.{
+            .{ .name = "path", .description = "A file to open or a directory to start in; several directories, or one workspace file, open a workspace", .optional = true, .repeat = true },
+        },
         .opts = &.{
             .{
                 .longName = "keys",
                 .description = "Headless: replay a vim-notation key script against the buffer, e.g. 'ihello<esc>dd' or ':w<cr>'.",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "script",
             },
             .{
                 .longName = "line",
                 .description = "Start the cursor on this 1-based line.",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "n",
             },
             .{
                 .longName = "new",
@@ -173,35 +178,23 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Headless: don't print the buffer afterwards.",
                 .maxNumParams = 0,
             },
-            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit" },
-            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0 },
+            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
+            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
     });
     defer parser.deinit();
 
-    var args = parser.parse(init.minimal.args) catch |err| {
-        var buf: [256]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "zoe: error parsing args: {t}\n", .{err}) catch "gw-view: error parsing args\n";
-        return write(io, msg);
-    };
+    var args = cli.parseArgsOrFail(io, "zoe", &parser, init.minimal.args);
     defer args.deinit();
 
     if (args.hasOption("version")) glyphwire.version.printAndExit(io, .of(build_info));
     if (args.hasOption("help")) {
-        var stdout = try zargs.print.Printer.stdout(alloc);
-        defer stdout.deinit();
-        var help = try zargs.help.HelpFormatter.init(&parser, stdout, zargs.help.DefaultTheme, alloc);
-        defer help.deinit();
-        help.printHelpText() catch |err| std.debug.print("zoe: error printing help: {t}\n", .{err});
-        try stdout.flush();
+        cli.printHelp(alloc, "zoe", &parser, &args);
         return;
     }
 
     const script: ?[]const u8 = args.optionVal("keys");
-    var path: ?[]const u8 = null;
-    if (args.positional.items.len > 0) {
-        path = args.positional.items[0];
-    }
+    const path: ?[]const u8 = args.positional(0);
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -218,11 +211,11 @@ pub fn main(init: std.process.Init) !void {
     // leaves this null.
     var ws_file: ?[]u8 = null;
     defer if (ws_file) |f| alloc.free(f);
-    if (args.positional.items.len > 1) {
-        for (args.positional.items) |p| {
+    if (args.numPositional() > 1) {
+        for (args.positionals()) |p| {
             if (!isDirectory(io, p)) cli.fail(io, "zoe: with several arguments, each must be a directory\n", .{});
         }
-        ws = try workspace.fromDirs(alloc, start_cwd, args.positional.items);
+        ws = try workspace.fromDirs(alloc, start_cwd, args.positionals());
     } else if (path) |p| {
         if (workspace.isWorkspacePath(p) and !isDirectory(io, p)) {
             ws = workspace.load(alloc, io, start_cwd, p) catch |err|

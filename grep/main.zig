@@ -42,27 +42,6 @@ pub const std_options: std.Options = .{ .log_level = .err };
 /// background so their syntax colour still shows.
 ///
 /// Without a session it falls back to plain stdout, like `gw-ls` does.
-const usage =
-    \\gw-grep - search with ripgrep, browse the hits as a collapsible outline
-    \\
-    \\Usage: gw-grep [options] <pattern> [path...]
-    \\
-    \\Options:
-    \\  -i, --ignore-case      Case-insensitive search
-    \\  -w, --word             Match whole words only
-    \\  -F, --fixed-strings    Treat the pattern as a literal, not a regex
-    \\      --hidden           Search hidden files and directories
-    \\  -A, --after <n>        Context lines shown after a hit (default 10)
-    \\  -B, --before <n>       Context lines shown before a hit (default 3)
-    \\  -C, --context <n>      Shorthand for the same value before and after
-    \\      --expand           Start with every hit expanded
-    \\      --collapse         Start with every file collapsed
-    \\      --no-syntax        Skip syntax highlighting (no file re-reads)
-    \\  -m, --max <n>          Stop after n hits (default 1000, 0 for no limit)
-    \\  -h, --help             Show this help
-    \\
-;
-
 const default_before: u32 = 3;
 const default_after: u32 = 10;
 /// Enough to browse, small enough to draw in well under a second. A
@@ -75,39 +54,38 @@ pub fn main(init: std.process.Init) !void {
 
     var parser = try zargs.ArgParser.init(alloc, .{
         .name = "gw-grep",
-        .banner = "Search with ripgrep, browse the hits as a collapsible outline",
-        // Every flag says `.maxNumParams = 0`: zargunaught's default is
-        // unlimited, so `gw-grep -i foo src` would hand `foo src` to `-i`
-        // and leave no pattern.
+        .description = "Search with ripgrep, browse the hits as a collapsible outline",
+        .positionals = &.{
+            .{ .name = "pattern", .description = "What to search for: a regex, or literal text with -F" },
+            .{ .name = "path", .description = "Files or directories to search (default: the current directory)", .optional = true, .repeat = true },
+        },
         .opts = &.{
-            .{ .longName = "help", .shortName = "h", .description = "Show this help", .maxNumParams = 0 },
-            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0 },
+            .{ .longName = "help", .shortName = "h", .description = "Show this help", .maxNumParams = 0, .skipsPositionalChecks = true },
+            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
             .{ .longName = "ignore-case", .shortName = "i", .description = "Case-insensitive search", .maxNumParams = 0 },
             .{ .longName = "word", .shortName = "w", .description = "Match whole words only", .maxNumParams = 0 },
-            .{ .longName = "fixed-strings", .shortName = "F", .description = "Literal pattern, not a regex", .maxNumParams = 0 },
+            .{ .longName = "fixed-strings", .shortName = "F", .description = "Treat the pattern as literal text, not a regex", .maxNumParams = 0 },
             .{ .longName = "hidden", .description = "Search hidden files and directories", .maxNumParams = 0 },
-            .{ .longName = "after", .shortName = "A", .description = "Context lines after a hit", .maxNumParams = 1 },
-            .{ .longName = "before", .shortName = "B", .description = "Context lines before a hit", .maxNumParams = 1 },
-            .{ .longName = "context", .shortName = "C", .description = "Context lines either side", .maxNumParams = 1 },
+            .{ .longName = "after", .shortName = "A", .description = "Context lines shown after a hit (default 10)", .minNumParams = 1, .maxNumParams = 1, .valueName = "n" },
+            .{ .longName = "before", .shortName = "B", .description = "Context lines shown before a hit (default 3)", .minNumParams = 1, .maxNumParams = 1, .valueName = "n" },
+            .{ .longName = "context", .shortName = "C", .description = "Shorthand for the same value before and after", .minNumParams = 1, .maxNumParams = 1, .valueName = "n" },
             .{ .longName = "expand", .description = "Start with every hit expanded", .maxNumParams = 0 },
             .{ .longName = "collapse", .description = "Start with every file collapsed", .maxNumParams = 0 },
-            // On by default. zargunaught turns `--no-syntax` into "unset
-            // `syntax`" itself -- it reserves the `no-` prefix for that, so
-            // an option can't be *named* `no-syntax`.
-            .{ .longName = "syntax", .description = "Syntax-highlight the results (--no-syntax to skip)", .maxNumParams = 0, .default = zargs.DefaultValue.set() },
-            .{ .longName = "max", .shortName = "m", .description = "Stop after this many hits (0: no limit)", .maxNumParams = 1 },
+            // On by default; zargunaught turns `--no-syntax` into "unset
+            // `syntax`" and the help says so.
+            .{ .longName = "syntax", .description = "Syntax-highlight the results; off skips the file re-reads", .maxNumParams = 0, .default = zargs.DefaultValue.set() },
+            .{ .longName = "max", .shortName = "m", .description = "Stop after n hits (default 1000, 0 for no limit)", .minNumParams = 1, .maxNumParams = 1, .valueName = "n" },
         },
     });
     defer parser.deinit();
 
-    var args = parser.parse(init.minimal.args) catch {
-        cli.fail(io, "{s}", .{usage});
-    };
+    var args = cli.parseArgsOrFail(io, "gw-grep", &parser, init.minimal.args);
     defer args.deinit();
 
     if (args.hasOption("version")) glyphwire.version.printAndExit(io, .of(build_info));
-    if (args.hasOption("help") or args.positional.items.len == 0) {
-        cli.fail(io, "{s}", .{usage});
+    if (args.hasOption("help")) {
+        cli.printHelp(alloc, "gw-grep", &parser, &args);
+        return;
     }
 
     const both = optU32(args, "context");
@@ -117,8 +95,8 @@ pub fn main(init: std.process.Init) !void {
         0 => null,
         else => |n| n,
     };
-    const pattern = args.positional.items[0];
-    const paths = args.positional.items[1..];
+    const pattern = args.positional(0).?;
+    const paths = args.positionals()[1..];
 
     // ── Run ripgrep ─────────────────────────────────────────────────
     var argv: std.ArrayList([]const u8) = .empty;
@@ -287,7 +265,7 @@ const Tagger = struct {
         try self.blobs.append(self.alloc, json);
         // Not a handle yet: the blob's index, typed as one only so the
         // nodes can hold it until `resolve` swaps the real one in.
-        return @enumFromInt(self.blobs.items.len - 1);
+        return @fromBackingInt(@intCast(self.blobs.items.len - 1));
     }
 
     fn create(self: *Tagger, client: *glyphwire.Client) !void {
@@ -307,7 +285,7 @@ const Tagger = struct {
 
     /// Swaps a placeholder from `tag` for the handle `create` made.
     fn resolve(self: *const Tagger, placeholder: ?glyphwire.MetadataHandle) ?glyphwire.MetadataHandle {
-        return if (placeholder) |p| self.handles[@intFromEnum(p)] else null;
+        return if (placeholder) |p| self.handles[@backingInt(p)] else null;
     }
 };
 

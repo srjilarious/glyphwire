@@ -6,6 +6,7 @@ const builtin = @import("builtin");
 const glyphwire = @import("glyphwire");
 const build_info = @import("build_info");
 const zargs = @import("zargunaught");
+const cli = @import("applib").cli;
 const gridlayout = @import("applib").gridlayout;
 const lsfmt = @import("applib").format;
 const lsicons = @import("applib").icons;
@@ -79,8 +80,12 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     var parser = try zargs.ArgParser.init(alloc, .{
-        .name = "ls",
+        .name = "gw-ls",
         .description = "Lists the contents of a directory, drawn over a glyphwire connection.",
+        .positionals = &.{
+            .{ .name = "path", .description = "Files or directories to list", .optional = true, .repeat = true },
+        },
+        .defaultPositionalArgs = zargs.DefaultValue.param("."),
         .opts = &.{
             .{ .longName = "hidden", .shortName = "a", .description = "Show hidden files and directories", .maxNumParams = 0 },
             .{ .longName = "long", .shortName = "l", .description = "Long listing: adds permission bits, size, owner:group, and modified time", .maxNumParams = 0 },
@@ -88,26 +93,18 @@ pub fn main(init: std.process.Init) !void {
             .{ .longName = "small", .shortName = "S", .description = "Small format: smaller icons (ls.conf.lua small_icon_px, 16 by default) in both the normal and long (-l) listing", .maxNumParams = 0 },
             .{ .longName = "human", .shortName = "h", .description = "Human-readable sizes (KB/MB/GB) -- the default; the explicit opposite of --bytes", .maxNumParams = 0 },
             .{ .longName = "bytes", .description = "Show sizes as a raw byte count instead of KB/MB/GB (wins unless -h is also given)", .maxNumParams = 0 },
-            .{ .longName = "help", .description = "Print help" },
-            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0 },
+            .{ .longName = "help", .description = "Print this help and exit", .skipsPositionalChecks = true },
+            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
     });
     defer parser.deinit();
 
-    var args = parser.parse(init.minimal.args) catch |err| {
-        std.debug.print("glyphwire-ls: error parsing args: {t}\n", .{err});
-        return;
-    };
+    var args = cli.parseArgsOrFail(io, "gw-ls", &parser, init.minimal.args);
     defer args.deinit();
 
     if (args.hasOption("version")) glyphwire.version.printAndExit(io, .of(build_info));
     if (args.hasOption("help")) {
-        var stdout = try zargs.print.Printer.stdout(alloc);
-        defer stdout.deinit();
-        var help = try zargs.help.HelpFormatter.init(&parser, stdout, zargs.help.DefaultTheme, alloc);
-        defer help.deinit();
-        help.printHelpText() catch |err| std.debug.print("glyphwire-ls: error printing help: {t}\n", .{err});
-        try stdout.flush();
+        cli.printHelp(alloc, "gw-ls", &parser, &args);
         return;
     }
 
@@ -120,8 +117,8 @@ pub fn main(init: std.process.Init) !void {
     // `--bytes` still gets the readable format).
     const raw_bytes = args.hasOption("bytes") and !args.hasOption("human");
 
-    const default_operand = [_][]const u8{"."};
-    const operands: []const []const u8 = if (args.positional.items.len > 0) args.positional.items else &default_operand;
+    // Never empty: defaultPositionalArgs fills in "." when none are given.
+    const operands = args.positionals();
 
     const listings = try classifyAndList(io, alloc, operands, show_hidden, long_list);
     defer freeListings(alloc, listings);
@@ -178,7 +175,6 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-
 /// One rendered block: a group of entries under an optional header. A
 /// single-operand run produces exactly one (headerless) `Listing`;
 /// multiple operands produce the coreutils layout -- one headerless block
@@ -190,7 +186,6 @@ const Listing = struct {
     header: ?[]const u8,
     entries: []FileEntry,
 };
-
 
 /// Build a `FileEntry` for a single path named directly on the command
 /// line that isn't a directory (a file, a symlink, a device node). Stats
@@ -316,7 +311,6 @@ fn classifyAndList(io: std.Io, alloc: std.mem.Allocator, operands: []const []con
     return listings.toOwnedSlice(alloc);
 }
 
-
 fn freeListings(alloc: std.mem.Allocator, listings: []Listing) void {
     for (listings) |l| {
         if (l.header) |h| alloc.free(h);
@@ -409,7 +403,6 @@ fn sizeColor(size: u64) glyphwire.Color {
     return ansi(.normal, .red);
 }
 
-
 // ── Long-listing formatting ─────────────────────────────────────────────────
 //
 // The size / permission-bit / timestamp / owner:group formatters live in
@@ -417,7 +410,6 @@ fn sizeColor(size: u64) glyphwire.Color {
 // `lsfmt`) so `tests/ls_tests.zig` can exercise them directly. What can't
 // move there is the uid/gid *lookup* below: it needs a raw `statx(2)` and
 // libc's `getpwuid`/`getgrgid`, neither of which belongs in a pure module.
-
 
 // ── glyphwire output ──────────────────────────────────────────────────────
 

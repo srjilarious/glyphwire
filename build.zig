@@ -109,7 +109,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-ls",
-        .version = "0.9.1",
+        .version = "0.10.0",
         .root = "ls/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "ls_support", "applib" },
         .lua = true,
@@ -134,7 +134,7 @@ const apps = [_]App{
     // `dlopen` of each grammar both need libc.
     .{
         .name = "gw-grep",
-        .version = "0.9.0",
+        .version = "0.10.0",
         .root = "grep/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "applib" },
         .libc = true,
@@ -145,7 +145,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-read",
-        .version = "0.10.0",
+        .version = "0.11.0",
         .root = "read/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "zargunaught", "read_support", "applib" },
         .lua = true,
@@ -155,7 +155,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-view",
-        .version = "0.11.0",
+        .version = "0.12.0",
         .root = "view/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "applib", "view_support" },
         // view.conf.lua.
@@ -166,7 +166,7 @@ const apps = [_]App{
     },
     .{
         .name = "gwmd",
-        .version = "0.13.0",
+        .version = "0.14.0",
         .root = "md/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "md_support", "applib" },
         // md.conf.lua.
@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.33.0",
+        .version = "0.34.0",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,
@@ -211,7 +211,7 @@ const apps = [_]App{
     // with `lua` (salacommander.conf.lua).
     .{
         .name = "salacommander",
-        .version = "0.16.0",
+        .version = "0.17.0",
         .root = "salacommander/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "dividerconf", "applib", "zargunaught", "salacommander_support" },
         .lua = true,
@@ -477,6 +477,8 @@ pub fn build(b: *std.Build) void {
     });
 
     const zargunaught_mod = b.dependency("zargunaught", .{}).module("zargunaught");
+    // applib/cli.zig's shared argument error and help helpers.
+    applib_mod.addImport("zargunaught", zargunaught_mod);
 
     // Vendored Lua 5.3 (libs/ziglua) -- gw-shell embeds a Lua state
     // to run ~/.config/glyphwire/shell.conf.lua. `zlua` already links the Lua

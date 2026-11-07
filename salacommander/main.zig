@@ -55,34 +55,31 @@ pub fn main(init: std.process.Init) !void {
     var parser = try zargs.ArgParser.init(alloc, .{
         .name = "salacommander",
         .description = "A two-pane file manager drawn over a glyphwire connection.",
+        .positionals = &.{
+            .{ .name = "left", .description = "Directory for the left pane", .optional = true },
+            .{ .name = "right", .description = "Directory for the right pane", .optional = true },
+        },
         .opts = &.{
             .{ .longName = "large", .shortName = "L", .description = "Start both panes in the large-icon view", .maxNumParams = 0 },
             .{ .longName = "small", .shortName = "S", .description = "Start both panes in the small-icon view", .maxNumParams = 0 },
             .{ .longName = "hidden", .shortName = "a", .description = "Show hidden files", .maxNumParams = 0 },
-            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0 },
-            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0 },
+            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
+            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
     });
     defer parser.deinit();
 
-    var args = parser.parse(init.minimal.args) catch |err|
-        cli.fail(io, "salacommander: error parsing args: {t}\n", .{err});
+    var args = cli.parseArgsOrFail(io, "salacommander", &parser, init.minimal.args);
     defer args.deinit();
 
     if (args.hasOption("version")) glyphwire.version.printAndExit(io, .of(build_info));
     if (args.hasOption("help")) {
-        var stdout = try zargs.print.Printer.stdout(alloc);
-        defer stdout.deinit();
-        var help = try zargs.help.HelpFormatter.init(&parser, stdout, zargs.help.DefaultTheme, alloc);
-        defer help.deinit();
-        help.printHelpText() catch |err| std.debug.print("salacommander: error printing help: {t}\n", .{err});
-        try stdout.flush();
+        cli.printHelp(alloc, "salacommander", &parser, &args);
         return;
     }
 
-    const positional = args.positional.items;
-    const left: ?[]const u8 = if (positional.len > 0) positional[0] else null;
-    const right: ?[]const u8 = if (positional.len > 1) positional[1] else null;
+    const left = args.positional(0);
+    const right = args.positional(1);
 
     var cfg: sala.config.Config = cfg: {
         const dir = glyphwire.configDirPath(alloc, init.environ_map) catch break :cfg .{};

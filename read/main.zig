@@ -32,6 +32,9 @@ pub fn main(init: std.process.Init) !void {
     var parser = try zargs.ArgParser.init(alloc, .{
         .name = "gw-read",
         .description = "Reads a comic archive (.cbz, .cbr, .cb7) or a directory of images over a glyphwire connection.",
+        .positionals = &.{
+            .{ .name = "book", .description = "A .cbz, .cbr or .cb7 archive, or a directory of images" },
+        },
         .opts = &.{
             .{
                 .longName = "page",
@@ -39,6 +42,7 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Open at this page number (1-based), overriding the remembered position",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "n",
             },
             .{
                 .longName = "mode",
@@ -46,6 +50,7 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Sizing mode: fit (default), fit-width, fit-height, natural",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "mode",
             },
             .{
                 .longName = "direction",
@@ -53,41 +58,30 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Page-turn direction: rtl (default, manga) or ltr",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "dir",
             },
             .{
                 .longName = "list",
                 .shortName = "l",
                 .description = "Print the pages found and exit, without opening a window",
-                // `maxNumParams = 0` is what stops zargunaught from
-                // swallowing the following positional as this flag's
-                // argument -- same as glyphwire-ls's bare flags.
                 .maxNumParams = 0,
             },
-            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0 },
-            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0 },
+            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
+            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
     });
     defer parser.deinit();
 
-    var args = parser.parse(init.minimal.args) catch |err|
-        cli.fail(io, "gw-read: error parsing args: {t}\n", .{err});
+    var args = cli.parseArgsOrFail(io, "gw-read", &parser, init.minimal.args);
     defer args.deinit();
 
     if (args.hasOption("version")) glyphwire.version.printAndExit(io, .of(build_info));
     if (args.hasOption("help")) {
-        var stdout = try zargs.print.Printer.stdout(alloc);
-        defer stdout.deinit();
-        var help = try zargs.help.HelpFormatter.init(&parser, stdout, zargs.help.DefaultTheme, alloc);
-        defer help.deinit();
-        help.printHelpText() catch |err| std.debug.print("gw-read: error printing help: {t}\n", .{err});
-        try stdout.flush();
+        cli.printHelp(alloc, "gw-read", &parser, &args);
         return;
     }
 
-    if (args.positional.items.len < 1) {
-        cli.fail(io, "usage: gw-read [--page N] [--mode fit|fit-width|fit-height|natural] [--direction rtl|ltr] <book>\n", .{});
-    }
-    const path = args.positional.items[0];
+    const path = args.positional(0).?;
 
     // The config first: everything below reads defaults out of it.
     var conf = conf: {

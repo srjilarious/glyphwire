@@ -5,6 +5,7 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const build_info = @import("build_info");
 const zargs = @import("zargunaught");
+const cli = @import("applib").cli;
 const interactive = @import("interactive.zig");
 const view_config = @import("view_support").config;
 
@@ -62,6 +63,9 @@ pub fn main(init: std.process.Init) !void {
     var parser = try zargs.ArgParser.init(alloc, .{
         .name = "gw-view",
         .description = "Loads an image (PNG, JPEG, BMP, or GIF) and draws it over a glyphwire connection.",
+        .positionals = &.{
+            .{ .name = "image", .description = "The image to show: PNG, JPEG, BMP, or GIF" },
+        },
         .opts = &.{
             .{
                 .longName = "size",
@@ -69,6 +73,7 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Scaling mode: 'fit-width' (the default) shrinks the image to the layer's width, leaving one already narrower at its own size; 'full' draws it at natural pixel size",
                 .minNumParams = 1,
                 .maxNumParams = 1,
+                .valueName = "mode",
             },
             .{
                 .longName = "interactive",
@@ -76,27 +81,18 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Open the image on a context of its own, with zooming, panning and stepping through the other images in its folder, instead of drawing it at the cursor and exiting",
                 .maxNumParams = 0,
             },
-            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit" },
-            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0 },
+            .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
+            .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
     });
     defer parser.deinit();
 
-    var args = parser.parse(init.minimal.args) catch |err| {
-        var buf: [256]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "gw-view: error parsing args: {t}\n", .{err}) catch "gw-view: error parsing args\n";
-        return fallback(io, msg);
-    };
+    var args = cli.parseArgsOrFail(io, "gw-view", &parser, init.minimal.args);
     defer args.deinit();
 
     if (args.hasOption("version")) glyphwire.version.printAndExit(io, .of(build_info));
     if (args.hasOption("help")) {
-        var stdout = try zargs.print.Printer.stdout(alloc);
-        defer stdout.deinit();
-        var help = try zargs.help.HelpFormatter.init(&parser, stdout, zargs.help.DefaultTheme, alloc);
-        defer help.deinit();
-        help.printHelpText() catch |err| std.debug.print("gw-view: error printing help: {t}\n", .{err});
-        try stdout.flush();
+        cli.printHelp(alloc, "gw-view", &parser, &args);
         return;
     }
 
@@ -112,10 +108,7 @@ pub fn main(init: std.process.Init) !void {
         return fallback(io, msg);
     };
 
-    if (args.positional.items.len < 1) {
-        return fallback(io, "usage: gw-view [--size fit-width|full] <image>   (PNG, JPEG, BMP, or GIF)\n");
-    }
-    const path = args.positional.items[0];
+    const path = args.positional(0).?;
 
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(64 * 1024 * 1024)) catch |err| {
         var buf: [512]u8 = undefined;
