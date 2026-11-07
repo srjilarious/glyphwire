@@ -24,7 +24,6 @@ const syntax = @import("applib").syntax;
 const backup = @import("backup.zig");
 const syntaxmemo = @import("syntaxmemo.zig");
 
-const session = @import("session.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
 const lspglue = @import("lspglue.zig");

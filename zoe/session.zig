@@ -29,7 +29,6 @@
 //! closing, never `:q!`.
 
 const std = @import("std");
-const workspaceglue = @import("workspaceglue.zig");
 const backup = @import("backup.zig");
 const workspace = @import("workspace.zig");
 

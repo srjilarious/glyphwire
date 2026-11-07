@@ -8,7 +8,6 @@
 //! bare `:e` (`reloadCurrent`) is here too: the same reload, asked for.
 
 const std = @import("std");
-const glyphwire = @import("glyphwire");
 const filetype = @import("applib").filetype;
 const inotify_mod = @import("applib").inotify;
 const diskwatch = @import("diskwatch.zig");
@@ -17,10 +16,8 @@ const formatNote = fileformat.note;
 const saveglue = @import("saveglue.zig");
 const syntaxglue = @import("syntaxglue.zig");
 const lspglue = @import("lspglue.zig");
-const treepane = @import("treepane.zig");
 
 const completionui = @import("completionui.zig");
-const editor = @import("editor.zig");
 const hoverui = @import("hoverui.zig");
 const motion = @import("motion.zig");
 const ui = @import("ui.zig");

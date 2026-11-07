@@ -31,7 +31,6 @@
 //! would keep `--wait` blocked after its tab closed.
 
 const std = @import("std");
-const remoteglue = @import("remoteglue.zig");
 const builtin = @import("builtin");
 const glyphwire = @import("glyphwire");
 const linux = std.os.linux;

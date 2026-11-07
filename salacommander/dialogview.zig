@@ -11,8 +11,8 @@
 //! landed on.
 
 const std = @import("std");
-const glyphwire = @import("glyphwire");
 const lineedit = @import("applib").lineedit;
+const glyphwire = @import("glyphwire");
 const actions = @import("actions.zig");
 const attrdialog = @import("attrdialog.zig");
 const dialog_mod = @import("dialog.zig");

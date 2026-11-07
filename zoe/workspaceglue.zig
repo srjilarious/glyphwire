@@ -23,7 +23,6 @@ const langconf = @import("langconf.zig");
 const lspglue = @import("lspglue.zig");
 const render_ui = @import("render.zig");
 const session = @import("session.zig");
-const tabs = @import("tabs.zig");
 const tabtip = @import("tabtip.zig");
 const theming = @import("theming.zig");
 const treepane = @import("treepane.zig");

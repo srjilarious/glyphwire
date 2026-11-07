@@ -26,7 +26,6 @@ const diag = @import("diag.zig");
 const fold = @import("fold.zig");
 const buffer_mod = @import("buffer.zig");
 
-const motion = @import("motion.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
 const hoverui = @import("hoverui.zig");

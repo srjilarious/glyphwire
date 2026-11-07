@@ -14,7 +14,6 @@
 //! straight away.
 
 const std = @import("std");
-const paletteglue = @import("paletteglue.zig");
 const Action = @import("actions.zig").Action;
 
 pub const ExCommand = struct {

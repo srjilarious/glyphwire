@@ -6,8 +6,8 @@
 //! Closing zoe's window (or its pane) makes glyphwire-host send SIGHUP to
 //! the pane's process group, and by default that kills zoe on the spot.
 //! zoe wants one last turn first -- to rewrite its `.zoe-workspace` (see
-//! `workspaceglue.autosaveWorkspace`) -- so `watch` catches both signals and the run
-//! loop quits the way `:q` does.
+//! `workspaceglue.autosaveWorkspace`) -- so `watch` catches both signals
+//! and the run loop quits the way `:q` does.
 //!
 //! The handler itself only writes a byte down a pipe: nothing else is
 //! async-signal-safe, and `InputListener.wake` takes a mutex. A watcher
@@ -16,7 +16,6 @@
 //! kills it the ordinary way.
 
 const std = @import("std");
-const workspaceglue = @import("workspaceglue.zig");
 const glyphwire = @import("glyphwire");
 const posix = std.posix;
 

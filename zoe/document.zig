@@ -19,7 +19,6 @@
 //! need: a view per person over the one document.
 
 const std = @import("std");
-const diskglue = @import("diskglue.zig");
 const syntax = @import("applib").syntax;
 const Buffer = @import("buffer.zig").Buffer;
 const LineEnding = @import("fileformat.zig").LineEnding;

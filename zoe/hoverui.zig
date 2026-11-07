@@ -11,7 +11,6 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const syntax = @import("applib").syntax;
 const hover_mod = @import("hover.zig");
-const display = @import("display.zig");
 const render_ui = @import("render.zig");
 const buffer_mod = @import("buffer.zig");
 const hover_max_cols = ui.hover_max_cols;

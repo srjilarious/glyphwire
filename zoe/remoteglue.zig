@@ -7,7 +7,6 @@
 //! zoe. `--wait` holds the asking shell until that tab is closed.
 
 const std = @import("std");
-const glyphwire = @import("glyphwire");
 
 const lspglue = @import("lspglue.zig");
 const remote = @import("remote.zig");

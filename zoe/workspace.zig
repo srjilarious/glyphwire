@@ -40,7 +40,6 @@
 //! what `tests/zoe_tests.zig` leans on.
 
 const std = @import("std");
-const workspaceglue = @import("workspaceglue.zig");
 
 /// VS Code's workspace extension: read, never written.
 pub const extension = ".code-workspace";

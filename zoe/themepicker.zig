@@ -28,7 +28,6 @@
 //! `tests/zoe_tests.zig` covers the merging without a client.
 
 const std = @import("std");
-const workspaceglue = @import("workspaceglue.zig");
 const themes = @import("applib").theme;
 const palette = @import("applib").palette;
 

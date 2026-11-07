@@ -12,7 +12,6 @@ const homepath = @import("applib").homepath;
 const lsp = @import("lsp.zig");
 const diag = @import("diag.zig");
 
-const editor = @import("editor.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
 const groupops = @import("groupops.zig");
