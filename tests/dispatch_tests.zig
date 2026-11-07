@@ -3537,6 +3537,64 @@ pub fn splitChildrenLayOutAndBroadcastTest(io: std.Io, alloc: std.mem.Allocator)
     try testz.expectEqual(ctx.layerPtr(tree).?.viewportCols(), 20);
 }
 
+/// A split edit inside a `batch` still ends in a `layout`: one, for the
+/// whole batch, carrying every pane any of its edits moved. A batch
+/// can't pass a sub-message's own broadcast on, and dropping it left
+/// salacommander's zoom (a batched `set_split_children`) drawing at the
+/// old width until a window resize laid everything out again.
+pub fn batchedSplitEditBroadcastsOneLayoutTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 100, 40, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+    const left = try ctx.createLayer(200, 500, 0);
+    const right = try ctx.createLayer(200, 500, 0);
+    _ = try ctx.createSplit(.row);
+    try notifyThrough(alloc, &d,
+        \\{"jsonrpc":"2.0","method":"set_split_children","params":{"split":1,"children":[{"layer":1},{"layer":2}]}}
+    );
+    {
+        const decoded = try roundTripThroughWire(alloc,
+            \\{"jsonrpc":"2.0","method":"set_root_split","params":{"split":1}}
+        );
+        defer alloc.free(decoded);
+        const r = try d.handle(alloc, decoded);
+        if (r.broadcast) |b| alloc.free(b.body);
+    }
+    try testz.expectTrue(ctx.layerPtr(right).?.viewportCols() < 100);
+
+    // Zoom: the right layer alone, then a hide, in one notification batch.
+    const decoded = try roundTripThroughWire(alloc,
+        \\{"jsonrpc":"2.0","method":"batch","params":{"messages":[
+        \\{"jsonrpc":"2.0","method":"set_split_children","params":{"split":1,"children":[{"layer":2}]}},
+        \\{"jsonrpc":"2.0","method":"set_property","params":{"layer":1,"property":"visibility","visible":false}}
+        \\]}}
+    );
+    defer alloc.free(decoded);
+    const result = try d.handle(alloc, decoded);
+    try testz.expectTrue(result.response == null);
+    const broadcast = result.broadcast.?;
+    defer alloc.free(broadcast.body);
+    try testz.expectEqual(broadcast.event, .layout);
+
+    const Notif = struct {
+        method: []const u8,
+        params: struct {
+            layers: []const struct { layer: u32, row: usize, col: usize, cols: usize, rows: usize },
+        },
+    };
+    const parsed = try glyphwire.msgpack.decode(Notif, alloc, broadcast.body, .{});
+    defer parsed.deinit();
+    try testz.expectEqual(parsed.value.params.layers.len, 1);
+    try testz.expectEqual(parsed.value.params.layers[0].layer, @intFromEnum(right));
+    try testz.expectEqual(parsed.value.params.layers[0].col, 0);
+    try testz.expectEqual(parsed.value.params.layers[0].cols, 100);
+    try testz.expectEqual(ctx.layerPtr(right).?.viewportCols(), 100);
+    _ = left;
+    // Nothing left owed: a later relayout with no change reports nothing.
+    try testz.expectFalse(d.layout_owed);
+}
+
 pub fn splitChildRejectsAnAmbiguousTargetTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var ctx = try glyphwire.Context.init(alloc, 100, 40, 0);

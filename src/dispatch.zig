@@ -822,6 +822,14 @@ pub const Dispatcher = struct {
     /// per-connection record after each `handle` call so the fan-out
     /// logic can consult it without this type knowing about connections.
     subscriptions: Subscriptions = .{},
+    /// Set while `handleBatch` runs its sub-messages. A batched split
+    /// edit then lays out without collecting (`relayout`) and leaves
+    /// `layout_owed`, so the batch sends one `layout` at its end covering
+    /// every pane any of its edits moved. A batch can't carry a
+    /// sub-message's own broadcast, and dropping it lost the `layout`:
+    /// salacommander's zoom moved its panes and never heard.
+    in_batch: bool = false,
+    layout_owed: bool = false,
     /// Ring of recent failed-notification records, populated only while
     /// this connection is subscribed to `"error"` (see `recordError`).
     /// A notification (standalone or batched) that errors in its handler
@@ -1344,6 +1352,10 @@ pub const Dispatcher = struct {
         // drawing at their old size.
         var panes_changed = false;
 
+        self.in_batch = true;
+        self.layout_owed = false;
+        defer self.in_batch = false;
+
         for (parsed.value) |msg| {
             const sub = codec.parseEnvelopeFrom(alloc, msg) catch |err| {
                 std.log.warn("glyphwire: batch sub-message parse failed: {t}", .{err});
@@ -1381,9 +1393,22 @@ pub const Dispatcher = struct {
             }
         }
 
-        const id = outer_id orelse return .{ .panes_changed = panes_changed };
+        // The split edits' one `layout`, collected now that every edit
+        // has landed. Against the context the batch ended on: one that
+        // switched contexts partway leaves the earlier one's rects owed,
+        // sent with that context's next layout.
+        self.in_batch = false;
+        var layout: ?Broadcast = null;
+        if (self.layout_owed) {
+            self.layout_owed = false;
+            layout = (try self.relayout(alloc)).broadcast;
+        }
+        errdefer if (layout) |b| alloc.free(b.body);
+
+        const id = outer_id orelse return .{ .panes_changed = panes_changed, .broadcast = layout };
         return .{
             .response = try codec.batchResponse(self.format, alloc, id, responses.items),
+            .broadcast = layout,
             .panes_changed = panes_changed,
         };
     }
@@ -2630,6 +2655,14 @@ pub const Dispatcher = struct {
     /// the `layout` broadcast for it. Every split mutation ends here, so
     /// a client never has to ask what the change did to its panes.
     fn relayout(self: *Dispatcher, alloc: std.mem.Allocator) !HandleResult {
+        if (self.in_batch) {
+            // Applied now, reported when the batch ends: a run that
+            // doesn't collect leaves the moved rects owed
+            // (`Context.layoutSplits`).
+            try self.ctx.layoutSplits(null, null);
+            self.layout_owed = true;
+            return .{};
+        }
         var changed: std.ArrayList(core.LayerBounds) = .empty;
         defer changed.deinit(alloc);
         // `layoutSplits` appends through the context's allocator, which is

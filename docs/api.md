@@ -1103,6 +1103,11 @@ band at a time.
   `resize` a standalone edit gets. gmux's rotate swaps every slot in one
   batch so no frame shows a pane in two places, and each moved program
   still learns its new size.
+- **Nor are layer-split edits:** a batch holding any split edit
+  (`set_split_children`, `replace_split_child`, `set_root_split`, …)
+  ends in one `layout` listing every layer any of its edits moved, as
+  the edits would have sent standalone. salacommander's zoom narrows its
+  pane split and hides the other pane in one batch.
 - **Zig client:** `Client.Batch` has every notification method `Client`
   has, under the same name and signature (both alias
   `src/client_ops.zig`'s `Ops`), so moving draws into a batch is a
