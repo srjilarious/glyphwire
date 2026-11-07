@@ -34,6 +34,7 @@ const theming = @import("theming.zig");
 const treepane = @import("treepane.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const groupops = @import("groupops.zig");
 const Slot = ui.Slot;
 const Group = ui.Group;
 
@@ -148,7 +149,7 @@ pub fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
         if (!ev.pressed) return;
         const g = groupAt(self, ev.cell) orelse return;
         const h = tabAt(g, ev.cell) orelse return;
-        if (g != self.grp) self.focusGroup(g);
+        if (g != self.grp) groupops.focusGroup(self, g);
         try self.closeBuffer(h.index, false);
         return;
     }
@@ -165,7 +166,7 @@ pub fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
         // A press anywhere in a group -- its strip or its pane -- gives
         // it the keyboard first, so what follows acts on that group.
         if (groupAt(self, ev.cell)) |g| {
-            if (g != self.grp) self.focusGroup(g);
+            if (g != self.grp) groupops.focusGroup(self, g);
         }
         if (self.statusPathAt(ev.cell)) {
             self.copySlotPath(self.buf);
@@ -248,7 +249,7 @@ pub fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
 pub fn handleMouseDrag(self: *Ui, ev: glyphwire.MouseMoveEvent) !void {
     if (self.pointer.tab_drag) |*td| {
         // Closed from the keyboard with the button still down.
-        if (self.findSlot(td.slot) == null) {
+        if (groupops.findSlot(self, td.slot) == null) {
             self.pointer.tab_drag = null;
             showDropTarget(self, null);
             return;
@@ -307,16 +308,16 @@ pub fn dropTab(self: *Ui, slot: *Slot, cell: glyphwire.CellPos, copy: bool) !voi
     self.buf.ed.status.clearRetainingCapacity();
     self.status_dirty = true;
     const to = groupAt(self, cell) orelse return;
-    const from = (self.findSlot(slot) orelse return).group;
+    const from = (groupops.findSlot(self, slot) orelse return).group;
     if (copy and to != from) {
         const index: ?usize = if (dropStripCol(to, cell)) |col| tabs.dropIndex(to.strip.spans.items, col) else null;
         return copyTab(self, slot, to, index);
     }
     if (dropStripCol(to, cell)) |col| {
         const index = tabs.dropIndex(to.strip.spans.items, col);
-        try self.moveTab(slot, to, index);
+        try groupops.moveTab(self, slot, to, index);
     } else if (to != self.grp) {
-        try self.moveTab(slot, to, null);
+        try groupops.moveTab(self, slot, to, null);
     }
 }
 
@@ -324,9 +325,9 @@ pub fn dropTab(self: *Ui, slot: *Slot, cell: glyphwire.CellPos, copy: bool) !voi
 /// null), which gets the keyboard; `slot` stays where it is. A group
 /// already showing the file just brings that tab forward.
 pub fn copyTab(self: *Ui, slot: *Slot, to: *Group, index: ?usize) !void {
-    try self.unzoom();
+    try groupops.unzoom(self);
     if (to.viewOf(slot.doc)) |i| {
-        self.focusGroup(to);
+        groupops.focusGroup(self, to);
         self.setActive(i);
         return;
     }
@@ -336,7 +337,7 @@ pub fn copyTab(self: *Ui, slot: *Slot, to: *Group, index: ?usize) !void {
     try to.buffers.insert(self.alloc, dest, view);
     to.active = dest;
     to.markRedraw();
-    self.focusGroup(to);
+    groupops.focusGroup(self, to);
     self.setActive(dest);
 }
 

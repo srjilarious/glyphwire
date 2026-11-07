@@ -30,6 +30,7 @@ const treepane = @import("treepane.zig");
 const zoe_workspace = @import("workspace.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const groupops = @import("groupops.zig");
 const mouse = @import("mouse.zig");
 const Slot = ui.Slot;
 const Group = ui.Group;
@@ -316,7 +317,7 @@ pub fn snapshotNode(self: *Ui, arena: std.mem.Allocator, node: *const groups.Nod
             } };
         },
         .leaf => |id| {
-            const g = self.groupById(id);
+            const g = groupops.groupById(self, id);
             var files: std.ArrayList([]const u8) = .empty;
             var active: usize = 0;
             for (g.buffers.items, 0..) |slot, i| {
@@ -456,9 +457,9 @@ pub fn resetEditors(self: *Ui) !void {
         const g = self.group_list.items[self.group_list.items.len - 1];
         const removed = self.layout.remove(g.id) catch break;
         // While `g` still has its tabs: `focusGroup` repaints it.
-        if (g == self.grp) self.focusGroup(self.groupById(removed.focus));
+        if (g == self.grp) groupops.focusGroup(self, groupops.groupById(self, removed.focus));
         releaseSlots(self, g);
-        try self.dropGroup(g, removed);
+        try groupops.dropGroup(self, g, removed);
     }
     const g = self.grp;
     const fresh = try self.newSlot(null);
@@ -492,7 +493,7 @@ pub fn restoreEditors(self: *Ui, root: *const zoe_workspace.EditorNode) !void {
     var focus: ?*Group = null;
     try restoreNode(self, root, self.grp, &focus);
     try applyRatios(self, self.layout.root, root);
-    if (focus) |g| self.focusGroup(g);
+    if (focus) |g| groupops.focusGroup(self, g);
     for (self.group_list.items) |each| each.markRedraw();
 }
 
@@ -501,7 +502,7 @@ pub fn restoreNode(self: *Ui, node: *const zoe_workspace.EditorNode, g: *Group, 
         .split => |s| {
             // `g` keeps the first half, as `:vsplit` / `:split` leave
             // it, so the layout grows the same shape the file has.
-            const g2 = try self.insertGroup(g, switch (s.orientation) {
+            const g2 = try groupops.insertGroup(self, g, switch (s.orientation) {
                 .vertical => .vertical,
                 .horizontal => .horizontal,
             }, .after);
@@ -576,8 +577,8 @@ pub fn applyRatios(self: *Ui, node: *const groups.Node, spec: *const zoe_workspa
         .group => return,
     };
     try self.client.setSplitChildren(s.handle, &.{
-        self.layoutChildWeighted(s.first, ss.ratio),
-        self.layoutChildWeighted(s.second, 1 - ss.ratio),
+        groupops.layoutChildWeighted(self, s.first, ss.ratio),
+        groupops.layoutChildWeighted(self, s.second, 1 - ss.ratio),
     });
     try applyRatios(self, s.first, ss.first);
     try applyRatios(self, s.second, ss.second);

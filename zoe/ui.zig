@@ -48,6 +48,7 @@
 //! returns them to the shell.
 
 const std = @import("std");
+const groupops = @import("groupops.zig");
 const mouse = @import("mouse.zig");
 const extglue = @import("extglue.zig");
 const workspaceglue = @import("workspaceglue.zig");
@@ -137,10 +138,6 @@ const completionui = @import("completionui.zig");
 const cmdline = @import("cmdline.zig");
 const render_ui = @import("render.zig");
 pub const Color = glyphwire.Color;
-
-/// The most editor groups the directional search looks at. Far more
-/// than fit on a screen; past it, Ctrl+hjkl just can't reach the extras.
-const max_groups: usize = 32;
 
 /// Blank rows the tree's content grid keeps below the last entry.
 ///
@@ -458,7 +455,7 @@ pub const SwallowText = enum {
     /// Ctrl+Space was taken as "complete here", and some layouts also
     /// commit a " " for the chord. Only that space is dropped.
     space,
-    /// A window command (`windowCommand`) or the backup question's answer
+    /// A window command (`groupops.windowCommand`) or the backup question's answer
     /// (`recoverKey`) took a printable key, which would otherwise reach
     /// the editor (`v` entering visual mode).
     any,
@@ -864,14 +861,14 @@ pub const Ui = struct {
     /// The next tab's `Editor.author`: distinct per tab, never 0, so a
     /// tab can tell its own edits in a shared document's journal.
     next_author: u64 = 1,
-    /// The group filling the editor area while zoomed (`zoomToggle`):
+    /// The group filling the editor area while zoomed (`groupops.zoomToggle`):
     /// its `col_split` sits in the editors' slot of `pane_split` in place
     /// of the layout's root, and every other group's layers are hidden.
     /// The layout itself, and the ratios dragged on it, are untouched.
     zoomed: ?struct {
         group: groups.GroupId,
         /// The group's bounds before it filled the area, put back on
-        /// unzoom so a Ctrl+hjkl in the same command measures from where
+        /// groupops.unzoom so a Ctrl+hjkl in the same command measures from where
         /// it is going back to, not from the whole area, before the
         /// host's `layout` for the restored tree arrives.
         tabs_bounds: Bounds,
@@ -882,7 +879,7 @@ pub const Ui = struct {
     render_focused: bool = true,
     /// The active buffer of `grp`, always `grp.buffers.items[grp.active]`.
     /// Kept as a pointer because nearly every line of the render and
-    /// dispatch paths reaches through it; `setActive`, `focusGroup` and
+    /// dispatch paths reaches through it; `setActive`, `groupops.focusGroup` and
     /// `renderGroup` are its only writers.
     buf: *Slot,
 
@@ -1841,7 +1838,7 @@ pub const Ui = struct {
     /// layer, so the buffer actually reclaims the columns instead of
     /// leaving a gap where the tree was.
     pub fn applySplitChildren(self: *Ui) !void {
-        const editors = self.editorsChild();
+        const editors = groupops.editorsChild(self);
         if (self.tree_visible) {
             try self.client.setSplitChildren(self.pane_split, &.{
                 glyphwire.SplitChildInput.layerFixed(self.tree_layer, self.tree_cols),
@@ -1863,506 +1860,7 @@ pub const Ui = struct {
     // proportion the user dragged elsewhere (the sidebar's width too)
     // alone.
 
-    pub fn groupById(self: *const Ui, id: groups.GroupId) *Group {
-        for (self.group_list.items) |g| {
-            if (g.id == id) return g;
-        }
-        unreachable; // every id in `layout` has a group
-    }
-
-    /// What fills the editor area: the layout's root, or the zoomed
-    /// group alone.
-    pub fn editorsChild(self: *const Ui) glyphwire.SplitChildInput {
-        if (self.zoomed) |z| return glyphwire.SplitChildInput.splitWeighted(self.groupById(z.group).col_split, 1);
-        return self.layoutChild(self.layout.root);
-    }
-
-    /// Ctrl+W z and `:zoom`: the focused group takes the whole editor
-    /// area, or the layout comes back. Like gmux's zoom it never touches
-    /// the layout, only which split sits in the editors' slot; the other
-    /// groups' layers are hidden as well, since a layer the split walk no
-    /// longer reaches would otherwise stay drawn where it last was.
-    pub fn zoomToggle(self: *Ui) !void {
-        if (self.zoomed != null) return self.unzoom();
-        if (self.group_list.items.len < 2) return;
-        if (self.focus == .tree) self.setFocus(.buffer);
-        self.zoomed = .{ .group = self.grp.id, .tabs_bounds = self.grp.tabs_bounds, .buffer_bounds = self.grp.buffer_bounds };
-        self.setOtherGroupsVisible(false);
-        try self.replaceEditorsSlot();
-        self.grp.markRedraw();
-        self.status_dirty = true;
-    }
-
-    /// Puts the layout back in the editors' slot. A no-op when not zoomed.
-    /// Every command that changes the layout or moves to another group
-    /// calls it first -- gmux's (and tmux's) rule.
-    pub fn unzoom(self: *Ui) !void {
-        const z = self.zoomed orelse return;
-        self.zoomed = null;
-        try self.replaceEditorsSlot();
-        // The zoomed group still has the keyboard (everything that moves
-        // it elsewhere unzooms first), so "the others" are the hidden ones.
-        self.setOtherGroupsVisible(true);
-        for (self.group_list.items) |g| {
-            if (g.id != z.group) continue;
-            g.tabs_bounds = z.tabs_bounds;
-            g.buffer_bounds = z.buffer_bounds;
-        }
-        for (self.group_list.items) |each| each.markRedraw();
-        self.status_dirty = true;
-    }
-
-    fn setOtherGroupsVisible(self: *Ui, visible: bool) void {
-        for (self.group_list.items) |g| {
-            if (g == self.grp) continue;
-            self.client.setLayerVisible(g.tabs_layer, visible) catch {};
-            self.client.setLayerVisible(g.buffer_layer, visible) catch {};
-        }
-    }
-
-    /// Re-points the editors' slot of `pane_split` at `editorsChild`,
-    /// keeping the slot's size (the sidebar's dragged width).
-    fn replaceEditorsSlot(self: *Ui) !void {
-        const index: usize = if (self.tree_visible) 1 else 0;
-        try self.client.replaceSplitChild(self.pane_split, index, .{ .split = self.editorsChild().split.? });
-    }
-
-    /// The host split child a layout node stands for.
-    pub fn layoutChild(self: *const Ui, node: *const groups.Node) glyphwire.SplitChildInput {
-        return self.layoutChildWeighted(node, 1);
-    }
-
-    pub fn layoutChildWeighted(self: *const Ui, node: *const groups.Node, weight: f32) glyphwire.SplitChildInput {
-        return switch (node.kind) {
-            .leaf => |id| glyphwire.SplitChildInput.splitWeighted(self.groupById(id).col_split, weight),
-            .split => |s| glyphwire.SplitChildInput.splitWeighted(s.handle, weight),
-        };
-    }
-
-    pub fn sendSplit(self: *Ui, node: *const groups.Node) !void {
-        const s = node.kind.split;
-        try self.client.setSplitChildren(s.handle, &.{ self.layoutChild(s.first), self.layoutChild(s.second) });
-    }
-
-    /// Points the slot that holds `node` -- in its parent split, or in
-    /// the tree|editor split when it is the layout's root -- at whatever
-    /// `node` now is, keeping the slot's size.
-    pub fn replaceInListHolding(self: *Ui, node: *const groups.Node) !void {
-        const child: glyphwire.SplitChildInput = .{ .split = self.layoutChild(node).split.? };
-        if (node.parent) |p| {
-            try self.client.replaceSplitChild(p.kind.split.handle, node.slot().?.index(), child);
-        } else {
-            // The editors follow the sidebar when it is shown (see
-            // `applySplitChildren`).
-            const index: usize = if (self.tree_visible) 1 else 0;
-            try self.client.replaceSplitChild(self.pane_split, index, child);
-        }
-    }
-
     pub const SlotAt = struct { group: *Group, index: usize };
-
-    /// The group holding `slot`, and the slot's tab index there.
-    pub fn findSlot(self: *const Ui, slot: *const Slot) ?SlotAt {
-        for (self.group_list.items) |g| {
-            for (g.buffers.items, 0..) |s, i| {
-                if (s == slot) return .{ .group = g, .index = i };
-            }
-        }
-        return null;
-    }
-
-    /// Gives `g` the keyboard. The group that had it is repainted too,
-    /// to take its caret off.
-    pub fn focusGroup(self: *Ui, g: *Group) void {
-        if (g != self.grp) {
-            // Before `grp` moves: `unzoom` shows every group but `grp`.
-            self.unzoom() catch {};
-            self.grp.markRedraw();
-            // Into another view of the same file: an insert session left
-            // open in the one being left ends here, so the two views'
-            // typing never shares a `u`.
-            // (A group being closed has let go of its tabs already, and
-            // `buf` with them: it is only read while the group has one.)
-            if (self.grp.buffers.items.len > 0 and g.slot().doc == self.buf.doc) self.buf.doc.buf.closeUndoGroup();
-            self.grp = g;
-            self.buf = g.slot();
-            _ = self.syncView(self.buf);
-            g.markRedraw();
-            // The host's caret, when it is drawing one, sits on a group's
-            // buffer layer: point it at the new one.
-            self.caret.forget();
-            completionui.closeCompletion(self);
-            _ = hoverui.close(self);
-        }
-        self.setFocus(.buffer);
-        self.status_dirty = true;
-    }
-
-    /// `:vsplit` / `:split` and Ctrl+W v / s: a new group beside (or
-    /// under) the focused one, which gets the keyboard.
-    ///
-    /// The new group shows a second view of the current file, the way
-    /// vim's does: the same text, its own cursor and scroll. `:vsplit
-    /// <path>` opens that file there instead (a view of it if it is
-    /// open already). `side` is where the new group goes: after (right
-    /// of / below) the focused one for every command, before it only for
-    /// Ctrl+W Shift+H / K moving a tab off the left or top edge, which
-    /// passes `move` to take the tab itself rather than a view of it.
-    pub fn splitGroup(self: *Ui, orientation: groups.Orientation, side: groups.Side, path: ?[]const u8) !void {
-        return self.splitGroupWith(orientation, side, path, false);
-    }
-
-    pub fn splitGroupWith(self: *Ui, orientation: groups.Orientation, side: groups.Side, path: ?[]const u8, move: bool) !void {
-        if (self.focus == .tree) self.setFocus(.buffer);
-        const from = self.grp;
-
-        // Resolve what the new group will show before creating anything,
-        // so a refused file leaves the layout untouched.
-        var fresh: ?*Slot = null;
-        var moved: ?*Slot = null;
-        if (path) |p| {
-            if (self.findPath(p)) |hit| {
-                fresh = try self.newView(hit.group.buffers.items[hit.index]);
-            } else {
-                fresh = self.newSlot(p) catch |err| switch (err) {
-                    error.NotTextFile => {
-                        self.buf.ed.setStatus("E484: \"{s}\" is not a text file", .{p});
-                        self.status_dirty = true;
-                        return;
-                    },
-                    else => return err,
-                };
-            }
-        } else if (move) {
-            moved = self.buf;
-        } else {
-            fresh = try self.newView(self.buf);
-        }
-        errdefer if (fresh) |f| f.deinit(self.alloc);
-
-        const g = try self.insertGroup(from, orientation, side);
-        // Should filling it fail, the group must not stay on screen with
-        // no tab: every other path assumes a group has one.
-        errdefer if (g.buffers.items.len == 0) {
-            if (self.layout.remove(g.id)) |removed| {
-                self.dropGroup(g, removed) catch {};
-            } else |_| {}
-        };
-
-        if (fresh) |f| {
-            try g.buffers.append(self.alloc, f);
-            fresh = null;
-        } else if (moved) |m| {
-            try self.moveSlot(m, g, null);
-        }
-        self.focusGroup(g);
-        // Every group's pane just changed size; the `layout` that follows
-        // repaints them, but the new one has never drawn at all.
-        for (self.group_list.items) |each| each.markRedraw();
-    }
-
-    /// A new, empty group split off `from` on `side`, in the layout and on
-    /// screen. Its buffer list is empty: the caller gives it a tab before
-    /// anything draws, or takes it back out.
-    pub fn insertGroup(self: *Ui, from: *Group, orientation: groups.Orientation, side: groups.Side) !*Group {
-        try self.unzoom();
-        const size = try self.client.getSize();
-        const g = try makeGroup(self.alloc, self.client, self.next_group_id, size);
-        self.next_group_id += 1;
-        // Created after the popups and the shell panel, so the new layers
-        // would composite over them; split panes never overlap one
-        // another, so the bottom of the stack is a safe place for them.
-        self.client.lowerLayer(g.buffer_layer, null) catch {};
-        self.client.lowerLayer(g.tabs_layer, null) catch {};
-        try self.group_list.append(self.alloc, g);
-
-        const handle = try self.client.createSplit(orientation.axis(), true);
-        const node = try self.layout.split(from.id, g.id, orientation, handle, side);
-        errdefer if (self.layout.remove(g.id)) |removed| {
-            self.dropGroup(g, removed) catch {};
-        } else |_| {};
-        try self.sendSplit(node);
-        try self.replaceInListHolding(node);
-        return g;
-    }
-
-    /// Moves `slot` from whichever group holds it into `to`'s tabs at
-    /// `index` (the end when null), as `to`'s shown tab. A group the move
-    /// leaves empty gets a scratch buffer rather than closing -- callers
-    /// that want it gone instead use `moveTab`.
-    pub fn moveSlot(self: *Ui, slot: *Slot, to: *Group, index: ?usize) !void {
-        const at = self.findSlot(slot) orelse return;
-        const from = at.group;
-        if (from == to) return;
-        // `to` has a view of this document already: that one comes
-        // forward, and the moved tab goes (a group shows a document once).
-        const existing = to.viewOf(slot.doc);
-        const dest = existing orelse @min(index orelse to.buffers.items.len, to.buffers.items.len);
-        if (existing == null) try to.buffers.insert(self.alloc, dest, slot);
-        _ = from.buffers.orderedRemove(at.index);
-        if (from.buffers.items.len == 0) {
-            const scratch = try self.newSlot(null);
-            from.buffers.append(self.alloc, scratch) catch |err| {
-                scratch.deinit(self.alloc);
-                return err;
-            };
-        }
-        // The same index rule closing a tab uses: a tab left of the shown
-        // one going shifts it down, and the shown one going leaves
-        // whatever slid into its place.
-        if (from.active > at.index) from.active -= 1;
-        from.active = @min(from.active, from.buffers.items.len - 1);
-        from.markRedraw();
-
-        to.active = dest;
-        if (existing != null) {
-            slot.deinit(self.alloc);
-        } else {
-            // The layer it lands on has never shown this buffer.
-            slot.full_redraw = true;
-            slot.pushed_bar = .{ std.math.maxInt(usize), 0, 0, 0 };
-        }
-        to.markRedraw();
-        if (from == self.grp) self.buf = from.slot();
-        if (to == self.grp) self.buf = to.slot();
-    }
-
-    /// Ctrl+W Shift+H/J/K/L and a tab dragged onto another group: moves
-    /// `slot` into group `to` at `index` (the end when null) and gives
-    /// `to` the keyboard, so the moved tab is where you keep working.
-    ///
-    /// Unlike `moveSlot`, a group the move leaves without tabs closes --
-    /// the same thing closing its last tab does -- rather than being
-    /// handed a scratch buffer nobody asked for. Within one group it is a
-    /// reorder.
-    pub fn moveTab(self: *Ui, slot: *Slot, to: *Group, index: ?usize) !void {
-        const at = self.findSlot(slot) orelse return;
-        const from = at.group;
-        if (from == to) {
-            self.reorderTab(from, at.index, index orelse from.buffers.items.len);
-            return;
-        }
-        if (from.buffers.items.len > 1) {
-            try self.moveSlot(slot, to, index);
-            self.focusGroup(to);
-            return;
-        }
-
-        // Its only tab: take it out by hand, so `moveSlot` doesn't leave a
-        // scratch buffer behind, and close the group it leaves.
-        if (to.viewOf(slot.doc)) |i| {
-            // `to` has a view of it already, which stands in for it.
-            _ = from.buffers.orderedRemove(at.index);
-            to.active = i;
-            slot.deinit(self.alloc);
-        } else {
-            const dest = @min(index orelse to.buffers.items.len, to.buffers.items.len);
-            try to.buffers.insert(self.alloc, dest, slot);
-            _ = from.buffers.orderedRemove(at.index);
-            to.active = dest;
-            slot.full_redraw = true;
-            slot.pushed_bar = .{ std.math.maxInt(usize), 0, 0, 0 };
-        }
-        // Before the group goes: `grp` must not be left pointing at it.
-        self.focusGroup(to);
-        const removed = self.layout.remove(from.id) catch return;
-        try self.dropGroup(from, removed);
-    }
-
-    /// Moves group `g`'s tab at `from_i` so it lands in front of what is
-    /// at `to_i` now (`to_i` may be the tab count: the end), keeping it
-    /// the shown tab if it was.
-    pub fn reorderTab(self: *Ui, g: *Group, from_i: usize, to_i: usize) void {
-        const n = g.buffers.items.len;
-        if (from_i >= n) return;
-        // Removing it first shifts everything right of it down one.
-        const dest = if (to_i > from_i) @min(to_i - 1, n - 1) else to_i;
-        if (dest == from_i) return;
-        const shown = g.slot();
-        const slot = g.buffers.orderedRemove(from_i);
-        // Can't fail: the list just gave the slot's capacity back.
-        g.buffers.insertAssumeCapacity(dest, slot);
-        for (g.buffers.items, 0..) |each, i| {
-            if (each == shown) g.active = i;
-        }
-        g.tabs_dirty = true;
-        self.status_dirty = true;
-    }
-
-    /// Ctrl+W Shift+H/J/K/L: moves the shown tab to the group that way.
-    /// With no group that way, splits one off on that side for it -- as
-    /// long as there is a tab left behind; a group's only tab has nowhere
-    /// new to go.
-    pub fn moveTabToward(self: *Ui, dir: groups.Direction) !void {
-        if (self.focus == .tree) return;
-        try self.unzoom();
-        if (self.groupFacing(self.grp.rect(), self.grp, dir)) |g| {
-            try self.moveTab(self.buf, g, null);
-            return;
-        }
-        if (self.grp.buffers.items.len < 2) return;
-        const orientation: groups.Orientation = switch (dir) {
-            .left, .right => .vertical,
-            .up, .down => .horizontal,
-        };
-        const side: groups.Side = switch (dir) {
-            .left, .up => .before,
-            .right, .down => .after,
-        };
-        try self.splitGroupWith(orientation, side, null, true);
-    }
-
-    /// `:close` and Ctrl+W q / c: closes the focused group, its tabs
-    /// moving to the group that grows into its space -- nothing is
-    /// abandoned, so nothing needs a `!`. The last group can't be
-    /// closed (`:q` is how zoe goes away).
-    pub fn closeGroup(self: *Ui) !void {
-        if (self.group_list.items.len < 2) {
-            self.buf.ed.setStatus("E444: Cannot close last window", .{});
-            self.status_dirty = true;
-            return;
-        }
-        try self.unzoom();
-        const g = self.grp;
-        const shown = self.buf;
-        const removed = self.layout.remove(g.id) catch return;
-        const to = self.groupById(removed.focus);
-
-        // Its tabs go along to `to` -- except a lone, untouched scratch
-        // buffer: carrying an empty `[No Name]` over is just clutter.
-        const lone = g.buffers.items.len == 1;
-        // A tab whose document `to` has a view of already goes, since a
-        // group shows a document once; `to`'s own view stands in for it.
-        var shown_in_to: ?*Slot = null;
-        for (g.buffers.items) |slot| {
-            if (lone and slot.ed.path == null and !slot.ed.buf.dirty and slot.ed.buf.len() == 0) {
-                slot.deinit(self.alloc);
-                continue;
-            }
-            if (to.viewOf(slot.doc)) |i| {
-                if (slot == shown) shown_in_to = to.buffers.items[i];
-                slot.deinit(self.alloc);
-                continue;
-            }
-            slot.full_redraw = true;
-            slot.pushed_bar = .{ std.math.maxInt(usize), 0, 0, 0 };
-            try to.buffers.append(self.alloc, slot);
-        }
-        // `to` shows what `g` was showing, if that came along.
-        for (to.buffers.items, 0..) |slot, i| {
-            if (slot == shown or slot == shown_in_to) to.active = i;
-        }
-        g.buffers.clearRetainingCapacity();
-        // Before the group goes: `grp` must not be left pointing at it.
-        self.focusGroup(to);
-        try self.dropGroup(g, removed);
-    }
-
-    /// The other way a group goes: its last tab was closed. Nothing to
-    /// carry over, and focus goes where `closeGroup`'s would.
-    pub fn closeEmptyGroup(self: *Ui, g: *Group) !void {
-        try self.unzoom();
-        const removed = self.layout.remove(g.id) catch return;
-        // Before the group goes: `grp` must not be left pointing at it.
-        // (`buf` already doesn't point anywhere -- its slot was the one
-        // just closed -- and `focusGroup` replaces it without reading it.)
-        self.focusGroup(self.groupById(removed.focus));
-        try self.dropGroup(g, removed);
-    }
-
-    /// Takes an emptied group off the screen and frees it: its sibling
-    /// takes the parent split's place (and size) in the host tree, and
-    /// the group's own layers and split go. `g` must already be out of
-    /// `layout`, its buffers gone, and `grp` pointing at another group.
-    pub fn dropGroup(self: *Ui, g: *Group, removed: groups.Layout.Removed) !void {
-        try self.replaceInListHolding(removed.replacement);
-        self.client.destroySplit(removed.handle) catch {};
-        self.client.destroySplit(g.col_split) catch {};
-        self.client.destroyLayer(g.tabs_layer) catch {};
-        self.client.destroyLayer(g.buffer_layer) catch {};
-        // Its highlight went with the layer it was on.
-        if (self.pointer.drop_shown) |d| {
-            if (d.layer == g.tabs_layer or d.layer == g.buffer_layer) self.pointer.drop_shown = null;
-        }
-        if (self.tab_tip.group == g) {
-            tabtip.dismiss(self);
-            self.tab_tip.forgetGroup(g);
-        }
-        for (self.group_list.items, 0..) |each, i| {
-            if (each == g) {
-                _ = self.group_list.orderedRemove(i);
-                break;
-            }
-        }
-        g.buffers.deinit(self.alloc);
-        g.strip.deinit(self.alloc);
-        self.alloc.destroy(g);
-        for (self.group_list.items) |each| each.markRedraw();
-    }
-
-    /// Ctrl+hjkl and Ctrl+W hjkl: the group (or the file tree) that way.
-    pub fn focusToward(self: *Ui, dir: groups.Direction) void {
-        if (self.focus == .tree) {
-            // Out of the sidebar: whichever group faces it.
-            if (dir != .right) return;
-            // Zoomed, the one group on screen is the one facing it.
-            if (self.zoomed != null) return self.focusGroup(self.grp);
-            const t = self.tree_bounds;
-            const from: groups.Rect = .{ .row = t.row, .col = t.col, .cols = t.cols, .rows = t.rows };
-            self.focusGroup(self.groupFacing(from, null, dir) orelse self.grp);
-            return;
-        }
-        // The other groups' rects are stale while zoomed, and the zoomed
-        // one covers the whole area, so measure from the real layout.
-        self.unzoom() catch {};
-        if (self.groupFacing(self.grp.rect(), self.grp, dir)) |g| {
-            self.focusGroup(g);
-        } else if (dir == .left and self.tree_visible) {
-            self.setFocus(.tree);
-        }
-    }
-
-    /// The group lying `dir` of the rect `from` -- a group's own (`self`
-    /// is that group, left out of the search) or the file tree's.
-    pub fn groupFacing(self: *Ui, from: groups.Rect, self_group: ?*Group, dir: groups.Direction) ?*Group {
-        var rects: [max_groups + 1]groups.Rect = undefined;
-        var owners: [max_groups + 1]?*Group = undefined;
-        rects[0] = from;
-        owners[0] = null;
-        var n: usize = 1;
-        for (self.group_list.items) |g| {
-            if (n == rects.len) break;
-            if (g == self_group) continue;
-            rects[n] = g.rect();
-            owners[n] = g;
-            n += 1;
-        }
-        const hit = groups.neighbor(rects[0..n], 0, dir) orelse return null;
-        return owners[hit];
-    }
-
-    /// Ctrl+W w / Ctrl+W Ctrl+W: the next group in reading order, with
-    /// the file tree as the stop after the last one when it is showing --
-    /// the same tree/buffer toggle the bare Ctrl+W was when there was
-    /// only one group.
-    pub fn cycleFocus(self: *Ui) !void {
-        try self.unzoom();
-        var order: std.ArrayList(groups.GroupId) = .empty;
-        defer order.deinit(self.alloc);
-        try self.layout.leavesInOrder(self.alloc, &order);
-        if (self.focus == .tree) {
-            self.focusGroup(self.groupById(order.items[0]));
-            return;
-        }
-        const here = std.mem.indexOfScalar(groups.GroupId, order.items, self.grp.id) orelse 0;
-        if (here + 1 < order.items.len) {
-            self.focusGroup(self.groupById(order.items[here + 1]));
-        } else if (self.tree_visible) {
-            self.setFocus(.tree);
-        } else {
-            self.focusGroup(self.groupById(order.items[0]));
-        }
-    }
 
     /// Runs a window-level action (`Action.isUi`). False when it doesn't
     /// apply where the keyboard is -- the clipboard chords and the jumplist
@@ -2394,7 +1892,7 @@ pub const Ui = struct {
             // session-wide question, not a sidebar-local one.
             .toggleHidden => try self.toggleHidden(),
             .revealInTree => try treepane.revealInTree(self),
-            .zoomGroup => try self.zoomToggle(),
+            .zoomGroup => try groupops.zoomToggle(self),
             .toggleShell => self.toggleShell(),
             .nextTab => self.stepBuffer(true),
             .prevTab => self.stepBuffer(false),
@@ -2404,21 +1902,21 @@ pub const Ui = struct {
             .closeOtherTabs => try self.closeTabs(.others, false),
             .newBuffer => try self.newBuffer(),
             // vim's window prefix: the next key splits (`v`, `s`), closes
-            // (`q`, `c`) or moves (`w`, a direction). See `windowCommand`.
+            // (`q`, `c`) or moves (`w`, a direction). See `groupops.windowCommand`.
             .windowPrefix => {
                 self.window_prefix = true;
                 self.status_dirty = true;
             },
             // To the editor group on that side, or from the leftmost one
             // into the file tree.
-            .focusLeft => self.focusToward(.left),
-            .focusRight => self.focusToward(.right),
-            .focusUp => self.focusToward(.up),
-            .focusDown => self.focusToward(.down),
-            .moveTabLeft => try self.moveTabToward(.left),
-            .moveTabRight => try self.moveTabToward(.right),
-            .moveTabUp => try self.moveTabToward(.up),
-            .moveTabDown => try self.moveTabToward(.down),
+            .focusLeft => groupops.focusToward(self, .left),
+            .focusRight => groupops.focusToward(self, .right),
+            .focusUp => groupops.focusToward(self, .up),
+            .focusDown => groupops.focusToward(self, .down),
+            .moveTabLeft => try groupops.moveTabToward(self, .left),
+            .moveTabRight => try groupops.moveTabToward(self, .right),
+            .moveTabUp => try groupops.moveTabToward(self, .up),
+            .moveTabDown => try groupops.moveTabToward(self, .down),
             // vim's jumplist chords, and the way back from a `gd` that
             // opened another file.
             .jumpBack, .jumpForward => {
@@ -2482,46 +1980,6 @@ pub const Ui = struct {
                 completionui.requestCompletion(self, null, true);
             },
             else => return false,
-        }
-        return true;
-    }
-
-    /// The key after Ctrl+W. Returns false for one that isn't a window
-    /// command, which is then handled as itself -- vim would drop it, but
-    /// a key that does something is less surprising than one that
-    /// silently vanishes.
-    pub fn windowCommand(self: *Ui, k: glyphwire.KeyEvent) !bool {
-        const key = k.key;
-        // Shift+H/J/K/L (or a Shift+arrow): take the shown tab that way.
-        if (k.shift()) {
-            const dir: ?groups.Direction = if (key == .h) .left else focusDirection(key);
-            if (dir) |d| {
-                try self.moveTabToward(d);
-                return true;
-            }
-        }
-        if (key == .v) {
-            try self.splitGroup(.vertical, .after, null);
-        } else if (key == .s) {
-            try self.splitGroup(.horizontal, .after, null);
-        } else if (key == .q or key == .c) {
-            try self.closeGroup();
-        } else if (key == .x) {
-            // The tab, not the group: vim's Ctrl+W x swaps windows, which
-            // zoe's tab moves already cover.
-            try self.closeBuffer(self.grp.active, false);
-        } else if (key == .w) {
-            try self.cycleFocus();
-        } else if (key == .z) {
-            try self.zoomToggle();
-        } else if (key == .h) {
-            // Plain `h` here, not Ctrl+H (hidden files), so the whole of
-            // vim's hjkl is available behind the prefix.
-            self.focusToward(.left);
-        } else if (focusDirection(key)) |dir| {
-            self.focusToward(dir);
-        } else {
-            return false;
         }
         return true;
     }
@@ -2940,7 +2398,7 @@ pub const Ui = struct {
                     if (k.key == .escape) return;
                     // With or without Ctrl still held: Ctrl+W Ctrl+W is
                     // vim's cycle, the same as Ctrl+W w.
-                    if (try self.windowCommand(k)) {
+                    if (try groupops.windowCommand(self, k)) {
                         if (!k.ctrl() and k.key.isLetter()) self.swallow_text = .any;
                         return;
                     }
@@ -3318,9 +2776,9 @@ pub const Ui = struct {
             .buffer_close => |b| try self.closeBuffer(self.grp.active, b.force),
             .buffer_new => try self.newBuffer(),
             .tabs_close => |tc| try self.closeTabs(tc.which, tc.force),
-            .split => |sp| try self.splitGroup(if (sp.vertical) .vertical else .horizontal, .after, self.expandArg(sp.path, &home_buf)),
-            .close_group => try self.closeGroup(),
-            .zoom_group => try self.zoomToggle(),
+            .split => |sp| try groupops.splitGroup(self, if (sp.vertical) .vertical else .horizontal, .after, self.expandArg(sp.path, &home_buf)),
+            .close_group => try groupops.closeGroup(self),
+            .zoom_group => try groupops.zoomToggle(self),
             .chdir => |target| workspaceglue.changeDir(self, target),
             .add_folder => |target| try workspaceglue.addFolder(self, self.expandArg(target, &home_buf)),
             .remove_folder => |target| try workspaceglue.removeFolder(self, self.expandArg(target, &home_buf)),
@@ -3936,7 +3394,7 @@ pub const Ui = struct {
             // A group that has run out of tabs closes, like a VS Code
             // editor group; only the last one is left with a scratch
             // buffer, because there has to be somewhere to type.
-            if (self.group_list.items.len > 1) return self.closeEmptyGroup(self.grp);
+            if (self.group_list.items.len > 1) return groupops.closeEmptyGroup(self, self.grp);
             const fresh = try self.newSlot(null);
             errdefer fresh.deinit(self.alloc);
             try self.grp.buffers.append(self.alloc, fresh);

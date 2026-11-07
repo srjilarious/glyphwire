@@ -16,6 +16,7 @@ const buffer_mod = @import("buffer.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const groupops = @import("groupops.zig");
 const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const syntaxglue = @import("syntaxglue.zig");
@@ -296,7 +297,7 @@ pub fn applyDiagnostics(self: *Ui, path: []const u8, server: []const u8, items: 
     // live on cells the row painter owns.
     //
     // Whichever group shows it, focused or not.
-    if (slot) |sl| if (self.findSlot(sl)) |at| if (at.group.slot() == sl) {
+    if (slot) |sl| if (groupops.findSlot(self, sl)) |at| if (at.group.slot() == sl) {
         sl.full_redraw = true;
         at.group.buffer_dirty = true;
         self.status_dirty = true;

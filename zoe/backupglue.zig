@@ -28,6 +28,7 @@ const backup = @import("backup.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const groupops = @import("groupops.zig");
 const workspaceglue = @import("workspaceglue.zig");
 const lspglue = @import("lspglue.zig");
 const Slot = ui.Slot;
@@ -313,9 +314,9 @@ pub fn recoverKey(self: *Ui, k: glyphwire.KeyEvent) !void {
             slot.doc.pending_backup = null;
             dropBackup(self, slot);
 
-            const g = try self.insertGroup(self.grp, .vertical, .after);
+            const g = try groupops.insertGroup(self, self.grp, .vertical, .after);
             try g.buffers.append(self.alloc, fresh);
-            self.focusGroup(g);
+            groupops.focusGroup(self, g);
             for (self.group_list.items) |each| each.markRedraw();
             fresh.ed.setStatus("the backup of \"{s}\"; the file as it is on disk is beside it", .{slot.ed.path orelse "[No Name]"});
         },
