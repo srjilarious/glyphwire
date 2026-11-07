@@ -20,7 +20,6 @@ const palette_mod = @import("applib").palette;
 const langconf = @import("langconf.zig");
 const themepicker = @import("themepicker.zig");
 const treepane = @import("treepane.zig");
-const render_ui = @import("render.zig");
 const completionui = @import("completionui.zig");
 const pickglue = @import("pickglue.zig");
 const tabtip = @import("tabtip.zig");
@@ -57,7 +56,7 @@ pub const Picker = struct {
 pub fn themeCommand(self: *Ui, arg: ?[]const u8) void {
     self.status_dirty = true;
     const name = arg orelse return themeStatus(self);
-    const cfg: ?*langconf.Config = if (self.hl_config) |*c| c else null;
+    const cfg: ?*langconf.Config = if (self.config) |*c| c else null;
     const choice = resolveThemeChoice(cfg, name) orelse {
         self.buf.ed.setStatus("E185: Cannot find color scheme '{s}'", .{name});
         return;
@@ -113,7 +112,7 @@ pub fn setThemeChoice(self: *Ui, choice: ThemeChoice) !void {
 
 /// Whether `zoe.conf.lua` sets a `theme` of its own.
 pub fn configSetsTheme(self: *Ui) bool {
-    const cfg = if (self.hl_config) |*c| c else return false;
+    const cfg = if (self.config) |*c| c else return false;
     return cfg.themes.name != null;
 }
 
@@ -130,9 +129,9 @@ pub fn openPicker(self: *Ui) !void {
     if (self.palette.isOpen()) self.palette.close();
     if (self.ext.list.isOpen()) self.ext.list.close();
 
-    const shared: []const themes.Custom = if (self.hl_config) |*cfg| cfg.shared_themes.customs else &.{};
-    const own: []const themes.Custom = if (self.hl_config) |*cfg| cfg.themes.customs else &.{};
-    const config_theme = if (self.hl_config) |*cfg| cfg.ownTheme() else null;
+    const shared: []const themes.Custom = if (self.config) |*cfg| cfg.shared_themes.customs else &.{};
+    const own: []const themes.Custom = if (self.config) |*cfg| cfg.themes.customs else &.{};
+    const config_theme = if (self.config) |*cfg| cfg.ownTheme() else null;
     const list = try themepicker.choices(self.alloc, shared, own, config_theme);
     errdefer self.alloc.free(list);
     try self.theme_picker.popup.open(try themepicker.paletteList(self.alloc, list));

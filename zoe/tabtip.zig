@@ -12,7 +12,6 @@ const glyphwire = @import("glyphwire");
 const homepath = @import("applib").homepath;
 const tabs = @import("tabs.zig");
 const lspglue = @import("lspglue.zig");
-const render_ui = @import("render.zig");
 const langconf = @import("langconf.zig");
 const role = glyphwire.Color.role;
 
@@ -79,7 +78,7 @@ pub fn track(self: *Ui, cell: glyphwire.CellPos) void {
 }
 
 pub fn delayMs(self: *const Ui) i64 {
-    const ms = if (self.hl_config) |cfg| cfg.tab_tooltip_delay_ms else langconf.tab_tooltip_delay_ms_default;
+    const ms = if (self.config) |cfg| cfg.tab_tooltip_delay_ms else langconf.tab_tooltip_delay_ms_default;
     return @intFromFloat(ms);
 }
 

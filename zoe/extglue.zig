@@ -89,7 +89,7 @@ pub fn acceptList(self: *Ui) !void {
 /// the config: each problem is logged, and the first is put in the
 /// statusline so a typo isn't silent.
 pub fn start(self: *Ui) void {
-    const cfg = if (self.hl_config) |*c| c else return;
+    const cfg = if (self.config) |*c| c else return;
     // No zoe.conf.lua still loads the default-on extensions.
     const source = cfg.source orelse "";
     const rt = ext.Runtime.init(self.alloc, self.io, self.environ.get("HOME"), .{

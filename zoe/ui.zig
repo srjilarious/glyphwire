@@ -57,14 +57,11 @@ const hoverui = @import("hoverui.zig");
 const theming = @import("theming.zig");
 const tabtip = @import("tabtip.zig");
 const glyphwire = @import("glyphwire");
-const ls_icons = @import("applib").icons;
 
 const editor = @import("editor.zig");
 const motion = @import("motion.zig");
 const diskwatch = @import("diskwatch.zig");
-const inotify_mod = @import("applib").inotify;
 const display = @import("display.zig");
-const softwrap = @import("wrap.zig");
 const search = @import("search.zig");
 const tree_mod = @import("tree.zig");
 pub const Tree = tree_mod.Tree;
@@ -104,24 +101,17 @@ const greppopup = @import("greppopup.zig");
 const grepsearch = @import("grepsearch.zig");
 const fileformat = @import("fileformat.zig");
 const formatNote = fileformat.note;
-const jump_mod = @import("jump.zig");
 const jumpglue = @import("jumpglue.zig");
 const syntaxglue = @import("syntaxglue.zig");
 const syntaxmemo = @import("syntaxmemo.zig");
 const pickglue = @import("pickglue.zig");
 const profile = @import("profile.zig");
-const SpanCache = @import("spancache.zig").SpanCache;
 const RowCounts = @import("rowcount.zig").RowCounts;
 const selection_diff = @import("selection_diff.zig");
 const diag = @import("diag.zig");
-const hover_mod = @import("hover.zig");
 const complete = @import("complete.zig");
 const cmdhistory = @import("cmdhistory.zig");
 const pathmenu = @import("pathmenu.zig");
-const pathcomplete = @import("applib").pathcomplete;
-const fsops = @import("applib").fsops;
-const tabstrip = @import("applib").tabstrip;
-const buffer_mod = @import("buffer.zig");
 const shellpanel = @import("applib").shellpanel;
 const caret_mod = @import("caret.zig");
 const keyrepeat = @import("keyrepeat.zig");
@@ -874,9 +864,7 @@ pub const Ui = struct {
         tabs_bounds: Bounds,
         buffer_bounds: Bounds,
     } = null,
-    /// False while `renderGroup` is drawing a group that doesn't have the
-    /// keyboard, which then gets no caret.
-    render_focused: bool = true,
+    paint: render_ui.Paint = .{},
     /// The active buffer of `grp`, always `grp.buffers.items[grp.active]`.
     /// Kept as a pointer because nearly every line of the render and
     /// dispatch paths reaches through it; `setActive`, `groupops.focusGroup` and
@@ -956,28 +944,17 @@ pub const Ui = struct {
     /// (`Slot.last_shown`).
     show_seq: u64 = 0,
 
-    /// The language servers, and everything they have said. The pool is
-    /// null when `config.lsp.enabled` is false; it exists but holds no
-    /// server when none of the configured binaries is installed, which is
-    /// the ordinary case on a machine with only one toolchain.
-    lsp_pool: ?lsp.Pool = null,
-    diags: diag.Store,
+    servers: lspglue.Servers,
     /// Every deadline `run` wakes for with no input behind it: the
     /// `didChange` debounce, a delayed completion request, the tab
     /// tooltip, the disk check and the backup sync (`zoe/timers.zig`).
     /// The disk check, under `file_watch = "poll"`, is the one that runs
     /// with nothing else going on.
     timers: timers_mod.Timers = .{},
-    /// Whether a sign column is reserved in the gutter. Decided once at
-    /// startup from "did any server actually start", and never changed
-    /// after: a gutter that appears the first time a diagnostic arrives
-    /// would reflow every line of the pane under the user's cursor.
-    signs: bool = false,
     /// The single-layer floats: hover, completion, path menu, find
     /// widget and tab tooltip (`zoe/popup.zig`).
     popups: popup_mod.Popups,
     hover: hoverui.State = .{},
-    definition_request: ?i64 = null,
 
     tab_tip: tabtip.State = .{},
     disk: diskglue.Watch = .{},
@@ -1067,17 +1044,8 @@ pub const Ui = struct {
     /// wouldn't choose by itself (`workspaceglue.workspaceSnapshot`).
     theme_source: themepicker.Source,
 
-    /// Where unsaved-change backups go (`zoe/backup.zig`), owned. Null
-    /// with `backups = false`, or nowhere to put them.
-    backup_dir: ?[]u8 = null,
-    /// The languages picked by hand per file, and the state directory
-    /// they are kept in, owned (`zoe/syntaxmemo.zig`). Null with nowhere
-    /// to keep them: a pick then lasts the session.
-    syntax_memo: syntaxmemo.Memo,
-    syntax_dir: ?[]u8 = null,
-    /// The last `syncBackups` couldn't write a backup. Kept so the error
-    /// is reported once rather than on every retry.
-    backup_failed: bool = false,
+    backups: backupglue.Backups = .{},
+    langs: syntaxglue.Languages,
 
     /// tree-sitter syntax highlighting: the config, the grammar registry
     /// every buffer's highlighter resolves through, and the search path
@@ -1087,29 +1055,7 @@ pub const Ui = struct {
     /// its arena backs `grammars`' language table, so it outlives the
     /// registry.
     /// Each buffer's own parse tree lives in its `Slot`. See applib/syntax.zig.
-    hl_config: ?langconf.Config = null,
-    grammars: ?syntax.Registry = null,
-    hl_search_dirs: []const []const u8 = &.{},
-    /// Reused span buffer for `renderRowSpans` and `fillSpanRun`.
-    hl_scratch: std.ArrayList(syntax.Span) = .empty,
-    /// `fillSpanRun`'s line list and per-line bounds into `hl_scratch`.
-    hl_lines: std.ArrayList(syntax.LineRange) = .empty,
-    /// What each screen row of the buffer pane being drawn shows -- see
-    /// `render_ui.RowView`. Rebuilt by `layoutRows` for whichever group a caller
-    /// is about to paint or hit-test, never read stale.
-    row_map: std.ArrayList(render_ui.RowView) = .empty,
-    /// Where the focused group's caret was last drawn: its screen row in
-    /// the buffer pane, and the display column that row starts at. The
-    /// hover and completion popups hang off it, which with `wrap` on is
-    /// no longer simply `line - top_line`.
-    caret_at: struct { row: usize = 0, left: usize = 0 } = .{},
-    hl_bounds: std.ArrayList(usize) = .empty,
-    /// Buffer lines an incremental reparse says need repainting for a
-    /// highlighting reason (edited lines plus tree-sitter's changed
-    /// ranges). Filled by `syncHighlight`, consumed by `renderChangedRows`.
-    hl_dirty_lines: std.ArrayList(usize) = .empty,
-    /// Scratch for `Highlighter.reparseIncremental`'s changed-range output.
-    hl_changed: std.ArrayList(syntax.ByteRange) = .empty,
+    config: ?langconf.Config = null,
     /// `ZOE_PROFILE=<path>` frame timing; a no-op without it.
     prof: profile.Profile,
 
@@ -1247,7 +1193,6 @@ pub const Ui = struct {
             .io = io,
             .keymaps = keymaps,
             .cmdline = .init(alloc, io, environ.get("HOME")),
-            .syntax_memo = .init(alloc),
             .client = client,
             .listener = listener,
             .tree = try Tree.initRoots(alloc, io, folders, .{}),
@@ -1262,7 +1207,6 @@ pub const Ui = struct {
             .finder = finder,
             .palette = palette,
             .popups = popups,
-            .diags = diag.Store.init(alloc),
             .shell = shellpanel.Panel.init(alloc, io, client, opened.grant, shell_layers, environ),
             .pane_split = pane_split,
             .grp = first_group,
@@ -1278,6 +1222,8 @@ pub const Ui = struct {
             .pick = .{ .popup = pick },
             .grep = .{ .popup = grep, .search = grepsearch.Search.init(alloc, io, listener) },
             .ext = .{ .list = ext_list },
+            .langs = .{ .memo = .init(alloc) },
+            .servers = .{ .diags = diag.Store.init(alloc) },
         };
         errdefer self.tree.deinit();
         errdefer self.layout.deinit();
@@ -1294,7 +1240,7 @@ pub const Ui = struct {
         // Before the first buffer too, which may have a language picked
         // by hand last time.
         syntaxglue.loadSyntaxMemo(self);
-        if (self.hl_config) |*cfg| {
+        if (self.config) |*cfg| {
             self.shell.setPosition(cfg.shell_position, cfg.shell_float_percent, self.winSize());
             // Borrowed from the config's arena, which outlives the tree.
             self.tree.visible.unignore = cfg.unignore;
@@ -1461,16 +1407,16 @@ pub const Ui = struct {
     pub fn loadConfig(self: *Ui, cfg: langconf.Config, environ: *const std.process.Environ.Map) void {
         // Kept even without grammars: the editor settings in it still
         // apply, and `:theme` resolves against its `themes`.
-        self.hl_config = cfg;
+        self.config = cfg;
         const dirs = syntax.searchDirs(self.alloc, self.io, environ, cfg.grammar_dirs) catch return;
 
-        self.hl_search_dirs = dirs;
-        self.grammars = syntax.Registry.init(self.alloc, self.io, dirs, cfg.langs);
+        self.langs.search_dirs = dirs;
+        self.langs.grammars = syntax.Registry.init(self.alloc, self.io, dirs, cfg.langs);
     }
 
     /// The host's key repeat for the current mode (`zoe/keyrepeat.zig`).
     pub fn syncKeyRepeat(self: *Ui) void {
-        const cfg: ?*const langconf.Config = if (self.hl_config) |*c| c else null;
+        const cfg: ?*const langconf.Config = if (self.config) |*c| c else null;
         self.key_repeat.sync(self.client, self.shell.isFocused(), self.buf.ed.mode, cfg);
     }
 
@@ -1623,7 +1569,7 @@ pub const Ui = struct {
         syntaxglue.applyRememberedSyntax(self, slot);
         slot.ed.line_comment = syntaxglue.lineCommentFor(self, slot);
         slot.ed.colon_block = syntaxglue.colonBlockFor(self, slot);
-        slot.ed.hot_exit = self.backup_dir != null;
+        slot.ed.hot_exit = self.backups.dir != null;
         // The edit journal: the wrapped scrollbar's row counts follow it
         // (`syncRowCounts`), and so does the incremental reparse when a
         // highlighter is attached below.
@@ -1640,7 +1586,7 @@ pub const Ui = struct {
             }
         }
 
-        if (self.hl_config) |cfg| {
+        if (self.config) |cfg| {
             // `page_lines` and the line-number gutter ride in on the same
             // config load, whether or not highlighting itself ends up
             // enabled below.
@@ -1660,7 +1606,7 @@ pub const Ui = struct {
                 slot.doc.hl = h;
                 // The highlighter resolves injected grammars through the
                 // shared registry; `injections` is the `zoe.conf.lua` switch.
-                const reg: ?*syntax.Registry = if (self.grammars) |*g| g else null;
+                const reg: ?*syntax.Registry = if (self.langs.grammars) |*g| g else null;
                 slot.doc.hl.?.configureInjections(reg, cfg.injections);
                 syntaxglue.selectHighlightLanguage(self, slot);
             } else |_| {}
@@ -1753,10 +1699,10 @@ pub const Ui = struct {
         // Each server gets `shutdown`/`exit` and then, if it has not gone,
         // a kill -- bounded, so quitting zoe never waits on a language
         // server that has stopped listening. See `lsp.Server.deinit`.
-        if (self.lsp_pool) |*p| p.deinit();
+        if (self.servers.pool) |*p| p.deinit();
         // Joined before the listener it wakes goes away.
         if (self.disk.inotify) |w| w.stop();
-        self.diags.deinit();
+        self.servers.diags.deinit();
         if (self.hover.content) |*h| h.deinit();
         if (self.hover.hl) |*h| h.deinit();
         if (self.completion.menu) |*m| m.deinit();
@@ -1783,15 +1729,15 @@ pub const Ui = struct {
         // inbox the popup knows nothing about.
         self.grep.search.deinit();
         self.grep.popup.deinit();
-        self.syntax_memo.deinit();
-        if (self.syntax_dir) |p| self.alloc.free(p);
+        self.langs.memo.deinit();
+        if (self.langs.memo_dir) |p| self.alloc.free(p);
         if (self.find) |*f| f.deinit(self.alloc);
         if (self.tree_edit) |*te| te.deinit(self.alloc);
         if (self.tree_clip) |c| self.alloc.free(c.path);
         if (self.tree_ask) |a| self.alloc.free(a.path);
         if (self.ws.prev_cwd) |p| self.alloc.free(p);
         if (self.ws.file) |p| self.alloc.free(p);
-        if (self.backup_dir) |p| self.alloc.free(p);
+        if (self.backups.dir) |p| self.alloc.free(p);
 
         // Every open buffer's text and parse tree, not just the visible
         // one -- that is the bargain multiple buffers made.
@@ -1804,17 +1750,17 @@ pub const Ui = struct {
         self.group_list.deinit(self.alloc);
         self.layout.deinit();
 
-        self.hl_scratch.deinit(self.alloc);
-        self.hl_lines.deinit(self.alloc);
-        self.row_map.deinit(self.alloc);
-        self.hl_bounds.deinit(self.alloc);
-        self.hl_dirty_lines.deinit(self.alloc);
-        self.hl_changed.deinit(self.alloc);
+        self.paint.spans.deinit(self.alloc);
+        self.paint.lines.deinit(self.alloc);
+        self.paint.row_map.deinit(self.alloc);
+        self.paint.bounds.deinit(self.alloc);
+        self.paint.dirty_lines.deinit(self.alloc);
+        self.paint.changed.deinit(self.alloc);
         self.prof.deinit();
-        if (self.grammars) |*g| g.deinit();
-        for (self.hl_search_dirs) |d| self.alloc.free(d);
-        self.alloc.free(self.hl_search_dirs);
-        if (self.hl_config) |*c| c.deinit();
+        if (self.langs.grammars) |*g| g.deinit();
+        for (self.langs.search_dirs) |d| self.alloc.free(d);
+        self.alloc.free(self.langs.search_dirs);
+        if (self.config) |*c| c.deinit();
 
         self.alloc.destroy(self);
     }

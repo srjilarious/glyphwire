@@ -27,7 +27,7 @@ const role = ui.role;
 /// that says so on the statusline when nothing can answer.
 pub fn requestCompletion(self: *Ui, trigger: ?[]const u8, explicit: bool) void {
     self.timers.disarm(.completion);
-    const pool = if (self.lsp_pool) |*p| p else {
+    const pool = if (self.servers.pool) |*p| p else {
         if (explicit) {
             self.buf.ed.setStatus("LSP: not enabled", .{});
             self.status_dirty = true;
@@ -102,7 +102,7 @@ pub fn applyCompletion(
     // Edit ranges are in the server's encoding, and describe the line as
     // it was when the server read it -- convert now, the way diagnostics
     // are, so from here on a range's `character` is a byte column.
-    if (self.lsp_pool) |*pool| {
+    if (self.servers.pool) |*pool| {
         const enc = pool.encodingOf(server);
         const line_text = self.buf.ed.buf.lineText(self.alloc, cursor.line) catch return;
         defer self.alloc.free(line_text);
@@ -155,7 +155,7 @@ pub fn closeCompletion(self: *Ui) void {
 /// Whether `text` ends in a completion trigger character for any server
 /// on the current buffer.
 pub fn isCompletionTrigger(self: *Ui, text: []const u8) bool {
-    const pool = if (self.lsp_pool) |*p| p else return false;
+    const pool = if (self.servers.pool) |*p| p else return false;
     const grammar = lspglue.lspGrammarFor(self, self.buf) orelse return false;
     var it = pool.forLanguage(grammar);
     while (it.next()) |s| if (s.ready() and s.isCompletionTrigger(text)) return true;
@@ -171,7 +171,7 @@ pub fn isCompletionTrigger(self: *Ui, text: []const u8) bool {
 /// incomplete). A deletion never opens the popup, only narrows or
 /// closes it.
 pub fn afterInsertEdit(self: *Ui, typed: ?[]const u8) void {
-    if (self.lsp_pool == null) return;
+    if (self.servers.pool == null) return;
     if (self.buf.ed.mode != .insert or self.focus != .buffer) {
         closeCompletion(self);
         return;
@@ -332,7 +332,7 @@ pub fn renderCompletion(self: *Ui, batch: *glyphwire.client.Client.Batch) !void 
     const cols = @min(@min(want, complete_max_cols), b.cols);
 
     // Under the cursor's row if it fits, else above it.
-    const cursor_row = b.row + self.caret_at.row;
+    const cursor_row = b.row + self.paint.caret_at.row;
     const row = if (cursor_row + 1 + rows <= b.row + b.rows)
         cursor_row + 1
     else if (cursor_row >= b.row + rows)
@@ -346,7 +346,7 @@ pub fn renderCompletion(self: *Ui, batch: *glyphwire.client.Client.Batch) !void 
     defer self.alloc.free(before);
     // Relative to the caret row's first column: the horizontal scroll
     // unwrapped, the row's start in the line wrapped.
-    const word_col = display.width(before, render_ui.displayOpts(self)) -| self.caret_at.left;
+    const word_col = display.width(before, render_ui.displayOpts(self)) -| self.paint.caret_at.left;
     const label_col = b.col + render_ui.gutterWidth(self) + word_col;
     const want_col = label_col -| (1 + complete_kind_cols);
     const col = @max(b.col, @min(want_col, b.col + (b.cols -| cols)));

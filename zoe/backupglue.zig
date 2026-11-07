@@ -44,9 +44,9 @@ const read_limit = ui.max_file_bytes + 2 * std.fs.max_path_bytes;
 /// Resolves the backup directory, after the config: none with
 /// `backups = false`, which also leaves `:q` refusing modified buffers.
 pub fn startBackups(self: *Ui) void {
-    const on = if (self.hl_config) |c| c.backups else true;
+    const on = if (self.config) |c| c.backups else true;
     if (!on) return;
-    self.backup_dir = backup.dirPath(self.alloc, self.environ) catch null;
+    self.backups.dir = backup.dirPath(self.alloc, self.environ) catch null;
 }
 
 fn selfPid() i32 {
@@ -96,7 +96,7 @@ fn skipped(slot: *const Slot) bool {
 /// one's scope -- has the old file deleted once the new one is down.
 /// False when nothing could be written.
 pub fn writeBackup(self: *Ui, slot: *Slot) bool {
-    const dir = self.backup_dir orelse return false;
+    const dir = self.backups.dir orelse return false;
     var name_buf: [backup.name_len]u8 = undefined;
     const name = nameFor(self, slot, &name_buf) orelse return false;
     const text = slot.ed.buf.text(self.alloc) catch return false;
@@ -128,7 +128,7 @@ pub fn writeBackup(self: *Ui, slot: *Slot) bool {
 pub fn dropBackup(self: *Ui, slot: *Slot) void {
     if (slot.doc.pending_backup != null) return;
     const name = slot.doc.backup_name orelse return;
-    if (self.backup_dir) |dir| backup.deleteFile(self.alloc, self.io, dir, name);
+    if (self.backups.dir) |dir| backup.deleteFile(self.alloc, self.io, dir, name);
     self.alloc.free(name);
     slot.doc.backup_name = null;
 }
@@ -146,7 +146,7 @@ fn behind(slot: *const Slot) bool {
 /// modified buffer's couldn't be written, which the first time is put in
 /// the statusline -- not every retry after it.
 pub fn syncBackups(self: *Ui) bool {
-    if (self.backup_dir == null) return true;
+    if (self.backups.dir == null) return true;
     var ok = true;
     for (self.group_list.items) |g| {
         for (g.buffers.items) |slot| {
@@ -164,11 +164,11 @@ pub fn syncBackups(self: *Ui) bool {
             if (!writeBackup(self, slot)) ok = false;
         }
     }
-    if (!ok and !self.backup_failed) {
-        self.buf.ed.setStatus("E: can't write unsaved-change backups to {s}", .{self.backup_dir.?});
+    if (!ok and !self.backups.failed) {
+        self.buf.ed.setStatus("E: can't write unsaved-change backups to {s}", .{self.backups.dir.?});
         self.status_dirty = true;
     }
-    self.backup_failed = !ok;
+    self.backups.failed = !ok;
     return ok;
 }
 
@@ -176,7 +176,7 @@ pub fn syncBackups(self: *Ui) bool {
 /// drifted from its backup. Already running, it is left to run out --
 /// see `backup.delay_ms` for why this is no debounce.
 pub fn armBackup(self: *Ui) void {
-    if (self.backup_dir == null or self.timers.armed(.backup)) return;
+    if (self.backups.dir == null or self.timers.armed(.backup)) return;
     for (self.group_list.items) |g| {
         for (g.buffers.items) |slot| {
             if (!behind(slot)) continue;
@@ -191,7 +191,7 @@ pub fn armBackup(self: *Ui) void {
 /// a buffer another zoe holds the backup for has nowhere to go, and is
 /// refused the way every modified buffer is with backups off.
 pub fn hotExitReady(self: *Ui) bool {
-    if (self.backup_dir == null) return !self.refuseQuitForDirtyBuffer();
+    if (self.backups.dir == null) return !self.refuseQuitForDirtyBuffer();
     for (self.group_list.items) |g| {
         for (g.buffers.items) |slot| {
             if (!slot.doc.backup_foreign or !slot.ed.buf.dirty) continue;
@@ -225,7 +225,7 @@ pub fn discardBackups(self: *Ui) void {
 /// step over it; one taken against a different version waits on the
 /// user (`recoverKey`).
 pub fn restoreBackup(self: *Ui, slot: *Slot) void {
-    const dir = self.backup_dir orelse return;
+    const dir = self.backups.dir orelse return;
     const abs = lspglue.slotAbs(self, slot) orelse return;
     var name_buf: [backup.name_len]u8 = undefined;
     const name = backup.fileName(&name_buf, abs);
@@ -307,7 +307,7 @@ pub fn recoverKey(self: *Ui, k: glyphwire.KeyEvent) !void {
             // Down on disk under its own name before the file's goes.
             if (!writeBackup(self, fresh)) {
                 fresh.deinit(self.alloc);
-                slot.ed.setStatus("E: can't write unsaved-change backups to {s}", .{self.backup_dir orelse ""});
+                slot.ed.setStatus("E: can't write unsaved-change backups to {s}", .{self.backups.dir orelse ""});
                 return;
             }
             self.alloc.free(slot.doc.pending_backup.?);
@@ -342,7 +342,7 @@ fn slotWithBackup(self: *const Ui, name: []const u8) ?*Slot {
 /// of a lone pristine scratch tab. False when it couldn't be read, or
 /// another running zoe has it open.
 fn openUntitled(self: *Ui, name: []const u8) !bool {
-    const dir = self.backup_dir orelse return false;
+    const dir = self.backups.dir orelse return false;
     const id = backup.untitledId(name) orelse return false;
     const bytes = backup.readFile(self.alloc, self.io, dir, name, read_limit) orelse return false;
     defer self.alloc.free(bytes);
@@ -373,7 +373,7 @@ fn openUntitled(self: *Ui, name: []const u8) !bool {
 /// At startup and after `:wsopen`: the untitled buffers this session's
 /// scope left behind come back as tabs in the focused group.
 pub fn restoreUntitled(self: *Ui) void {
-    const dir = self.backup_dir orelse return;
+    const dir = self.backups.dir orelse return;
     var scope_buf: [scope_max]u8 = undefined;
     var prefix_buf: [backup.name_len]u8 = undefined;
     const prefix = backup.untitledPrefix(&prefix_buf, scopeOf(self, &scope_buf));
@@ -403,7 +403,7 @@ fn lessName(_: void, a: []u8, b: []u8) bool {
 /// left to it.
 pub fn recoverAll(self: *Ui) !void {
     self.status_dirty = true;
-    const dir = self.backup_dir orelse {
+    const dir = self.backups.dir orelse {
         self.buf.ed.setStatus("backups are off (backups = false in zoe.conf.lua)", .{});
         return;
     };
@@ -434,3 +434,13 @@ pub fn recoverAll(self: *Ui) !void {
     }
     self.grp.tabs_dirty = true;
 }
+
+/// Where unsaved-change backups go, and whether writing one failed.
+pub const Backups = struct {
+    /// Where unsaved-change backups go (`zoe/backup.zig`), owned. Null
+    /// with `backups = false`, or nowhere to put them.
+    dir: ?[]u8 = null,
+    /// The last `syncBackups` couldn't write a backup. Kept so the error
+    /// is reported once rather than on every retry.
+    failed: bool = false,
+};

@@ -38,7 +38,6 @@ const Ui = ui.Ui;
 const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const grepglue = @import("grepglue.zig");
-const render_ui = @import("render.zig");
 const treepane = @import("treepane.zig");
 const Slot = ui.Slot;
 const Group = ui.Group;

@@ -24,6 +24,7 @@ const syntax = @import("applib").syntax;
 const backup = @import("backup.zig");
 const syntaxmemo = @import("syntaxmemo.zig");
 
+const session = @import("session.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
 const lspglue = @import("lspglue.zig");
@@ -39,7 +40,7 @@ const memo_read_limit: usize = 4 << 20;
 
 /// The configured languages, then the built-ins.
 pub fn langs(self: *const Ui) []const syntax.LangDef {
-    return if (self.hl_config) |cfg| cfg.langs else &syntax.default_langs;
+    return if (self.config) |cfg| cfg.langs else &syntax.default_langs;
 }
 
 /// What `slot`'s file is matched on: its absolute path, so a
@@ -83,7 +84,7 @@ pub fn colonBlockFor(self: *Ui, slot: *Slot) bool {
 /// or clears it. Cheap and idempotent.
 pub fn selectHighlightLanguage(self: *Ui, slot: *Slot) void {
     const h = if (slot.doc.hl) |*x| x else return;
-    const reg = if (self.grammars) |*x| x else return;
+    const reg = if (self.langs.grammars) |*x| x else return;
 
     h.clearLanguage();
     const name = languageOf(self, slot) orelse return;
@@ -187,13 +188,13 @@ pub fn setSyntax(self: *Ui, slot: *Slot, lang: ?[]const u8) !void {
 /// Reads the remembered picks, at startup. Best-effort: no state
 /// directory, or no file yet, is an empty memo.
 pub fn loadSyntaxMemo(self: *Ui) void {
-    self.syntax_dir = syntaxmemo.dirPath(self.alloc, self.environ) catch null;
-    const dir = self.syntax_dir orelse return;
+    self.langs.memo_dir = syntaxmemo.dirPath(self.alloc, self.environ) catch null;
+    const dir = self.langs.memo_dir orelse return;
     const bytes = backup.readFile(self.alloc, self.io, dir, syntaxmemo.file_name, memo_read_limit) orelse return;
     defer self.alloc.free(bytes);
     const m = syntaxmemo.Memo.parse(self.alloc, bytes) catch return;
-    self.syntax_memo.deinit();
-    self.syntax_memo = m;
+    self.langs.memo.deinit();
+    self.langs.memo = m;
 }
 
 /// The pick remembered for `slot`'s file, put on its document. For a
@@ -201,7 +202,7 @@ pub fn loadSyntaxMemo(self: *Ui) void {
 pub fn applyRememberedSyntax(self: *Ui, slot: *Slot) void {
     if (slot.doc.lang_override != null) return;
     const abs = lspglue.slotAbs(self, slot) orelse return;
-    const lang = self.syntax_memo.get(abs) orelse return;
+    const lang = self.langs.memo.get(abs) orelse return;
     // A language the config no longer has is not worth setting.
     if (!isKnownLanguage(self, lang)) return;
     putOverride(self, slot.doc, lang) catch {};
@@ -213,7 +214,7 @@ pub fn applyRememberedSyntax(self: *Ui, slot: *Slot) void {
 /// to remember it by.
 pub fn remember(self: *Ui, slot: *Slot, lang: ?[]const u8) void {
     const abs = lspglue.slotAbs(self, slot) orelse return;
-    const dir = self.syntax_dir orelse return;
+    const dir = self.langs.memo_dir orelse return;
 
     var fresh = blk: {
         const bytes = backup.readFile(self.alloc, self.io, dir, syntaxmemo.file_name, memo_read_limit) orelse
@@ -225,10 +226,10 @@ pub fn remember(self: *Ui, slot: *Slot, lang: ?[]const u8) void {
         fresh.deinit();
         return;
     };
-    self.syntax_memo.deinit();
-    self.syntax_memo = fresh;
+    self.langs.memo.deinit();
+    self.langs.memo = fresh;
 
-    const out = self.syntax_memo.serialize(self.alloc) catch return;
+    const out = self.langs.memo.serialize(self.alloc) catch return;
     defer self.alloc.free(out);
     backup.writeFile(self.io, dir, syntaxmemo.file_name, out) catch {
         slot.ed.setStatus("E: can't remember the language in {s}", .{dir});
@@ -243,3 +244,14 @@ pub fn languageFollowsRename(self: *Ui, slot: *Slot) void {
     if (slot.doc.lang_override) |l| remember(self, slot, l);
     refreshLanguage(self, slot);
 }
+
+/// Grammars and the languages picked by hand.
+pub const Languages = struct {
+    grammars: ?syntax.Registry = null,
+    search_dirs: []const []const u8 = &.{},
+    /// The languages picked by hand per file, and the state directory
+    /// they are kept in, owned (`zoe/syntaxmemo.zig`). Null with nowhere
+    /// to keep them: a pick then lasts the session.
+    memo: syntaxmemo.Memo,
+    memo_dir: ?[]u8 = null,
+};

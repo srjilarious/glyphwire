@@ -170,7 +170,7 @@ fn shownEarlier(self: *Ui, slot: *Slot, gi: usize, si: usize) bool {
 /// overrides over its language's and the global config's.
 pub fn saveFixupsFor(self: *Ui, slot: *Slot) Editor.SaveFixups {
     const lang = syntaxglue.languageOf(self, slot);
-    var fx: Editor.SaveFixups = if (self.hl_config) |*cfg|
+    var fx: Editor.SaveFixups = if (self.config) |*cfg|
         cfg.saveFixups(lang)
     else
         langconf.saveFixupsFor(langconf.default_save_fixups, &langconf.default_language_settings, lang);
@@ -182,7 +182,7 @@ pub fn saveFixupsFor(self: *Ui, slot: *Slot) Editor.SaveFixups {
 
 /// `config.line_ending`, or LF with no config.
 pub fn defaultLineEnding(self: *const Ui) fileformat.LineEnding {
-    const cfg = self.hl_config orelse return .lf;
+    const cfg = self.config orelse return .lf;
     return cfg.line_ending;
 }
 

@@ -151,7 +151,7 @@ pub fn addFolder(self: *Ui, target: ?[]const u8) !void {
         self.buf.ed.setStatus("\"{s}\" is already in the workspace", .{abs});
         return;
     }
-    if (self.lsp_pool) |*pool| pool.addFolder(abs, name) catch {};
+    if (self.servers.pool) |*pool| pool.addFolder(abs, name) catch {};
     if (self.tree.headerRow(self.tree.roots.items.len - 1)) |row| self.tree.cursor = row;
     try treeChanged(self);
     self.buf.ed.setStatus("added folder {s}", .{abs});
@@ -189,7 +189,7 @@ pub fn removeFolder(self: *Ui, target: ?[]const u8) !void {
     const path = try self.alloc.dupe(u8, self.tree.roots.items[index].path);
     defer self.alloc.free(path);
     try self.tree.removeRoot(self.io, index);
-    if (self.lsp_pool) |*pool| pool.removeFolder(path);
+    if (self.servers.pool) |*pool| pool.removeFolder(path);
     try treeChanged(self);
     self.buf.ed.setStatus("removed folder {s}", .{path});
 }
@@ -240,7 +240,7 @@ pub fn autosaveWorkspace(self: *Ui) bool {
         saveSession(self);
         return true;
     }
-    if (self.hl_config) |cfg| if (!cfg.workspace_autosave) return true;
+    if (self.config) |cfg| if (!cfg.workspace_autosave) return true;
     return workspaceSave(self, null);
 }
 
@@ -271,7 +271,7 @@ pub fn workspaceSnapshot(self: *Ui, arena: std.mem.Allocator) !zoe_workspace.Sna
 /// now under `"folders"`, so a session reopened over the same folders
 /// finds what the last one left.
 pub fn sessionPath(self: *Ui) ?[]u8 {
-    const memory: session.Memory = if (self.hl_config) |cfg| cfg.session_memory else .global;
+    const memory: session.Memory = if (self.config) |cfg| cfg.session_memory else .global;
     var folders: [64][]const u8 = undefined;
     const n = @min(self.tree.roots.items.len, folders.len);
     for (self.tree.roots.items[0..n], folders[0..n]) |r, *f| f.* = r.path;
@@ -422,7 +422,7 @@ pub fn replaceFolders(self: *Ui, folders: []const zoe_workspace.Folder) !void {
     // Row indices are about to mean nothing.
     treepane.cancelFind(self);
     treepane.cancelTreeEdit(self);
-    if (self.lsp_pool) |*pool| {
+    if (self.servers.pool) |*pool| {
         // New folders first, so a server never sees an empty workspace.
         for (folders) |f| {
             if (self.tree.rootIndex(f.path) == null) pool.addFolder(f.path, f.name) catch {};
@@ -589,7 +589,7 @@ pub fn applyRatios(self: *Ui, node: *const groups.Node, spec: *const zoe_workspa
 /// `zoe.conf.lua`'s own theme, else the window's. False when `name`
 /// doesn't resolve, in which case the usual choice applies instead.
 pub fn applyWorkspaceTheme(self: *Ui, name: ?[]const u8) bool {
-    const cfg: ?*langconf.Config = if (self.hl_config) |*c| c else null;
+    const cfg: ?*langconf.Config = if (self.config) |*c| c else null;
     const named: ?theming.ThemeChoice = if (name) |n| theming.resolveThemeChoice(cfg, n) else null;
     const found = name == null or named != null;
     theming.setThemeChoice(self, named orelse theming.resolveThemeChoice(cfg, null).?) catch {};

@@ -106,7 +106,7 @@ pub fn highlightBlocks(self: *Ui, doc: *hover_mod.Doc) ![]const []const syntax.S
     @memset(out, &.{});
     if (doc.blocks.len == 0) return out;
 
-    const reg = if (self.grammars) |*g| g else return out;
+    const reg = if (self.langs.grammars) |*g| g else return out;
     const fallback: ?[]const u8 = if (self.buf.doc.hl) |*bh| bh.lang_name else null;
     if (self.hover.hl == null) {
         self.hover.hl = syntax.Highlighter.init(self.alloc, syntax.Theme.fromTheme(&self.th.theme)) catch return out;
@@ -153,7 +153,7 @@ pub fn rect(self: *const Ui, want_rows: usize) Bounds {
 
     // The caret's screen row as last drawn -- not `line - top_line`
     // once lines wrap.
-    const cursor_row = b.row + self.caret_at.row;
+    const cursor_row = b.row + self.paint.caret_at.row;
     // Below if it fits, else above; if neither fits (a two-row pane),
     // below and clipped by the clamp. Above leaves a row for the
     // shadow when there is one to spare, so it doesn't darken the very

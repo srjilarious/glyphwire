@@ -8,12 +8,10 @@
 
 const std = @import("std");
 const homepath = @import("applib").homepath;
-const syntax = @import("applib").syntax;
 const lsp = @import("lsp.zig");
 const diag = @import("diag.zig");
-const hover_mod = @import("hover.zig");
-const buffer_mod = @import("buffer.zig");
 
+const editor = @import("editor.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
 const groupops = @import("groupops.zig");
@@ -30,7 +28,7 @@ const lsp_change_debounce_ms = ui.lsp_change_debounce_ms;
 /// as it was without one.
 pub fn startLsp(self: *Ui, folders: []const Tree.RootSpec, environ: *const std.process.Environ.Map) void {
     lsp.debug = environ.get("GLYPHWIRE_LSP_DEBUG") != null;
-    const cfg = self.hl_config orelse {
+    const cfg = self.config orelse {
         // No config means no server list, and also no grammar registry --
         // so this is the same failure that turns highlighting off.
         std.log.warn("zoe: no config loaded; language servers are off", .{});
@@ -48,11 +46,11 @@ pub fn startLsp(self: *Ui, folders: []const Tree.RootSpec, environ: *const std.p
         // Nothing started. Keep the pool anyway so `:lsp` can list what
         // it looked for and didn't find, but don't reserve the gutter
         // column for marks that will never come.
-        self.lsp_pool = pool;
+        self.servers.pool = pool;
         return;
     }
-    self.lsp_pool = pool;
-    self.signs = true;
+    self.servers.pool = pool;
+    self.servers.signs = true;
 }
 
 /// The grammar name for `slot`'s language (`syntaxglue.languageOf`, so one picked
@@ -61,7 +59,7 @@ pub fn startLsp(self: *Ui, folders: []const Tree.RootSpec, environ: *const std.p
 /// nothing claims the file -- the same answer that turns highlighting
 /// off for it.
 pub fn lspGrammarFor(self: *Ui, slot: *Slot) ?[]const u8 {
-    if (self.grammars == null) return null;
+    if (self.langs.grammars == null) return null;
     if (slot.ed.path == null) return null;
     return syntaxglue.languageOf(self, slot);
 }
@@ -70,7 +68,7 @@ pub fn lspGrammarFor(self: *Ui, slot: *Slot) ?[]const u8 {
 /// A buffer with no path (a scratch one) and a file no server claims are
 /// both simply not announced.
 pub fn lspDidOpen(self: *Ui, slot: *Slot) void {
-    const pool = if (self.lsp_pool) |*p| p else return;
+    const pool = if (self.servers.pool) |*p| p else return;
     if (slot.doc.lsp_opened) return;
     const grammar = lspGrammarFor(self, slot) orelse return;
 
@@ -95,7 +93,7 @@ pub fn lspDidOpen(self: *Ui, slot: *Slot) void {
 /// buffer's marks would otherwise come back with the next file to reuse
 /// the slot.
 pub fn lspDidClose(self: *Ui, slot: *Slot) void {
-    const pool = if (self.lsp_pool) |*p| p else return;
+    const pool = if (self.servers.pool) |*p| p else return;
     if (!slot.doc.lsp_opened) return;
     const grammar = lspGrammarFor(self, slot) orelse return;
 
@@ -105,7 +103,7 @@ pub fn lspDidClose(self: *Ui, slot: *Slot) void {
 
     var it = pool.forLanguage(grammar);
     while (it.next()) |s| s.didClose(uri) catch {};
-    self.diags.clearPath(abs);
+    self.servers.diags.clearPath(abs);
     slot.doc.lsp_opened = false;
 }
 
@@ -113,7 +111,7 @@ pub fn lspDidClose(self: *Ui, slot: *Slot) void {
 /// checks are among them), so this is not redundant with `didChange`.
 /// `slot` is the buffer saved: the focused one, or any of them for `:wa`.
 pub fn lspDidSave(self: *Ui, slot: *Slot) void {
-    const pool = if (self.lsp_pool) |*p| p else return;
+    const pool = if (self.servers.pool) |*p| p else return;
     // A `:w <newname>` makes this a file the servers have never seen;
     // announce it rather than saving under a name they don't know.
     if (!slot.doc.lsp_opened) {
@@ -136,7 +134,7 @@ pub fn lspDidSave(self: *Ui, slot: *Slot) void {
 /// enough: the deadline is what decides when the message goes, not how
 /// often this is called.
 pub fn armLspChange(self: *Ui) void {
-    if (self.lsp_pool == null) return;
+    if (self.servers.pool == null) return;
     if (!self.buf.doc.lsp_opened) return;
     if (self.buf.ed.buf.edits == self.buf.doc.lsp_sent_edits) return;
     if (self.timers.armed(.lsp_change)) return;
@@ -155,7 +153,7 @@ pub fn lspFlushChange(self: *Ui) void {
 /// alone, so only flushing that one disarms it.
 fn lspFlushChangeFor(self: *Ui, slot: *Slot) void {
     if (slot == self.buf) self.timers.disarm(.lsp_change);
-    const pool = if (self.lsp_pool) |*p| p else return;
+    const pool = if (self.servers.pool) |*p| p else return;
     if (!slot.doc.lsp_opened) return;
     if (slot.ed.buf.edits == slot.doc.lsp_sent_edits) return;
 
@@ -179,7 +177,7 @@ fn lspFlushChangeFor(self: *Ui, slot: *Slot) void {
 /// deadline on the awake clock; `Ui.nextDeadline` folds it in with the
 /// timers.
 pub fn lspRequestDeadline(self: *Ui) ?std.Io.Clock.Timestamp {
-    const pool = if (self.lsp_pool) |*p| p else return null;
+    const pool = if (self.servers.pool) |*p| p else return null;
     const req_ms = pool.nextDeadlineMs() orelse return null;
     return .{
         .raw = .fromNanoseconds(@as(i96, req_ms) * std.time.ns_per_ms),
@@ -214,7 +212,7 @@ pub fn invalidateAbs(self: *Ui, slot: *Slot) void {
 /// arriving diagnostic is drawn in the same frame as the keystroke that
 /// happened to wake us.
 pub fn drainLsp(self: *Ui) void {
-    const pool = if (self.lsp_pool) |*p| p else return;
+    const pool = if (self.servers.pool) |*p| p else return;
     while (pool.nextEvent() catch null) |ev| handleLspEvent(self, ev);
     // After the replies, so one that landed just inside its deadline
     // counts as answered rather than timed out.
@@ -240,7 +238,7 @@ pub fn handleLspEvent(self: *Ui, ev: lsp.Event) void {
         .died => |d| {
             // Its marks will never be refreshed again, so they go
             // rather than growing stale on screen.
-            self.diags.clearServer(d.server);
+            self.servers.diags.clearServer(d.server);
             self.buf.ed.setStatus("LSP: {s} exited (:lsp restart)", .{d.server});
             self.status_dirty = true;
             self.buf.full_redraw = true;
@@ -255,7 +253,7 @@ pub fn handleLspEvent(self: *Ui, ev: lsp.Event) void {
 pub fn applyTimeout(self: *Ui, request_id: i64, server: []const u8, kind: lsp.RequestKind) void {
     const slot: *?i64 = switch (kind) {
         .hover => &self.hover.request,
-        .definition => &self.definition_request,
+        .definition => &self.servers.definition_request,
         .completion => &self.completion.request,
         .initialize, .shutdown => return,
     };
@@ -275,7 +273,7 @@ pub fn applyTimeout(self: *Ui, request_id: i64, server: []const u8, kind: lsp.Re
 /// `character` is a byte offset in its line, like every other column in
 /// the editor.
 pub fn applyDiagnostics(self: *Ui, path: []const u8, server: []const u8, items: []lsp.Diagnostic) void {
-    const pool = if (self.lsp_pool) |*p| p else return;
+    const pool = if (self.servers.pool) |*p| p else return;
     const enc = pool.encodingOf(server);
 
     // The buffer this is about, if it is open. A server may publish for
@@ -291,7 +289,7 @@ pub fn applyDiagnostics(self: *Ui, path: []const u8, server: []const u8, items: 
     }
 
     // `publish` copies, so `items` stays the event's to free either way.
-    self.diags.publish(path, server, items) catch return;
+    self.servers.diags.publish(path, server, items) catch return;
 
     // Every visible row may have gained or lost a mark, and the marks
     // live on cells the row painter owns.
@@ -329,7 +327,7 @@ pub fn slotForPath(self: *Ui, abs: []const u8) ?*Slot {
 /// even claims `hover`, and if two did, two popups for one keystroke is
 /// not an improvement.
 pub fn requestLsp(self: *Ui, kind: lsp.RequestKind) void {
-    const pool = if (self.lsp_pool) |*p| p else {
+    const pool = if (self.servers.pool) |*p| p else {
         self.buf.ed.setStatus("LSP: not enabled", .{});
         self.status_dirty = true;
         return;
@@ -366,7 +364,7 @@ pub fn requestLsp(self: *Ui, kind: lsp.RequestKind) void {
         }) catch continue orelse continue;
         switch (kind) {
             .hover => self.hover.request = id,
-            .definition => self.definition_request = id,
+            .definition => self.servers.definition_request = id,
             else => {},
         }
         return;
@@ -386,9 +384,9 @@ pub fn requestLsp(self: *Ui, kind: lsp.RequestKind) void {
 /// A definition reply: jump, recording where we came from so Ctrl+O
 /// comes back.
 pub fn applyDefinition(self: *Ui, request_id: i64, target: ?lsp.Location) void {
-    const want = self.definition_request orelse return;
+    const want = self.servers.definition_request orelse return;
     if (request_id != want) return;
-    self.definition_request = null;
+    self.servers.definition_request = null;
 
     const loc = target orelse {
         self.buf.ed.setStatus("No definition found", .{});
@@ -424,10 +422,10 @@ pub fn stepDiagnostic(self: *Ui, forward: bool) void {
 
     const cursor = self.buf.ed.pos();
     const dir: diag.Direction = if (forward) .next else .prev;
-    const found = self.diags.step(abs, @intCast(cursor.line), @intCast(cursor.col), dir) orelse
+    const found = self.servers.diags.step(abs, @intCast(cursor.line), @intCast(cursor.col), dir) orelse
         // Off the end: wrap. Doing it here rather than in the store
         // keeps `step` honest for callers that shouldn't wrap.
-        (if (forward) self.diags.first(abs) else self.diags.last(abs)) orelse {
+        (if (forward) self.servers.diags.first(abs) else self.servers.diags.last(abs)) orelse {
             self.buf.ed.setStatus("No diagnostics", .{});
             self.status_dirty = true;
             return;
@@ -439,7 +437,7 @@ pub fn stepDiagnostic(self: *Ui, forward: bool) void {
 /// `:lsp` / `:lsp restart`.
 pub fn lspStatus(self: *Ui, arg: ?[]const u8) void {
     self.status_dirty = true;
-    const pool = if (self.lsp_pool) |*p| p else {
+    const pool = if (self.servers.pool) |*p| p else {
         self.buf.ed.setStatus("LSP: disabled in zoe.conf.lua", .{});
         return;
     };
@@ -475,10 +473,10 @@ pub fn lspStatus(self: *Ui, arg: ?[]const u8) void {
 /// manual, because a server that died on a file will die on it again and
 /// a respawn loop is worse than a dead server.
 pub fn restartLsp(self: *Ui) void {
-    if (self.lsp_pool) |*p| p.deinit();
-    self.lsp_pool = null;
-    self.diags.deinit();
-    self.diags = diag.Store.init(self.alloc);
+    if (self.servers.pool) |*p| p.deinit();
+    self.servers.pool = null;
+    self.servers.diags.deinit();
+    self.servers.diags = diag.Store.init(self.alloc);
     for (self.group_list.items) |g| {
         for (g.buffers.items) |slot| slot.doc.lsp_opened = false;
     }
@@ -505,12 +503,12 @@ pub fn diagList(self: *Ui) void {
     self.status_dirty = true;
     const abs = slotAbs(self, self.buf) orelse return;
 
-    const c = self.diags.counts(abs);
+    const c = self.servers.diags.counts(abs);
     if (c.errors == 0 and c.warnings == 0) {
         self.buf.ed.setStatus("No diagnostics", .{});
         return;
     }
-    const first = self.diags.first(abs) orelse return;
+    const first = self.servers.diags.first(abs) orelse return;
     self.buf.ed.setStatus("{d}E {d}W  {d}: {s}: {s}", .{
         c.errors,
         c.warnings,
@@ -519,3 +517,19 @@ pub fn diagList(self: *Ui) void {
         first.message,
     });
 }
+
+/// The language servers, and everything they have said.
+pub const Servers = struct {
+    /// The language servers, and everything they have said. The pool is
+    /// null when `config.lsp.enabled` is false; it exists but holds no
+    /// server when none of the configured binaries is installed, which is
+    /// the ordinary case on a machine with only one toolchain.
+    pool: ?lsp.Pool = null,
+    diags: diag.Store,
+    /// Whether a sign column is reserved in the gutter. Decided once at
+    /// startup from "did any server actually start", and never changed
+    /// after: a gutter that appears the first time a diagnostic arrives
+    /// would reflow every line of the pane under the user's cursor.
+    signs: bool = false,
+    definition_request: ?i64 = null,
+};

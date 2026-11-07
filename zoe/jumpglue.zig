@@ -46,7 +46,7 @@ pub fn startJump(self: *Ui) !bool {
     const opts = render_ui.displayOpts(self);
     var found: std.ArrayList(jump_mod.Target) = .empty;
     defer found.deinit(self.alloc);
-    for (self.row_map.items, 0..) |rv, r| {
+    for (self.paint.row_map.items, 0..) |rv, r| {
         if (rv.pastEnd(buf.lineCount())) continue;
         const text = try buf.lineText(self.alloc, rv.line);
         defer self.alloc.free(text);

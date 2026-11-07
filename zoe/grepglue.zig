@@ -26,7 +26,6 @@ const Ui = ui.Ui;
 const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const pickglue = @import("pickglue.zig");
-const render_ui = @import("render.zig");
 const treepane = @import("treepane.zig");
 
 /// Ctrl+Shift+F, and `:grep` with no pattern: the popup, holding the last
@@ -161,7 +160,7 @@ fn acceptGrep(self: *Ui) !void {
 /// What the preview highlights with.
 pub fn grepHighlighting(self: *Ui) greppopup.Highlighting {
     return .{
-        .registry = if (self.grammars) |*g| g else null,
+        .registry = if (self.langs.grammars) |*g| g else null,
         .langs = syntaxglue.langs(self),
         .theme = syntax.Theme.fromTheme(&self.th.theme),
     };

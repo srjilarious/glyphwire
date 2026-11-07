@@ -153,7 +153,7 @@ pub fn treeKey(self: *Ui, ev: glyphwire.KeyEvent) !void {
 /// nothing to keep in sync. The two are separate keys for that
 /// reason, rather than one governing both panes.
 pub fn treePageRows(self: *const Ui) usize {
-    if (self.hl_config) |cfg| {
+    if (self.config) |cfg| {
         if (cfg.tree_page_lines >= 1) return cfg.tree_page_lines;
     }
     return @max(1, self.tree_bounds.rows -| 1);

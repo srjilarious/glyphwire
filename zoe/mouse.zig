@@ -441,8 +441,8 @@ pub fn foldMarkerAt(self: *Ui, cell: glyphwire.CellPos) ?usize {
     if (cell.col != b.col + render_ui.signWidth(self)) return null;
     render_ui.layoutRows(self) catch return null;
     const r = cell.row - b.row;
-    if (r >= self.row_map.items.len) return null;
-    const rv = self.row_map.items[r];
+    if (r >= self.paint.row_map.items.len) return null;
+    const rv = self.paint.row_map.items[r];
     if (rv.sub > 0 or rv.line >= self.buf.ed.buf.lineCount()) return null;
     return rv.line;
 }
@@ -467,8 +467,8 @@ pub fn cellToBufferByte(self: *Ui, cell: glyphwire.CellPos) usize {
     const screen_row = std.math.clamp(cell.row, b.row, b.row + rows - 1) - b.row;
     const last_line = self.buf.ed.buf.lineCount() - 1;
     render_ui.layoutRows(self) catch return self.buf.ed.buf.lineStart(@min(self.buf.top_line, last_line));
-    var rv: render_ui.RowView = if (screen_row < self.row_map.items.len)
-        self.row_map.items[screen_row]
+    var rv: render_ui.RowView = if (screen_row < self.paint.row_map.items.len)
+        self.paint.row_map.items[screen_row]
     else
         .{ .line = last_line + 1, .sub = 0, .left = self.buf.left_col, .cols = render_ui.textCols(self), .last = true };
     const line = @min(rv.line, last_line);

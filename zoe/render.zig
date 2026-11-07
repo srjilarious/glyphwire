@@ -12,6 +12,7 @@ const glyphwire = @import("glyphwire");
 const ls_icons = @import("applib").icons;
 const editor = @import("editor.zig");
 const display = @import("display.zig");
+const lineedit = @import("applib").lineedit;
 const softwrap = @import("wrap.zig");
 const rowcount = @import("rowcount.zig");
 const search = @import("search.zig");
@@ -19,15 +20,13 @@ const tree_mod = @import("tree.zig");
 const homepath = @import("applib").homepath;
 const syntax = @import("applib").syntax;
 const tabs = @import("tabs.zig");
-const tabstrip = @import("applib").tabstrip;
 const lsp = @import("lsp.zig");
 const selection_diff = @import("selection_diff.zig");
 const diag = @import("diag.zig");
 const fold = @import("fold.zig");
-const hover_mod = @import("hover.zig");
 const buffer_mod = @import("buffer.zig");
-const lineedit = @import("applib").lineedit;
 
+const motion = @import("motion.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
 const hoverui = @import("hoverui.zig");
@@ -191,11 +190,11 @@ pub fn renderGroup(self: *Ui, batch: *glyphwire.client.Client.Batch, g: *Group) 
     const focused_buf = self.buf;
     self.grp = g;
     self.buf = g.slot();
-    self.render_focused = g == focused_grp;
+    self.paint.focused = g == focused_grp;
     defer {
         self.grp = focused_grp;
         self.buf = focused_buf;
-        self.render_focused = true;
+        self.paint.focused = true;
     }
 
     if (g.buffer_dirty) try renderBuffer(self, batch);
@@ -258,7 +257,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // What every screen row shows this frame; all the row painters
     // below read it.
     try layoutRows(self);
-    const row_hash = rowMapHash(self.row_map.items);
+    const row_hash = rowMapHash(self.paint.row_map.items);
 
     // A fresh edit (or the first parse after choosing a language)
     // means the tree is stale. `syncHighlight` reparses -- incremental
@@ -347,7 +346,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             // The caret is drawn as an inverted cell over its row;
             // repaint the row it left (to clear that cell) and the row
             // it's on now, unless the exposed band already covered them.
-            for (self.row_map.items, 0..) |rv, r| {
+            for (self.paint.row_map.items, 0..) |rv, r| {
                 if (rv.line != self.buf.prev_cursor_line and rv.line != cursor.line) continue;
                 if (r >= s.exposed_lo and r < s.exposed_hi) continue;
                 try renderBufferRow(self, batch, r);
@@ -384,11 +383,11 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // that is left to do here is say which cell it belongs on.
     //
     // Only the group with the keyboard has a caret at all.
-    if (self.render_focused) {
+    if (self.paint.focused) {
         if (try caretCell(self, cursor.line)) |at| {
             const row = at.row;
             const col = at.col;
-            self.caret_at = .{ .row = row, .left = at.left };
+            self.paint.caret_at = .{ .row = row, .left = at.left };
             if (self.caretShape() != null) {
                 try batch.setCursor(row, col, .{ .layer = self.grp.buffer_layer });
             } else {
@@ -419,7 +418,7 @@ pub fn renderBuffer(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
 pub fn caretCell(self: *Ui, line: usize) !?struct { row: usize, col: usize, left: usize } {
     const dcol = try cursorDisplayCol(self);
     const cols = textCols(self);
-    for (self.row_map.items, 0..) |rv, r| {
+    for (self.paint.row_map.items, 0..) |rv, r| {
         if (rv.line != line) continue;
         if (dcol < rv.left) continue;
         if (dcol >= rv.left + rv.cols and !rv.last) continue;
@@ -455,7 +454,7 @@ pub fn repaintSelectionChange(
         // is the byte just before the next line's start.
         const first = buf.lineAt(range.start -| 1);
         const last = buf.lineAt(range.end);
-        for (self.row_map.items, 0..) |rv, r| {
+        for (self.paint.row_map.items, 0..) |rv, r| {
             if (rv.line < first or rv.line > last) continue;
             if (rv.line == cursor_line or rv.line == self.buf.prev_cursor_line) continue;
             try renderBufferRow(self, batch, r);
@@ -468,7 +467,7 @@ pub fn repaintSelectionChange(
 /// is already correct; `renderBuffer`'s caret pass draws the block
 /// cursor on top afterwards.
 pub fn repaintCaretRows(self: *Ui, batch: *glyphwire.client.Client.Batch, cursor_line: usize) !void {
-    for (self.row_map.items, 0..) |rv, r| {
+    for (self.paint.row_map.items, 0..) |rv, r| {
         if (rv.line == self.buf.prev_cursor_line or rv.line == cursor_line)
             try renderBufferRow(self, batch, r);
     }
@@ -485,7 +484,7 @@ pub fn repaintCaretRows(self: *Ui, batch: *glyphwire.client.Client.Batch, cursor
 /// is simply too broad to localise.
 pub fn syncHighlight(self: *Ui, h: *syntax.Highlighter) !bool {
     const buf = self.buf.ed.buf;
-    self.hl_dirty_lines.clearRetainingCapacity();
+    self.paint.dirty_lines.clearRetainingCapacity();
     const journal = buf.editsSince(self.buf.doc.hl_mark);
 
     // A whole-buffer parse: the first one, or one an edit journal can't
@@ -519,15 +518,15 @@ pub fn syncHighlight(self: *Ui, h: *syntax.Highlighter) !bool {
     // Read straight out of the gap buffer: no copy per keystroke. The
     // highlighter keeps reading it (predicates, injection parses)
     // until the next edit is replayed onto it, here.
-    self.hl_changed.clearRetainingCapacity();
-    const localized = h.reparseIncremental(buf.textSource(), &self.hl_changed) catch {
+    self.paint.changed.clearRetainingCapacity();
+    const localized = h.reparseIncremental(buf.textSource(), &self.paint.changed) catch {
         self.buf.full_redraw = true;
         return false;
     };
     // Lines whose colours may have moved without their text changing
     // lose their cached spans, on screen or not -- a scroll down to
     // them later must not paint the old colours.
-    for (self.hl_changed.items) |cr| {
+    for (self.paint.changed.items) |cr| {
         const lo = buf.lineAt(cr.start);
         const hi = buf.lineAt(if (cr.end > cr.start) cr.end - 1 else cr.start);
         self.buf.doc.spans.invalidate(self.alloc, lo, hi);
@@ -542,7 +541,7 @@ pub fn syncHighlight(self: *Ui, h: *syntax.Highlighter) !bool {
     for (edits) |e| {
         try addDirtyLine(self, e.start_point.line);
     }
-    for (self.hl_changed.items) |cr| {
+    for (self.paint.changed.items) |cr| {
         const lo = buf.lineAt(cr.start);
         const hi = buf.lineAt(if (cr.end > cr.start) cr.end - 1 else cr.start);
         if (hi -| lo > self.grp.buffer_bounds.rows) {
@@ -551,7 +550,7 @@ pub fn syncHighlight(self: *Ui, h: *syntax.Highlighter) !bool {
         }
         var line = lo;
         while (line <= hi) : (line += 1) try addDirtyLine(self, line);
-        if (self.hl_dirty_lines.items.len > self.grp.buffer_bounds.rows) {
+        if (self.paint.dirty_lines.items.len > self.grp.buffer_bounds.rows) {
             self.buf.full_redraw = true;
             return false;
         }
@@ -612,17 +611,17 @@ pub fn repaintViewsOf(self: *Ui, doc: *const Document) void {
 /// Adds `line` to `hl_dirty_lines` if it isn't already there. The set
 /// stays small (bounded by the pane height), so a linear scan is fine.
 pub fn addDirtyLine(self: *Ui, line: usize) !void {
-    for (self.hl_dirty_lines.items) |existing| {
+    for (self.paint.dirty_lines.items) |existing| {
         if (existing == line) return;
     }
-    try self.hl_dirty_lines.append(self.alloc, line);
+    try self.paint.dirty_lines.append(self.alloc, line);
 }
 
 /// Repaints only the on-screen rows an incremental reparse marked
 /// dirty, plus the caret's old and new rows, leaving every other row
 /// as it was. `renderBuffer`'s caret pass runs afterwards.
 pub fn renderChangedRows(self: *Ui, batch: *glyphwire.client.Client.Batch, cursor_line: usize) !void {
-    for (self.row_map.items, 0..) |rv, r| {
+    for (self.paint.row_map.items, 0..) |rv, r| {
         if (dirtyLineListed(self, rv.line) or rv.line == self.buf.prev_cursor_line or rv.line == cursor_line) {
             try renderBufferRow(self, batch, r);
             // Whether the line above can fold depends on this one's
@@ -633,7 +632,7 @@ pub fn renderChangedRows(self: *Ui, batch: *glyphwire.client.Client.Batch, curso
 }
 
 pub fn dirtyLineListed(self: *const Ui, line: usize) bool {
-    for (self.hl_dirty_lines.items) |existing| {
+    for (self.paint.dirty_lines.items) |existing| {
         if (existing == line) return true;
     }
     return false;
@@ -671,7 +670,7 @@ pub fn foldWidth(self: *const Ui) usize {
 /// every line of the pane sideways while the user was reading it, and
 /// vanish again when the file went clean.
 pub fn signWidth(self: *const Ui) usize {
-    return if (self.signs) 1 else 0;
+    return if (self.servers.signs) 1 else 0;
 }
 
 /// Buffer-text width: the pane less the gutter. Saturates to zero if
@@ -688,7 +687,7 @@ pub fn textCols(self: *const Ui) usize {
 pub fn renderGutterCell(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize) !void {
     const width = gutterWidth(self);
     if (width == 0) return;
-    const rv = self.row_map.items[r];
+    const rv = self.paint.row_map.items[r];
     const line = rv.line;
     const cursor_line = self.buf.ed.pos().line;
     // A wrapped line's continuation rows get a blank gutter, the
@@ -773,13 +772,13 @@ pub const fold_closed_marker = "\u{25b8}"; // ▸
 /// allocation -- the path resolution is the only cost, and it is skipped
 /// entirely when nothing has published anything.
 pub fn diagSeverityForLine(self: *Ui, line: usize) ?lsp.Severity {
-    if (self.lsp_pool == null) return null;
+    if (self.servers.pool == null) return null;
     const abs = lspglue.slotAbs(self, self.buf) orelse return null;
-    return self.diags.worstOnLine(abs, @intCast(line));
+    return self.servers.diags.worstOnLine(abs, @intCast(line));
 }
 
 pub fn renderBufferRow(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize) !void {
-    const rv = self.row_map.items[r];
+    const rv = self.paint.row_map.items[r];
     const line = rv.line;
     const gutter = gutterWidth(self);
     const cols = textCols(self);
@@ -886,7 +885,7 @@ pub fn paintDiagnosticRow(
     rv: RowView,
     text: []const u8,
 ) !void {
-    if (self.lsp_pool == null) return;
+    if (self.servers.pool == null) return;
     const abs = lspglue.slotAbs(self, self.buf) orelse return;
     const line = rv.line;
     const cols = rv.cols;
@@ -894,7 +893,7 @@ pub fn paintDiagnosticRow(
 
     var row: std.ArrayList(diag.Entry) = .empty;
     defer row.deinit(self.alloc);
-    self.diags.onLine(abs, @intCast(line), &row, self.alloc) catch return;
+    self.servers.diags.onLine(abs, @intCast(line), &row, self.alloc) catch return;
     if (row.items.len == 0) return;
 
     const opts = displayOpts(self);
@@ -1096,10 +1095,10 @@ pub fn renderRowSpans(
         // its own rather than paint it plain.
         const h = &self.buf.doc.hl.?;
         const t_spans = self.prof.now();
-        h.lineSpans(self.buf.ed.buf.lineStart(line), self.buf.ed.buf.lineEnd(line), &self.hl_scratch) catch return false;
+        h.lineSpans(self.buf.ed.buf.lineStart(line), self.buf.ed.buf.lineEnd(line), &self.paint.spans) catch return false;
         self.prof.add(.spans, t_spans);
         self.prof.span_lines += 1;
-        break :blk self.hl_scratch.items;
+        break :blk self.paint.spans.items;
     };
     rowSpansImpl(self, batch, r, rv, text, spans) catch return false;
     return true;
@@ -1123,7 +1122,7 @@ pub fn fillSpanCache(self: *Ui) void {
 
     // One past the last line on screen -- fewer than the pane's rows
     // when lines wrap.
-    const map = self.row_map.items;
+    const map = self.paint.row_map.items;
     const last_shown = if (map.len > 0) map[map.len - 1].line else self.buf.top_line;
     const end = @min(last_shown + 1, buf.lineCount());
     var line = self.buf.top_line;
@@ -1148,11 +1147,11 @@ pub fn fillSpanRun(self: *Ui, h: *syntax.Highlighter, lo: usize, hi: usize) !voi
     const t_spans = self.prof.now();
     defer self.prof.add(.spans, t_spans);
     const buf = self.buf.ed.buf;
-    self.hl_lines.clearRetainingCapacity();
-    for (lo..hi) |l| try self.hl_lines.append(self.alloc, .{ .start = buf.lineStart(l), .end = buf.lineEnd(l) });
-    try h.linesSpans(self.hl_lines.items, &self.hl_scratch, &self.hl_bounds);
-    const bounds = self.hl_bounds.items;
-    for (lo..hi, 0..) |l, i| try self.buf.doc.spans.put(self.alloc, l, self.hl_scratch.items[bounds[i]..bounds[i + 1]]);
+    self.paint.lines.clearRetainingCapacity();
+    for (lo..hi) |l| try self.paint.lines.append(self.alloc, .{ .start = buf.lineStart(l), .end = buf.lineEnd(l) });
+    try h.linesSpans(self.paint.lines.items, &self.paint.spans, &self.paint.bounds);
+    const bounds = self.paint.bounds.items;
+    for (lo..hi, 0..) |l, i| try self.buf.doc.spans.put(self.alloc, l, self.paint.spans.items[bounds[i]..bounds[i + 1]]);
     self.prof.span_lines += @intCast(hi - lo);
 }
 
@@ -1313,7 +1312,7 @@ pub const BufLines = struct {
 pub fn layoutRows(self: *Ui) !void {
     try layoutRowMap(
         self.alloc,
-        &self.row_map,
+        &self.paint.row_map,
         BufLines{ .buf = self.buf.ed.buf },
         self.buf.top_line,
         self.buf.top_sub,
@@ -1556,7 +1555,7 @@ pub fn lastWholeLine(self: *Ui, g: *Group) usize {
     }
     layoutRows(self) catch return slot.top_line;
     var last = slot.top_line;
-    for (self.row_map.items) |rv| {
+    for (self.paint.row_map.items) |rv| {
         if (rv.last and rv.line > last) last = rv.line;
     }
     return last;
@@ -1945,7 +1944,7 @@ pub fn renderTabs(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             batch,
             col,
             text.items,
-            if (active and self.render_focused) role(.fg) else role(.fg_dim),
+            if (active and self.paint.focused) role(.fg) else role(.fg_dim),
             bg,
         );
         if (i + 1 < self.grp.strip.spans.items.len) {
@@ -1990,10 +1989,10 @@ pub fn writeStripRun(
 /// cursor, else the worst on its line (see `diag.Store.atCursor` for why
 /// the fallback is there).
 pub fn cursorDiagnostic(self: *Ui) ?diag.Entry {
-    if (self.lsp_pool == null) return null;
+    if (self.servers.pool == null) return null;
     const abs = lspglue.slotAbs(self, self.buf) orelse return null;
     const pos = self.buf.ed.pos();
-    return self.diags.atCursor(abs, @intCast(pos.line), @intCast(pos.col));
+    return self.servers.diags.atCursor(abs, @intCast(pos.line), @intCast(pos.col));
 }
 
 pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
@@ -2436,3 +2435,32 @@ pub fn colorRuns(
     }
     if (at < end) try out.append(alloc, .{ .text = text[at..end], .fg = default_fg });
 }
+
+/// The renderer's working state: scratch lists reused frame to frame,
+/// the row map of whichever group is being drawn, and where the caret
+/// landed.
+pub const Paint = struct {
+    /// False while `renderGroup` is drawing a group that doesn't have the
+    /// keyboard, which then gets no caret.
+    focused: bool = true,
+    /// Reused span buffer for `renderRowSpans` and `fillSpanRun`.
+    spans: std.ArrayList(syntax.Span) = .empty,
+    /// `fillSpanRun`'s line list and per-line bounds into `hl_scratch`.
+    lines: std.ArrayList(syntax.LineRange) = .empty,
+    /// What each screen row of the buffer pane being drawn shows -- see
+    /// `RowView`. Rebuilt by `layoutRows` for whichever group a caller
+    /// is about to paint or hit-test, never read stale.
+    row_map: std.ArrayList(RowView) = .empty,
+    /// Where the focused group's caret was last drawn: its screen row in
+    /// the buffer pane, and the display column that row starts at. The
+    /// hover and completion popups hang off it, which with `wrap` on is
+    /// no longer simply `line - top_line`.
+    caret_at: struct { row: usize = 0, left: usize = 0 } = .{},
+    bounds: std.ArrayList(usize) = .empty,
+    /// Buffer lines an incremental reparse says need repainting for a
+    /// highlighting reason (edited lines plus tree-sitter's changed
+    /// ranges). Filled by `syncHighlight`, consumed by `renderChangedRows`.
+    dirty_lines: std.ArrayList(usize) = .empty,
+    /// Scratch for `Highlighter.reparseIncremental`'s changed-range output.
+    changed: std.ArrayList(syntax.ByteRange) = .empty,
+};
