@@ -40,6 +40,7 @@
 //! what `tests/zoe_tests.zig` leans on.
 
 const std = @import("std");
+const workspaceglue = @import("workspaceglue.zig");
 
 /// VS Code's workspace extension: read, never written.
 pub const extension = ".code-workspace";
@@ -427,7 +428,7 @@ pub const Snapshot = struct {
     folders: []const FolderSpec,
     /// The theme's name, `window` when it follows the window's despite
     /// `zoe.conf.lua` setting one, or null when it is what reopening
-    /// would choose anyway (`Ui.workspaceSnapshot`).
+    /// would choose anyway (`workspaceglue.workspaceSnapshot`).
     theme: ?[]const u8 = null,
     editors: ?*const EditorNode = null,
     sidebar: ?Sidebar = null,

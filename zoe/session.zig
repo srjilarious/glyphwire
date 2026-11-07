@@ -6,7 +6,7 @@
 //! groups with their tabs -- exactly what a `.zoe-workspace` carries
 //! under `sidebar` and `editors`, so the file *is* one, in zoe's state
 //! directory instead of next to a project. Reusing the format means one
-//! parser, one writer and one restore path (`Ui.restoreEditors`) for both.
+//! parser, one writer and one restore path (`workspaceglue.restoreEditors`) for both.
 //!
 //! `zoe.conf.lua`'s `session_memory` picks which file:
 //!
@@ -23,12 +23,13 @@
 //! with a file argument (`zoe foo.zig`), zoe takes only the sidebar from
 //! it and, on the way out, writes the sidebar back over the groups it
 //! found there rather than replacing them with the one file it was asked
-//! to open (`Ui.saveSession`).
+//! to open (`workspaceglue.saveSession`).
 //!
 //! Written where the workspace file would be: `:q`, `:wq` and the window
 //! closing, never `:q!`.
 
 const std = @import("std");
+const workspaceglue = @import("workspaceglue.zig");
 const backup = @import("backup.zig");
 const workspace = @import("workspace.zig");
 

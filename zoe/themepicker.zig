@@ -28,6 +28,7 @@
 //! `tests/zoe_tests.zig` covers the merging without a client.
 
 const std = @import("std");
+const workspaceglue = @import("workspaceglue.zig");
 const themes = @import("applib").theme;
 const palette = @import("applib").palette;
 
@@ -49,7 +50,7 @@ pub const Origin = enum {
 };
 
 /// Where the theme showing comes from, which is also what `:wssave`
-/// makes of it (`Ui.workspaceSnapshot`).
+/// makes of it (`workspaceglue.workspaceSnapshot`).
 pub const Source = enum {
     /// The window's theme, followed as it changes: `:theme window`.
     window,

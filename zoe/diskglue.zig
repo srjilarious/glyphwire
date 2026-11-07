@@ -25,6 +25,7 @@ const hoverui = @import("hoverui.zig");
 const motion = @import("motion.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const workspaceglue = @import("workspaceglue.zig");
 const Slot = ui.Slot;
 const Group = ui.Group;
 const max_file_bytes = ui.max_file_bytes;
@@ -198,7 +199,7 @@ pub fn checkTreeDisk(self: *Ui) !void {
 /// made -- or else on the entry it was on.
 pub fn refreshTree(self: *Ui, onto: ?[]const u8) !void {
     if (onto) |p| try self.tree.reloadOnto(self.io, p) else try self.tree.reload(self.io);
-    try self.treeChanged();
+    try workspaceglue.treeChanged(self);
 }
 
 /// Re-reads `slot`'s file after an outside change, keeping the view:

@@ -28,6 +28,7 @@ const backup = @import("backup.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const workspaceglue = @import("workspaceglue.zig");
 const lspglue = @import("lspglue.zig");
 const Slot = ui.Slot;
 
@@ -56,7 +57,7 @@ fn scopeOf(self: *Ui, buf: []u8) []const u8 {
     var folders: [scope_folders_max][]const u8 = undefined;
     const n = @min(self.tree.roots.items.len, folders.len);
     for (self.tree.roots.items[0..n], 0..) |r, i| folders[i] = r.path;
-    return backup.scopeKey(buf, self.ws_file, folders[0..n]);
+    return backup.scopeKey(buf, self.ws.file, folders[0..n]);
 }
 
 /// A fresh untitled id. Only has to differ from the other untitled
@@ -357,7 +358,7 @@ fn openUntitled(self: *Ui, name: []const u8) !bool {
     slot.doc.backup_edits = slot.ed.buf.edits -% 1;
 
     const g = self.grp;
-    if (g.buffers.items.len == 1 and Ui.isPristineScratch(g.buffers.items[0])) {
+    if (g.buffers.items.len == 1 and workspaceglue.isPristineScratch(g.buffers.items[0])) {
         const scratch = g.buffers.items[0];
         g.buffers.items[0] = slot;
         scratch.deinit(self.alloc);

@@ -17,6 +17,7 @@ const lineedit = @import("applib").lineedit;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const workspaceglue = @import("workspaceglue.zig");
 const diskglue = @import("diskglue.zig");
 const lspglue = @import("lspglue.zig");
 const render_ui = @import("render.zig");
@@ -798,7 +799,7 @@ fn removeTreeEntry(self: *Ui, a: TreeAsk) !void {
     const row = self.tree.cursor;
     try self.tree.reload(self.io);
     self.tree.cursor = @min(row, self.tree.len() -| 1);
-    try self.treeChanged();
+    try workspaceglue.treeChanged(self);
     self.status_dirty = true;
 }
 
