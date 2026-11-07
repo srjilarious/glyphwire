@@ -104,3 +104,57 @@ pub fn followFiresOnlyOnChangeTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectTrue(f.changed(1, 5, 51, 20));
     try testz.expectTrue(f.changed(1, 5, 51, 30));
 }
+
+pub fn stripFollowsTheActiveTabUntilScrolledAwayTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var strip: tabstrip.Strip(Span) = .{};
+    defer strip.deinit(alloc);
+    try strip.spans.appendSlice(alloc, &four);
+    strip.total = four_total;
+
+    // 22 columns: arrows, 20 strip columns between them. The last tab
+    // active scrolls just far enough to show its right end.
+    strip.fit(3, 22);
+    try testz.expectTrue(strip.win.arrows);
+    try testz.expectEqual(strip.scroll, 19);
+
+    // An arrow back keeps its scroll on the next fit: nothing changed.
+    try testz.expectTrue(strip.step(false));
+    try testz.expectEqual(strip.scroll, 10);
+    strip.fit(3, 22);
+    try testz.expectEqual(strip.scroll, 10);
+    // At the start already, a step back does nothing.
+    strip.scroll = 0;
+    try testz.expectFalse(strip.step(false));
+
+    // A new active tab brings it back into view.
+    strip.fit(2, 22);
+    try testz.expectEqual(strip.scroll, 9);
+}
+
+pub fn stripDropColAndHostScrollTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var strip: tabstrip.Strip(Span) = .{};
+    defer strip.deinit(alloc);
+    try strip.spans.appendSlice(alloc, &four);
+    strip.total = four_total;
+    strip.fit(0, 22);
+
+    // The arrows stand for the visible edges; a strip column is itself.
+    try testz.expectEqual(strip.dropCol(0), 0);
+    try testz.expectEqual(strip.dropCol(21), 20);
+    try testz.expectEqual(strip.dropCol(5), 4);
+
+    // The wheel: news once, then the same offset again is not.
+    try testz.expectTrue(strip.hostScrolled(7));
+    try testz.expectEqual(strip.scroll, 7);
+    try testz.expectEqual(strip.pushed[1], 7);
+    try testz.expectFalse(strip.hostScrolled(7));
+
+    // Fits: no arrows; blank space past the last tab is still the strip,
+    // and only a column past the pane is `past`, dropping at the end.
+    strip.fit(0, 60);
+    try testz.expectFalse(strip.win.arrows);
+    try testz.expectEqual(strip.scroll, 0);
+    try testz.expectEqual(strip.dropCol(50), 50);
+    try testz.expectTrue(strip.spotAt(60) == .past);
+    try testz.expectEqual(strip.dropCol(60), four_total);
+}

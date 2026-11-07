@@ -3032,3 +3032,29 @@ pub fn pathCompleteKeepDirsAndMenuTest(_: std.Io, alloc: std.mem.Allocator) !voi
     defer alloc.free(ins);
     try testz.expectEqualStr(ins, "a/");
 }
+
+pub fn displayPathTildeAndLeftCutTest(_: std.Io, _: std.mem.Allocator) !void {
+    const homepath = @import("applib").homepath;
+    var buf: [256]u8 = undefined;
+    try testz.expectEqualStr(homepath.displayPath(&buf, "/home/u/code", "/home/u", 0), "~/code");
+    try testz.expectEqualStr(homepath.displayPath(&buf, "/home/u2/x", "/home/u", 0), "/home/u2/x");
+    try testz.expectEqualStr(homepath.displayPath(&buf, "/srv/data", null, 0), "/srv/data");
+    // Cut from the left, the end kept, behind a one-cell `…`.
+    try testz.expectEqualStr(homepath.displayPath(&buf, "/home/u/code/glyphwire", "/home/u", 10), "\u{2026}glyphwire");
+    try testz.expectEqualStr(homepath.displayPath(&buf, "/home/u/code", "/home/u", 6), "~/code");
+}
+
+pub fn pathFieldResolveTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const cases = [_]struct { typed: []const u8, want: []const u8 }{
+        .{ .typed = "~", .want = "/home/u" },
+        .{ .typed = " ~/code ", .want = "/home/u/code" },
+        .{ .typed = "/etc/../usr", .want = "/usr" },
+        .{ .typed = "sub", .want = "/srv/base/sub" },
+        .{ .typed = "..", .want = "/srv" },
+    };
+    for (cases) |c| {
+        const got = try pathfield.resolve(alloc, "/home/u", "/srv/base", c.typed);
+        defer alloc.free(got);
+        try testz.expectEqualStr(got, c.want);
+    }
+}

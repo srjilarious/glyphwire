@@ -8498,3 +8498,62 @@ pub fn grepSearchRunsRipgrepTest(io: std.Io, alloc: std.mem.Allocator) !void {
     s.cancel();
     try testz.expectFalse(s.running());
 }
+
+pub fn pathCompleterFillsSharedPrefixThenListsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try ScanScratch.init(io, alloc, "completer");
+    defer s.deinit();
+    try s.file("source/a.zig", "");
+    try s.file("sources/b.zig", "");
+    try s.file("setup.py", "");
+
+    var line = try @import("applib").LineEdit.init(alloc, "e so");
+    defer line.deinit(alloc);
+    var c: pathcomplete.Completer = .{};
+    defer c.deinit();
+
+    // Two matches sharing `source`: the line grows to it and the
+    // dropdown opens on both.
+    const seg: pathcomplete.Segment = .{ .seg_start = 2, .dir = s.path, .prefix = "so", .dirs_only = false };
+    try testz.expectTrue(try c.complete(alloc, io, &line, seg));
+    try testz.expectEqualStr(line.text(), "e source");
+    try testz.expectTrue(c.isOpen());
+    try testz.expectTrue(c.changed);
+    try testz.expectEqual(c.menu.?.count(), 2);
+
+    // Enter takes the pick, a directory, with its `/`.
+    try testz.expectEqual(try c.accept(alloc, &line), true);
+    try testz.expectEqualStr(line.text(), "e source/");
+    try testz.expectFalse(c.isOpen());
+}
+
+pub fn pathCompleterOneMatchAndResyncTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try ScanScratch.init(io, alloc, "completer1");
+    defer s.deinit();
+    try s.file("setup.py", "");
+    try s.file("src/a.zig", "");
+    try s.file("scripts/b.sh", "");
+
+    var line = try @import("applib").LineEdit.init(alloc, "cd se");
+    defer line.deinit(alloc);
+    var c: pathcomplete.Completer = .{};
+    defer c.deinit();
+
+    // Only directories: `setup.py` doesn't count, so nothing matches.
+    try testz.expectFalse(try c.complete(alloc, io, &line, .{ .seg_start = 3, .dir = s.path, .prefix = "se", .dirs_only = true }));
+    try testz.expectFalse(c.isOpen());
+
+    // `s` lists both directories without changing the line (they share
+    // nothing past it); narrowing to `sr` re-lists one, then no segment
+    // closes it.
+    try line.setText(alloc, "cd s");
+    try testz.expectFalse(try c.complete(alloc, io, &line, .{ .seg_start = 3, .dir = s.path, .prefix = "s", .dirs_only = true }));
+    try testz.expectEqual(c.menu.?.count(), 2);
+    try c.resync(alloc, io, .{ .seg_start = 3, .dir = s.path, .prefix = "sr", .dirs_only = true });
+    try testz.expectEqual(c.menu.?.count(), 1);
+    try c.resync(alloc, io, null);
+    try testz.expectFalse(c.isOpen());
+
+    // One match is filled in outright.
+    try testz.expectTrue(try c.complete(alloc, io, &line, .{ .seg_start = 3, .dir = s.path, .prefix = "sc", .dirs_only = true }));
+    try testz.expectEqualStr(line.text(), "cd scripts/");
+}
