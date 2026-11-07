@@ -161,7 +161,7 @@ pub fn decide(backed: ?diskwatch.Stamp, current: ?diskwatch.Stamp) Recovery {
     return if (b.eql(c)) .restore else .ask;
 }
 
-fn hash(bytes: []const u8) u64 {
+pub fn hash(bytes: []const u8) u64 {
     return std.hash.Wyhash.hash(0, bytes);
 }
 

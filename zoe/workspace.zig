@@ -22,7 +22,10 @@
 //!   overrides zoe's usual choice (`zoe.conf.lua`'s `theme`, else the
 //!   window's). `"window"` there means the window's theme even when
 //!   `zoe.conf.lua` sets one. zoe owns every key in it, so writing it
-//!   back loses nothing but hand-added comments.
+//!   back loses nothing but hand-added comments. It also keeps the
+//!   sidebar (`"sidebar": {"width": 34, "visible": false}`) and the
+//!   editor groups (`editors`, below). zoe keeps a file of this format
+//!   for sessions with no workspace of their own too (`zoe/session.zig`).
 //!
 //! VS Code writes and accepts JSONC -- `//` and `/* */` comments, and a
 //! trailing comma before `]` or `}` -- which `std.json` rejects, so
@@ -77,6 +80,9 @@ pub const Workspace = struct {
     /// with their tabs. Null when the file had none (and always for VS
     /// Code's format), which opens the usual single empty group.
     editors: ?Editors = null,
+    /// A `.zoe-workspace`'s `sidebar`. Null when the file had none, which
+    /// leaves the sidebar at zoe's default width, shown.
+    sidebar: ?Sidebar = null,
 
     pub fn deinit(self: *Workspace) void {
         for (self.folders.items) |f| freeFolder(self.alloc, f);
@@ -159,6 +165,31 @@ pub const EditorSplit = struct {
 };
 
 pub const min_ratio: f32 = 0.05;
+
+/// The sidebar as a session left it.
+pub const Sidebar = struct {
+    /// Its width in cells, kept inside `min_sidebar_cols ..
+    /// max_sidebar_cols`. Remembered while hidden too, so showing it
+    /// again brings back the dragged width.
+    width: u16 = default_sidebar_cols,
+    visible: bool = true,
+};
+
+/// Narrower than this and the band can't be told from the divider; wider
+/// than this is a file someone typed by hand.
+pub const min_sidebar_cols: u16 = 4;
+pub const max_sidebar_cols: u16 = 500;
+/// What zoe opens the sidebar at with nothing remembered.
+pub const default_sidebar_cols: u16 = 28;
+
+pub fn clampSidebarCols(cols: i64) u16 {
+    return @intCast(std.math.clamp(cols, min_sidebar_cols, max_sidebar_cols));
+}
+
+const SidebarShape = struct {
+    width: ?i64 = null,
+    visible: ?bool = null,
+};
 
 /// A parsed `editors` tree and the arena that owns every node and path
 /// in it.
@@ -323,6 +354,7 @@ const ZoeShapeIn = struct {
     folders: []const FolderShape = &.{},
     theme: ?[]const u8 = null,
     editors: ?std.json.Value = null,
+    sidebar: ?SidebarShape = null,
 };
 
 /// A `.zoe-workspace` as written.
@@ -330,6 +362,7 @@ const ZoeShapeOut = struct {
     version: u32,
     folders: []const FolderShape,
     theme: ?[]const u8,
+    sidebar: ?Sidebar,
     editors: ?*const EditorShapeOut,
 };
 
@@ -356,6 +389,12 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8, base_dir: []const u8, f
             try addFolders(&ws, base_dir, parsed.value.folders);
             if (parsed.value.theme) |t| {
                 if (t.len > 0) ws.theme = try alloc.dupe(u8, t);
+            }
+            if (parsed.value.sidebar) |sb| {
+                ws.sidebar = .{
+                    .width = if (sb.width) |w| clampSidebarCols(w) else default_sidebar_cols,
+                    .visible = sb.visible orelse true,
+                };
             }
             if (parsed.value.editors) |v| {
                 var arena = std.heap.ArenaAllocator.init(alloc);
@@ -391,6 +430,7 @@ pub const Snapshot = struct {
     /// would choose anyway (`Ui.workspaceSnapshot`).
     theme: ?[]const u8 = null,
     editors: ?*const EditorNode = null,
+    sidebar: ?Sidebar = null,
 };
 
 /// The `.zoe-workspace` text for `snap`, for a file in `file_dir`
@@ -401,7 +441,8 @@ pub const Snapshot = struct {
 /// absolute, since `../../../usr/src` says less than `/usr/src` and
 /// breaks as soon as the file moves anyway. A `name` is written only
 /// when it isn't the folder's last component, which is what reading it
-/// back would default to. A null `theme` or `editors` leaves the key out.
+/// back would default to. A null `theme`, `sidebar` or `editors` leaves
+/// the key out.
 pub fn serialize(alloc: std.mem.Allocator, file_dir: []const u8, snap: Snapshot) ![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -418,6 +459,7 @@ pub fn serialize(alloc: std.mem.Allocator, file_dir: []const u8, snap: Snapshot)
         .version = format_version,
         .folders = out_folders,
         .theme = snap.theme,
+        .sidebar = if (snap.sidebar) |sb| .{ .width = clampSidebarCols(sb.width), .visible = sb.visible } else null,
         .editors = if (snap.editors) |e| try editorShape(arena, file_dir, e) else null,
     };
     const json = try std.json.Stringify.valueAlloc(arena, shape, .{

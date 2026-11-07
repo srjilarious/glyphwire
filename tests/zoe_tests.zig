@@ -6687,6 +6687,117 @@ pub fn workspaceSerializeLeavesOutAFollowedThemeTest(_: std.Io, alloc: std.mem.A
     try testz.expectTrue(ws.theme == null);
 }
 
+pub fn workspaceSidebarRoundTripsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const text = try workspace.serialize(alloc, "/p", .{
+        .folders = &.{.{ .path = "/p", .name = "p" }},
+        .sidebar = .{ .width = 41, .visible = false },
+    });
+    defer alloc.free(text);
+    var ws = try workspace.parse(alloc, text, "/p", .zoe);
+    defer ws.deinit();
+    try testz.expectEqual(ws.sidebar.?.width, 41);
+    try testz.expectFalse(ws.sidebar.?.visible);
+}
+
+pub fn workspaceSidebarIsClampedAndOptionalTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    {
+        // A file from before the key existed leaves the default alone.
+        var ws = try workspace.parse(alloc, "{\"folders\": [{\"path\": \".\"}]}", "/p", .zoe);
+        defer ws.deinit();
+        try testz.expectTrue(ws.sidebar == null);
+    }
+    {
+        var ws = try workspace.parse(alloc, "{\"folders\": [{\"path\": \".\"}], \"sidebar\": {\"width\": -3}}", "/p", .zoe);
+        defer ws.deinit();
+        try testz.expectEqual(ws.sidebar.?.width, workspace.min_sidebar_cols);
+        try testz.expectTrue(ws.sidebar.?.visible);
+    }
+    {
+        var ws = try workspace.parse(alloc, "{\"folders\": [{\"path\": \".\"}], \"sidebar\": {\"width\": 99999}}", "/p", .zoe);
+        defer ws.deinit();
+        try testz.expectEqual(ws.sidebar.?.width, workspace.max_sidebar_cols);
+    }
+    {
+        var ws = try workspace.parse(alloc, "{\"folders\": [{\"path\": \".\"}], \"sidebar\": {\"visible\": false}}", "/p", .zoe);
+        defer ws.deinit();
+        try testz.expectEqual(ws.sidebar.?.width, workspace.default_sidebar_cols);
+        try testz.expectFalse(ws.sidebar.?.visible);
+    }
+}
+
+const session = zoe.session;
+
+pub fn sessionMemoryDefaultsToGlobalTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    {
+        var cfg = try parseConf(alloc, "config = {}");
+        defer cfg.deinit();
+        try testz.expectTrue(cfg.session_memory == .global);
+    }
+    {
+        var cfg = try parseConf(alloc, "config = { session_memory = \"folders\" }");
+        defer cfg.deinit();
+        try testz.expectTrue(cfg.session_memory == .folders);
+    }
+    {
+        var cfg = try parseConf(alloc, "config = { session_memory = \"off\" }");
+        defer cfg.deinit();
+        try testz.expectTrue(cfg.session_memory == .off);
+    }
+}
+
+pub fn sessionPathPerModeTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const dir = "/state/glyphwire/zoe";
+    try testz.expectTrue((try session.pathIn(alloc, dir, .off, &.{"/a"})) == null);
+
+    // Global ignores the folders.
+    const g1 = (try session.pathIn(alloc, dir, .global, &.{"/a"})).?;
+    defer alloc.free(g1);
+    const g2 = (try session.pathIn(alloc, dir, .global, &.{"/b"})).?;
+    defer alloc.free(g2);
+    try testz.expectEqualStr(g1, "/state/glyphwire/zoe/session.zoe-workspace");
+    try testz.expectEqualStr(g1, g2);
+
+    // Per folder set: the same set maps to the same file, another set to
+    // another, each a .zoe-workspace under sessions/.
+    const f1 = (try session.pathIn(alloc, dir, .folders, &.{"/a"})).?;
+    defer alloc.free(f1);
+    const f1again = (try session.pathIn(alloc, dir, .folders, &.{"/a"})).?;
+    defer alloc.free(f1again);
+    const f2 = (try session.pathIn(alloc, dir, .folders, &.{ "/a", "/b" })).?;
+    defer alloc.free(f2);
+    try testz.expectEqualStr(f1, f1again);
+    try testz.expectFalse(std.mem.eql(u8, f1, f2));
+    try testz.expectTrue(std.mem.startsWith(u8, f1, "/state/glyphwire/zoe/sessions/"));
+    try testz.expectTrue(std.mem.endsWith(u8, f1, ".zoe-workspace"));
+}
+
+pub fn sessionSaveAndLoadRoundTripsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var scratch = try ScanScratch.init(io, alloc, "session-file");
+    defer scratch.deinit();
+    // `sessions/` doesn't exist yet: `save` makes it.
+    const path = (try session.pathIn(alloc, scratch.path, .folders, &.{"/home/me/proj"})).?;
+    defer alloc.free(path);
+    try testz.expectTrue(session.load(alloc, io, path) == null);
+
+    const left: workspace.EditorNode = .{ .group = .{ .files = &.{"/home/me/proj/a.zig"} } };
+    const right: workspace.EditorNode = .{ .group = .{ .files = &.{"/home/me/proj/b.zig"}, .focused = true } };
+    const root: workspace.EditorNode = .{ .split = .{ .orientation = .vertical, .ratio = 0.3, .first = &left, .second = &right } };
+    try session.save(alloc, io, path, .{
+        .folders = &.{.{ .path = "/home/me/proj", .name = "proj" }},
+        .editors = &root,
+        .sidebar = .{ .width = 33, .visible = true },
+    });
+
+    var ws = session.load(alloc, io, path).?;
+    defer ws.deinit();
+    try testz.expectEqual(ws.sidebar.?.width, 33);
+    const s = ws.editors.?.root.split;
+    try testz.expectTrue(@abs(s.ratio - 0.3) < 0.001);
+    // Absolute file paths survive the file living in the state directory.
+    try testz.expectEqualStr(s.first.group.files[0], "/home/me/proj/a.zig");
+    try testz.expectEqualStr(s.second.group.files[0], "/home/me/proj/b.zig");
+}
+
 /// Two scratch folders, `one` holding `src/a.zig` and `two` holding
 /// `b.txt`, as roots of one tree.
 const TwoRoots = struct {

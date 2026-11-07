@@ -81,6 +81,10 @@ pub fn main(init: std.process.Init) !void {
         \\opened from or last saved to); :wsopen <file> switches to another.
         \\That .zoe-workspace is rewritten on :q, :wq and the window closing
         \\(not :q!); workspace_autosave = false in zoe.conf.lua turns it off.
+        \\Without one, zoe remembers the sidebar and the splits with their
+        \\tabs under $XDG_STATE_HOME/glyphwire/zoe at the same moments:
+        \\session_memory = "global" (default), "folders" or "off". zoe <file>
+        \\opens just that file and keeps only the sidebar.
         \\
         \\Every modified buffer is backed up about a second behind your typing
         \\to $XDG_STATE_HOME/glyphwire/zoe/backups (not beside the file), so :q
@@ -473,6 +477,7 @@ fn runUi(
         .file = ws_file,
         .theme = if (ws) |w| w.theme else null,
         .editors = if (ws) |w| (if (w.editors) |e| e.root else null) else null,
+        .sidebar = if (ws) |w| w.sidebar else null,
     }, environ);
     defer ui.deinit();
     if (server) |srv| ui.attachRemote(srv);

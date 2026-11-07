@@ -11,7 +11,8 @@
 //! the editor's display options (`page_lines`, `line_numbers`,
 //! `tab_width`, `expand_tab`, `show_whitespace`, `wrap`,
 //! `auto_indent`, `auto_close`, `fold_column`, `start_mode`,
-//! `tab_tooltip_delay_ms`), `workspace_autosave`, `backups`, `file_watch` and
+//! `tab_tooltip_delay_ms`), `workspace_autosave`, `session_memory`,
+//! `backups`, `file_watch` and
 //! `unignore`.
 //! With no file present
 //! zoe runs on the built-in languages, the `default` theme, injection
@@ -35,6 +36,7 @@ const editor = @import("editor.zig");
 const lsp = @import("lsp.zig");
 const diskwatch = @import("diskwatch.zig");
 const fileformat = @import("fileformat.zig");
+const session = @import("session.zig");
 
 const Lua = luaconf.Lua;
 
@@ -256,6 +258,11 @@ pub const Config = struct {
     /// `.zoe-workspace` on the way out (`:q`, `:wq`, the window closing;
     /// never `:q!`). Default true.
     workspace_autosave: bool = true,
+    /// `config.session_memory` -- where a session with no `.zoe-workspace`
+    /// remembers its sidebar and editor groups: `"global"` (the default,
+    /// one file for every plain session), `"folders"` (one per set of
+    /// sidebar folders) or `"off"`. See `zoe/session.zig`.
+    session_memory: session.Memory = .global,
     /// `config.backups` -- keep a copy of every modified buffer under
     /// `$XDG_STATE_HOME/glyphwire/zoe/backups` and put it back when the
     /// file is next opened, which also lets `:q` quit with unsaved
@@ -420,6 +427,7 @@ const Apply = struct {
         if (conf.enumValue(lua, StartMode, "start_mode")) |v| cfg.start_mode = v;
         if (conf.number(lua, f64, "tab_tooltip_delay_ms", delay)) |v| cfg.tab_tooltip_delay_ms = v;
         if (conf.boolean(lua, "workspace_autosave")) |v| cfg.workspace_autosave = v;
+        if (conf.enumValue(lua, session.Memory, "session_memory")) |v| cfg.session_memory = v;
         if (conf.boolean(lua, "backups")) |v| cfg.backups = v;
         if (conf.enumValue(lua, shellpanel.Position, "shell_position")) |v| cfg.shell_position = v;
         if (conf.uint(lua, u8, "shell_float_percent", float_percent)) |v| cfg.shell_float_percent = v;

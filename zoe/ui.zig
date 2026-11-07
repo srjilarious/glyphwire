@@ -83,6 +83,7 @@ const tabs = @import("tabs.zig");
 const groups = @import("groups.zig");
 const lsp = @import("lsp.zig");
 const zoe_workspace = @import("workspace.zig");
+const session = @import("session.zig");
 const hangup = @import("hangup.zig");
 const remote = @import("remote.zig");
 const askRecover = @import("backupglue.zig").askRecover;
@@ -126,9 +127,6 @@ const completionui = @import("completionui.zig");
 const cmdline = @import("cmdline.zig");
 const render_ui = @import("render.zig");
 pub const Color = glyphwire.Color;
-
-/// Cells the tree pane occupies until a divider drag says otherwise.
-const default_tree_cols: usize = 28;
 
 /// The most editor groups the directional search looks at. Far more
 /// than fit on a screen; past it, Ctrl+hjkl just can't reach the extras.
@@ -585,6 +583,8 @@ pub const WorkspaceStart = struct {
     theme: ?[]const u8 = null,
     /// The editor groups and tabs to bring back.
     editors: ?*const zoe_workspace.EditorNode = null,
+    /// The sidebar's width and visibility to start with.
+    sidebar: ?zoe_workspace.Sidebar = null,
 };
 
 /// Which way a Ctrl+direction chord moves the focus.
@@ -1167,6 +1167,16 @@ pub const Ui = struct {
 
     focus: Focus = .buffer,
     tree_visible: bool = true,
+    /// The sidebar's width in cells, as last read back from the host
+    /// (`syncTreeCols`) or restored from a workspace or session file.
+    /// Kept while the sidebar is hidden, so Ctrl+B brings it back at the
+    /// width it was dragged to rather than the default.
+    tree_cols: u16 = zoe_workspace.default_sidebar_cols,
+    /// Whether this session's editor groups are its session file's to
+    /// write (`zoe/session.zig`). False when it was started on a file,
+    /// which leaves the groups saved there alone and updates only the
+    /// sidebar.
+    session_layout: bool = true,
     /// Per-pane redraw flags, set by whatever changed that pane's
     /// contents and cleared by `render`. Split three ways because a
     /// keystroke on the `:` line only touches the status row -- redrawing
@@ -1335,7 +1345,7 @@ pub const Ui = struct {
 
         // Content sizes are provisional: every `layout` notification
         // resizes them to match the panes they landed in.
-        const tree_layer = try client.createLayer(default_tree_cols, size.rows, 0);
+        const tree_layer = try client.createLayer(zoe_workspace.default_sidebar_cols, size.rows, 0);
         // The first editor group; `:vsplit` / `:split` add more.
         const first_group = try makeGroup(alloc, client, 1, size);
         errdefer alloc.destroy(first_group);
@@ -1517,6 +1527,36 @@ pub const Ui = struct {
         // times over.
         if (target == .directory or target == .workspace) self.focus = .tree;
 
+        // A session with no `.zoe-workspace` of its own remembers itself
+        // in zoe's state directory instead (`zoe/session.zig`). Started on
+        // a file, only the sidebar comes from there: `zoe foo.zig` asks
+        // for that file, not for whatever was open last time.
+        var remembered: ?zoe_workspace.Workspace = null;
+        defer if (remembered) |*r| r.deinit();
+        if (start.file == null) {
+            self.session_layout = target != .file;
+            if (self.sessionPath()) |p| {
+                defer alloc.free(p);
+                remembered = session.load(alloc, io, p);
+            }
+        }
+        const sidebar = start.sidebar orelse if (remembered) |r| r.sidebar else null;
+        if (sidebar) |sb| {
+            self.tree_cols = sb.width;
+            self.tree_visible = sb.visible;
+        }
+        if (!self.tree_visible) {
+            // As `setTreeVisible` hides it, minus the redraws nothing
+            // has drawn yet.
+            client.setLayerVisible(tree_layer, false) catch {};
+            if (self.focus == .tree) self.focus = .buffer;
+        }
+        const editors: ?*const zoe_workspace.EditorNode = start.editors orelse blk: {
+            if (!self.session_layout) break :blk null;
+            const r = remembered orelse break :blk null;
+            break :blk if (r.editors) |e| e.root else null;
+        };
+
         try self.applySplitChildren();
         try client.setSplitChildren(root_split, &.{
             glyphwire.SplitChildInput.splitWeighted(pane_split, 1),
@@ -1526,10 +1566,11 @@ pub const Ui = struct {
         });
         try client.setRootSplit(root_split);
 
-        // A saved workspace's groups and tabs, once the first group is on
-        // screen to grow them from. Best-effort: a layout that can't be
-        // rebuilt still leaves a working editor over the right folders.
-        if (start.editors) |e| self.restoreEditors(e) catch |err| {
+        // A saved workspace's (or session's) groups and tabs, once the
+        // first group is on screen to grow them from. Best-effort: a
+        // layout that can't be rebuilt still leaves a working editor over
+        // the right folders.
+        if (editors) |e| self.restoreEditors(e) catch |err| {
             self.buf.ed.setStatus("E: couldn't restore the workspace's editors ({t})", .{err});
         };
         // Untitled buffers left behind by the last session over these
@@ -2063,6 +2104,20 @@ pub const Ui = struct {
         self.alloc.destroy(self);
     }
 
+    /// Reads the sidebar's width back into `tree_cols`: a divider drag
+    /// changes the host's `fixed` cells without telling zoe. A no-op
+    /// while the sidebar is hidden (it has no slot to read), and on a
+    /// failed read, which keeps the last width known.
+    pub fn syncTreeCols(self: *Ui) void {
+        if (!self.tree_visible) return;
+        var state = self.client.getSplit(self.pane_split) catch return;
+        defer state.deinit();
+        const children = state.value().children;
+        if (children.len == 0) return;
+        const cols = children[0].fixed orelse return;
+        self.tree_cols = zoe_workspace.clampSidebarCols(@intCast(@min(cols, zoe_workspace.max_sidebar_cols)));
+    }
+
     /// The row split's children -- just the buffer when the tree is
     /// hidden. Toggling the sidebar rebuilds this rather than hiding the
     /// layer, so the buffer actually reclaims the columns instead of
@@ -2071,7 +2126,7 @@ pub const Ui = struct {
         const editors = self.editorsChild();
         if (self.tree_visible) {
             try self.client.setSplitChildren(self.pane_split, &.{
-                glyphwire.SplitChildInput.layerFixed(self.tree_layer, default_tree_cols),
+                glyphwire.SplitChildInput.layerFixed(self.tree_layer, self.tree_cols),
                 editors,
             });
         } else {
@@ -3467,6 +3522,8 @@ pub const Ui = struct {
 
     /// Shows or hides the sidebar, leaving the keyboard to the caller.
     pub fn setTreeVisible(self: *Ui, visible: bool) !void {
+        // The width it was dragged to, before the split forgets it.
+        self.syncTreeCols();
         self.tree_visible = visible;
         // Dropping the layer from the split reclaims its columns but
         // leaves the layer itself mapped, and the host draws every mapped
@@ -4411,7 +4468,10 @@ pub const Ui = struct {
     /// False when the write failed, which `:q` takes as a reason to stay;
     /// `:q!` doesn't ask.
     pub fn autosaveWorkspace(self: *Ui) bool {
-        if (self.ws_file == null) return true;
+        if (self.ws_file == null) {
+            self.saveSession();
+            return true;
+        }
         if (self.hl_config) |cfg| if (!cfg.workspace_autosave) return true;
         return self.workspaceSave(null);
     }
@@ -4421,7 +4481,9 @@ pub const Ui = struct {
     pub fn workspaceSnapshot(self: *Ui, arena: std.mem.Allocator) !zoe_workspace.Snapshot {
         const folders = try arena.alloc(zoe_workspace.FolderSpec, self.tree.roots.items.len);
         for (self.tree.roots.items, folders) |r, *f| f.* = .{ .path = r.path, .name = r.name };
+        self.syncTreeCols();
         return .{
+            .sidebar = .{ .width = self.tree_cols, .visible = self.tree_visible },
             .folders = folders,
             .theme = switch (self.theme_source) {
                 .named => self.th.name(),
@@ -4433,6 +4495,42 @@ pub const Ui = struct {
             },
             .editors = try self.snapshotNode(arena, self.layout.root),
         };
+    }
+
+    /// Where this session remembers itself when it has no `.zoe-workspace`
+    /// (`zoe/session.zig`), owned, or null with `session_memory = "off"`
+    /// or no state directory. Keyed by the sidebar's folders as they are
+    /// now under `"folders"`, so a session reopened over the same folders
+    /// finds what the last one left.
+    pub fn sessionPath(self: *Ui) ?[]u8 {
+        const memory: session.Memory = if (self.hl_config) |cfg| cfg.session_memory else .global;
+        var folders: [64][]const u8 = undefined;
+        const n = @min(self.tree.roots.items.len, folders.len);
+        for (self.tree.roots.items[0..n], folders[0..n]) |r, *f| f.* = r.path;
+        return session.filePath(self.alloc, self.environ, memory, folders[0..n]) catch null;
+    }
+
+    /// Writes the session file on the way out of a session with no
+    /// `.zoe-workspace`: the sidebar, and the editor groups unless it was
+    /// started on a file (`session_layout`), in which case the groups
+    /// already in the file are written back unchanged. The theme is left
+    /// out: a plain session's comes from `zoe.conf.lua` or the window.
+    /// Best-effort and silent, since this is a convenience and never a
+    /// reason for `:q` to stay.
+    pub fn saveSession(self: *Ui) void {
+        const path = self.sessionPath() orelse return;
+        defer self.alloc.free(path);
+        var arena_state = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena_state.deinit();
+        var snap = self.workspaceSnapshot(arena_state.allocator()) catch return;
+        snap.theme = null;
+        var previous: ?zoe_workspace.Workspace = null;
+        defer if (previous) |*p| p.deinit();
+        if (!self.session_layout) {
+            previous = session.load(self.alloc, self.io, path);
+            snap.editors = if (previous) |p| (if (p.editors) |e| e.root else null) else null;
+        }
+        session.save(self.alloc, self.io, path, snap) catch {};
     }
 
     pub fn snapshotNode(self: *Ui, arena: std.mem.Allocator, node: *const groups.Node) !*const zoe_workspace.EditorNode {
@@ -4517,6 +4615,17 @@ pub const Ui = struct {
             restore_err = err;
         };
         const theme_found = self.applyWorkspaceTheme(ws.theme);
+        if (ws.sidebar) |sb| {
+            // Read the current width first so `setTreeVisible`'s own
+            // read-back can't overwrite the workspace's.
+            self.syncTreeCols();
+            if (self.focus == .tree and !sb.visible) self.setFocus(.buffer);
+            self.tree_visible = sb.visible;
+            self.tree_cols = sb.width;
+            self.client.setLayerVisible(self.tree_layer, sb.visible) catch {};
+            try self.applySplitChildren();
+            self.markTreeDirty(.full);
+        }
 
         if (!theme_found) {
             self.buf.ed.setStatus("E185: Cannot find color scheme '{s}' (workspace theme ignored)", .{ws.theme.?});

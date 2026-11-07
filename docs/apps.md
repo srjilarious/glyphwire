@@ -72,8 +72,10 @@ A modal text editor: vim's grammar with VS Code's keys alongside it.
   workspace or several folders always start a new one.
 - **Workspaces.** Several directories, a `.zoe-workspace` or a VS Code
   `.code-workspace` open as one session with a sidebar section per folder.
-  `:wssave` / `:wsopen` keep the folders, split tree, tabs, focus and
-  theme.
+  `:wssave` / `:wsopen` keep the folders, split tree, tabs, focus,
+  sidebar and theme. A session without a workspace file remembers its
+  split tree, tabs and sidebar too (`session_memory`: one shared memory,
+  per folder set, or off).
 
 ### Finding things
 

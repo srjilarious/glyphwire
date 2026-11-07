@@ -449,7 +449,8 @@ folder.
 - **`.zoe-workspace` files** are zoe's own. `:wssave [file]` writes one:
   the folders, the editor groups (how they are split and in what
   proportions), each group's open files and shown tab, which group has
-  the keyboard, and the theme if one was picked by name (`:theme <name>`,
+  the keyboard, the sidebar's width and whether it is shown (`"sidebar":
+  {"width": 34, "visible": false}`), and the theme if one was picked by name (`:theme <name>`,
   `:themes`, or the workspace's own). A theme that is what zoe would
   pick anyway (`zoe.conf.lua`'s, or the window's when the config sets
   none) is left out, so the file goes on following it; following the
@@ -467,6 +468,17 @@ folder.
   write it back, the same as a bare `:wssave`. `:q!` leaves it alone. If
   the write fails, `:q` stays put with the error; `:q!` still quits.
   `workspace_autosave = false` in `zoe.conf.lua` turns this off.
+- **Session memory without a workspace file**: a plain `zoe`, `zoe dir`,
+  several folders or a `.code-workspace` remember the sidebar and the
+  editor groups (splits, proportions, tabs, focus) in a `.zoe-workspace`
+  of their own under `$XDG_STATE_HOME/glyphwire/zoe`, written at the same
+  moments as the auto-save above (never on `:q!`). `zoe.conf.lua`'s
+  `session_memory` picks the file: `"global"` (the default) shares one
+  `session.zoe-workspace` between every such session, `"folders"` keeps
+  `sessions/<hash>.zoe-workspace` per set of sidebar folders, `"off"`
+  remembers nothing. Started on a file (`zoe foo.zig`), zoe opens just
+  that file: it takes only the sidebar from the memory and leaves the
+  remembered groups as they were.
 - **`.code-workspace` files** (VS Code's) are read, never written: only
   the `folders` list (`path`, relative to the file, and optional `name`)
   is used. Comments and trailing commas are fine; `settings` and the

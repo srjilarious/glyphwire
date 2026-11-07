@@ -231,6 +231,14 @@
 --     -- and says why; :q! still quits.
 --     workspace_autosave = true,
 --
+--     -- Without a .zoe-workspace, where zoe remembers the sidebar's width
+--     -- and visibility and the split layout with its tabs, written at the
+--     -- same moments as workspace_autosave: "global" (one memory shared
+--     -- by every plain session), "folders" (one per set of sidebar
+--     -- folders) or "off". `zoe file` opens just that file and keeps
+--     -- only the sidebar.
+--     session_memory = "global",
+--
 --     -- Keep a copy of every modified buffer (about a second behind your
 --     -- typing) under $XDG_STATE_HOME/glyphwire/zoe/backups, nowhere
 --     -- near the file itself, and put it back when the file is next

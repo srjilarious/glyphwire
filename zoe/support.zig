@@ -38,6 +38,7 @@ pub const workspace = @import("workspace.zig");
 pub const hangup = @import("hangup.zig");
 pub const remote = @import("remote.zig");
 pub const backup = @import("backup.zig");
+pub const session = @import("session.zig");
 pub const ext = @import("ext.zig");
 pub const extlist = @import("extlist.zig");
 pub const themepicker = @import("themepicker.zig");

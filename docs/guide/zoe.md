@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.32.0. Every key is in the
+This page covers `zoe` 0.33.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -135,8 +135,16 @@ A workspace is several folders open as one session, each a section of
 the tree, with Ctrl+P and the tree's search covering all of them.
 `:addfolder dir` and `:rmfolder` change the folders, `:wssave file`
 writes everything (folders, the split layout, every group's tabs, the
-focus and the theme) to a `.zoe-workspace`, and `:wsopen file` switches
-to one. A workspace you opened is saved again when you quit.
+focus, the sidebar's width and whether it is shown, and the theme) to a
+`.zoe-workspace`, and `:wsopen file` switches to one. A workspace you
+opened is saved again when you quit.
+
+A session without a `.zoe-workspace` remembers the same things (minus
+folders and theme) on its own: quit a plain `zoe` and the next one opens
+with the same splits, tabs and sidebar. `zoe file` still opens just that
+file, keeping only the sidebar. By default there is one memory for every
+plain session; `session_memory = "folders"` in `zoe.conf.lua` keeps one
+per set of folders instead, and `"off"` turns it off.
 
 A workspace keeps a theme picked by name. To drop it without editing the
 file, run `:theme window` to follow the window's theme, or `:theme config`
