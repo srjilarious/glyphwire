@@ -32,7 +32,7 @@ const treepane = @import("treepane.zig");
 /// Ctrl+Shift+F, and `:grep` with no pattern: the popup, holding the last
 /// pattern and its results. A second Ctrl+Shift+F closes it.
 pub fn openGrep(self: *Ui) !void {
-    if (self.grep.isOpen()) {
+    if (self.grep.popup.isOpen()) {
         closeGrep(self);
         return;
     }
@@ -48,27 +48,27 @@ pub fn openGrep(self: *Ui) !void {
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const n = std.process.currentPath(self.io, &cwd_buf) catch 0;
-    try self.grep.open(cwd_buf[0..n]);
+    try self.grep.popup.open(cwd_buf[0..n]);
     self.status_dirty = true;
 }
 
 /// `:grep <pattern>`: the popup with that pattern, searched at once.
 pub fn openGrepWith(self: *Ui, pattern: []const u8) !void {
-    if (!self.grep.isOpen()) try openGrep(self);
-    try self.grep.query.setText(self.alloc, pattern);
+    if (!self.grep.popup.isOpen()) try openGrep(self);
+    try self.grep.popup.query.setText(self.alloc, pattern);
     runGrep(self);
 }
 
 /// Closes the popup and stops a search still running. The pattern and
 /// the results stay for the next open.
 pub fn closeGrep(self: *Ui) void {
-    if (!self.grep.isOpen()) return;
-    self.grep.close();
+    if (!self.grep.popup.isOpen()) return;
+    self.grep.popup.close();
     self.timers.disarm(.grep);
-    if (self.grep_search.running()) {
-        self.grep_search.cancel();
+    if (self.grep.search.running()) {
+        self.grep.search.cancel();
         // Cut short: what is there is all there will be.
-        self.grep.state = .done;
+        self.grep.popup.state = .done;
     }
     self.status_dirty = true;
 }
@@ -77,32 +77,32 @@ pub fn closeGrep(self: *Ui) void {
 /// clears the list.
 pub fn runGrep(self: *Ui) void {
     self.timers.disarm(.grep);
-    self.grep_search.cancel();
-    self.grep.reset();
-    const pattern = self.grep.query.text();
+    self.grep.search.cancel();
+    self.grep.popup.reset();
+    const pattern = self.grep.popup.query.text();
     if (pattern.len == 0) return;
 
     var paths: std.ArrayList([]const u8) = .empty;
     defer paths.deinit(self.alloc);
     const roots = self.tree.roots.items;
-    const only_cwd = roots.len == 1 and std.mem.eql(u8, roots[0].path, self.grep.cwd);
+    const only_cwd = roots.len == 1 and std.mem.eql(u8, roots[0].path, self.grep.popup.cwd);
     if (!only_cwd) {
         for (roots) |r| paths.append(self.alloc, r.path) catch return;
     }
-    self.grep_search.start(pattern, self.grep.opts, self.grep.cwd, paths.items) catch {
-        self.grep.state = .missing;
+    self.grep.search.start(pattern, self.grep.popup.opts, self.grep.popup.cwd, paths.items) catch {
+        self.grep.popup.state = .missing;
     };
 }
 
 /// Each turn: the hits published since the last one.
 pub fn drainGrep(self: *Ui) void {
-    if (!self.grep_search.running()) return;
-    const taken = self.grep_search.take() catch return;
+    if (!self.grep.search.running()) return;
+    const taken = self.grep.search.take() catch return;
     defer self.alloc.free(taken.files);
-    self.grep.addResults(taken.files) catch {
+    self.grep.popup.addResults(taken.files) catch {
         for (taken.files) |f| f.deinit(self.alloc);
     };
-    if (taken.done) self.grep.state = if (taken.truncated) .truncated else .done;
+    if (taken.done) self.grep.popup.state = if (taken.truncated) .truncated else .done;
 }
 
 pub fn grepKey(self: *Ui, k: glyphwire.KeyEvent) !void {
@@ -111,7 +111,7 @@ pub fn grepKey(self: *Ui, k: glyphwire.KeyEvent) !void {
         closeGrep(self);
         return;
     }
-    switch (self.grep.key(k)) {
+    switch (self.grep.popup.key(k)) {
         .none => {},
         .cancel => closeGrep(self),
         .accept => try acceptGrep(self),
@@ -125,11 +125,11 @@ pub fn grepKey(self: *Ui, k: glyphwire.KeyEvent) !void {
 }
 
 pub fn grepText(self: *Ui, t: []const u8) !void {
-    if (try self.grep.text(t)) self.timers.armIn(self.io, .grep, grepsearch.debounce_ms);
+    if (try self.grep.popup.text(t)) self.timers.armIn(self.io, .grep, grepsearch.debounce_ms);
 }
 
 pub fn grepClick(self: *Ui, cell: glyphwire.CellPos) !void {
-    switch (self.grep.click(cell)) {
+    switch (self.grep.popup.click(cell)) {
         .handled => {},
         .closed => closeGrep(self),
         .accept => try acceptGrep(self),
@@ -139,7 +139,7 @@ pub fn grepClick(self: *Ui, cell: glyphwire.CellPos) !void {
 /// Opens the selected hit: its file in the focused group, the cursor on
 /// the match, the place left pushed on the jumplist so Ctrl+O comes back.
 fn acceptGrep(self: *Ui) !void {
-    const t = self.grep.target() orelse return;
+    const t = self.grep.popup.target() orelse return;
     // Copied: closing the popup leaves the results, but opening a file
     // can take long enough for nothing to be borrowed across it safely.
     const path = try self.alloc.dupe(u8, t.path);
@@ -166,3 +166,11 @@ pub fn grepHighlighting(self: *Ui) greppopup.Highlighting {
         .theme = syntax.Theme.fromTheme(&self.th.theme),
     };
 }
+
+/// Find in files: the popup and the ripgrep run behind it.
+pub const Grep = struct {
+    /// Find in files (Ctrl+Shift+F, `:grep`): the popup, modal like the
+    /// palette, and the ripgrep run behind it (`zoe/grepglue.zig`).
+    popup: greppopup.Popup,
+    search: grepsearch.Search,
+};

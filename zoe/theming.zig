@@ -271,7 +271,7 @@ pub fn themeChanged(self: *Ui, st: themes.Stored) !void {
     try self.theme_picker.popup.setStyle(themepicker.style(ui.paletteStyle(&self.th)));
     // Its preview's highlighter goes too: the colours were the old
     // theme's.
-    try self.grep.setStyle(ui.paletteStyle(&self.th));
+    try self.grep.popup.setStyle(ui.paletteStyle(&self.th));
     // Restyled per list as it opens; one up now closes like the hover.
     pickglue.closePick(self);
 

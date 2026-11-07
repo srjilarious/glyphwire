@@ -114,15 +114,15 @@ pub fn render(self: *Ui) !void {
     }
     // The language picker and Alt+P's group files: the palette's popup
     // again, placed like it.
-    if (self.pick.dirty) {
+    if (self.pick.popup.dirty) {
         const w = self.winSize();
-        try self.pick.render(&batch, .{ .cols = w.cols, .rows = w.rows });
+        try self.pick.popup.render(&batch, .{ .cols = w.cols, .rows = w.rows });
     }
     // Find in files, over the whole window like the palette: its preview
     // wants the room.
-    if (self.grep.dirty) {
+    if (self.grep.popup.dirty) {
         const w = self.winSize();
-        try self.grep.render(&batch, .{ .cols = w.cols, .rows = w.rows }, grepglue.grepHighlighting(self));
+        try self.grep.popup.render(&batch, .{ .cols = w.cols, .rows = w.rows }, grepglue.grepHighlighting(self));
     }
     if (self.popups.hover.dirty) try hoverui.render(self, &batch);
     // Placed against the word being typed, so it follows a buffer
@@ -169,7 +169,7 @@ pub fn anyDirty(self: *const Ui) bool {
     return anyGroupDirty(self) or self.tree_dirty != .none or self.status_dirty or
         self.tree_edit_dirty or self.tree_scroll_pending != null or
         self.finder.dirty or self.palette.dirty or self.ext_list.dirty or self.theme_picker.popup.dirty or
-        self.pick.dirty or self.grep.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
+        self.pick.popup.dirty or self.grep.popup.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
 }
 
 pub fn anyGroupDirty(self: *const Ui) bool {
@@ -836,8 +836,8 @@ pub fn renderBufferRow(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usiz
 /// words they stand for, clipped to the row. Only on the group the jump
 /// was started in.
 pub fn paintJumpRow(self: *Ui, batch: *glyphwire.client.Client.Batch, r: usize, rv: RowView) !void {
-    const j = if (self.jump) |*j| j else return;
-    if (self.jump_group != self.grp) return;
+    const j = if (self.jump_labels.shown) |*j| j else return;
+    if (self.jump_labels.group != self.grp) return;
     const gutter = gutterWidth(self);
     for (j.targets.items, 0..) |t, i| {
         if (t.row != r) continue;

@@ -985,26 +985,8 @@ pub const Ui = struct {
     ext_list: extlist.Popup,
     theme_picker: theming.Picker,
 
-    /// `:syntax`'s language list and Alt+P's group files, in one palette
-    /// popup (`zoe/pickglue.zig`); `pick_kind` says which is up.
-    pick: palette_mod.Popup,
-    pick_kind: pickglue.Kind = .syntax,
-    /// Find in files (Ctrl+Shift+F, `:grep`): the popup, modal like the
-    /// palette, and the ripgrep run behind it (`zoe/grepglue.zig`).
-    grep: greppopup.Popup,
-    grep_search: grepsearch.Search,
-    /// The language picker's rows by id: null is auto-detect. Owned;
-    /// the names borrow from the languages config. Empty while closed.
-    pick_langs: []?[]const u8 = &.{},
-    /// The tab the language picker is for, and its document's hand-set
-    /// language when it opened (owned): Escape puts that back.
-    pick_slot: ?*Slot = null,
-    pick_before: ?[]u8 = null,
-    /// The row the language picker last showed; null until it shows one.
-    pick_previewed: ?u32 = null,
-    /// The group-files rows by id, and the group they are from. Owned.
-    pick_slots: []*Slot = &.{},
-    pick_group: ?*Group = null,
+    pick: pickglue.Pick,
+    grep: grepglue.Grep,
     /// Bumped on every `setActive` and stamped on the tab shown, which
     /// is how Alt+P lists the most recently shown first
     /// (`Slot.last_shown`).
@@ -1054,10 +1036,7 @@ pub const Ui = struct {
     /// whole, to drop. Cleared by the next key either way.
     swallow_text: SwallowText = .none,
     jumps: JumpList = .{},
-    /// Shift+Enter's labels while they are up, and the group they are
-    /// drawn over (`zoe/jumpglue.zig`).
-    jump: ?jump_mod.Jump = null,
-    jump_group: ?*Group = null,
+    jump_labels: jumpglue.Labels = .{},
     /// Ctrl+`: a `gw-shell` drawing into a layer docked along an edge
     /// (above the statusline) or floating in the middle, for running
     /// builds and tests without leaving the editor. It floats outside the split tree like the finder and takes
@@ -1352,9 +1331,6 @@ pub const Ui = struct {
             .finder = finder,
             .palette = palette,
             .ext_list = ext_list,
-            .pick = pick,
-            .grep = grep,
-            .grep_search = grepsearch.Search.init(alloc, io, listener),
             .popups = popups,
             .diags = diag.Store.init(alloc),
             .shell = shellpanel.Panel.init(alloc, io, client, opened.grant, shell_layers, environ),
@@ -1369,6 +1345,8 @@ pub const Ui = struct {
             .th = th,
             .theme_source = theme_choice.source,
             .theme_picker = .{ .popup = theme_picker },
+            .pick = .{ .popup = pick },
+            .grep = .{ .popup = grep, .search = grepsearch.Search.init(alloc, io, listener) },
         };
         errdefer self.tree.deinit();
         errdefer self.layout.deinit();
@@ -1955,7 +1933,7 @@ pub const Ui = struct {
         if (self.hover.hl) |*h| h.deinit();
         if (self.completion.menu) |*m| m.deinit();
         self.jumps.deinit(self.alloc);
-        if (self.jump) |*j| j.deinit(self.alloc);
+        if (self.jump_labels.shown) |*j| j.deinit(self.alloc);
         // Before anything a command could reach: the Lua state goes first.
         if (self.extensions) |rt| rt.deinit();
         self.keymaps.deinit(self.alloc);
@@ -1969,14 +1947,14 @@ pub const Ui = struct {
         if (self.theme_picker.choices.len > 0) self.alloc.free(self.theme_picker.choices);
         // `endPick`'s frees without `closePick`'s restore: every document
         // is about to go.
-        if (self.pick_langs.len > 0) self.alloc.free(self.pick_langs);
-        if (self.pick_before) |b| self.alloc.free(b);
-        if (self.pick_slots.len > 0) self.alloc.free(self.pick_slots);
-        self.pick.deinit();
+        if (self.pick.langs.len > 0) self.alloc.free(self.pick.langs);
+        if (self.pick.before) |b| self.alloc.free(b);
+        if (self.pick.slots.len > 0) self.alloc.free(self.pick.slots);
+        self.pick.popup.deinit();
         // The search first: its reader thread may still be filling an
         // inbox the popup knows nothing about.
-        self.grep_search.deinit();
-        self.grep.deinit();
+        self.grep.search.deinit();
+        self.grep.popup.deinit();
         self.syntax_memo.deinit();
         if (self.syntax_dir) |p| self.alloc.free(p);
         if (self.find) |*f| f.deinit(self.alloc);
@@ -2911,7 +2889,7 @@ pub const Ui = struct {
         if (self.shell.reapIfExited()) self.shellClosed();
         // The jump labels were placed against the rows on screen; anything
         // that can move those, or the keyboard, takes them down.
-        if (self.jump != null) switch (ev) {
+        if (self.jump_labels.shown != null) switch (ev) {
             .layout, .resize, .scroll_offset, .mouse_button, .focus => jumpglue.cancelJump(self),
             else => {},
         };
@@ -2941,8 +2919,8 @@ pub const Ui = struct {
                 if (self.palette.isOpen()) self.palette.dirty = true;
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
                 if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
-                if (self.pick.isOpen()) self.pick.dirty = true;
-                if (self.grep.isOpen()) self.grep.dirty = true;
+                if (self.pick.popup.isOpen()) self.pick.popup.dirty = true;
+                if (self.grep.popup.isOpen()) self.grep.popup.dirty = true;
                 self.replaceShell();
             },
             // The shell panel's top edge was dragged. It floats over the
@@ -2976,8 +2954,8 @@ pub const Ui = struct {
                 if (self.palette.isOpen()) self.palette.dirty = true;
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
                 if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
-                if (self.pick.isOpen()) self.pick.dirty = true;
-                if (self.grep.isOpen()) self.grep.dirty = true;
+                if (self.pick.popup.isOpen()) self.pick.popup.dirty = true;
+                if (self.grep.popup.isOpen()) self.grep.popup.dirty = true;
                 self.replaceShell();
             },
             .scroll_offset => |so| {
@@ -2987,8 +2965,8 @@ pub const Ui = struct {
                 _ = self.palette.scrolled(so);
                 _ = self.ext_list.scrolled(so);
                 _ = self.theme_picker.popup.scrolled(so);
-                _ = self.pick.scrolled(so);
-                _ = self.grep.scrolled(so);
+                _ = self.pick.popup.scrolled(so);
+                _ = self.grep.popup.scrolled(so);
                 if (so.layer == self.tree_layer) self.tree_scroll = .{ .row = so.row, .col = so.col };
                 // A wheel or thumb drag over the buffer pane: the host moved
                 // the virtual offset and told us where. Follow it, and drag
@@ -3056,13 +3034,13 @@ pub const Ui = struct {
     /// The modal that has the keyboard, if any (see `Modal` for the
     /// order).
     pub fn activeModal(self: *Ui) ?Modal {
-        if (self.grep.isOpen()) return .grep;
-        if (self.pick.isOpen()) return .pick;
+        if (self.grep.popup.isOpen()) return .grep;
+        if (self.pick.popup.isOpen()) return .pick;
         if (self.theme_picker.popup.isOpen()) return .theme_picker;
         if (self.ext_list.isOpen()) return .ext_list;
         if (self.palette.isOpen()) return .palette;
         if (self.finder.isOpen()) return .finder;
-        if (self.jump != null) return .jump;
+        if (self.jump_labels.shown != null) return .jump;
         if (backupglue.recoverPending(self)) return .recover;
         return null;
     }

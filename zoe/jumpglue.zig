@@ -17,6 +17,7 @@ const jump_mod = @import("jump.zig");
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const Group = ui.Group;
 const hoverui = @import("hoverui.zig");
 const completionui = @import("completionui.zig");
 const render_ui = @import("render.zig");
@@ -26,7 +27,7 @@ const render_ui = @import("render.zig");
 /// find widget), so the key goes on as if unbound. Again while a jump is
 /// up takes the labels down.
 pub fn startJump(self: *Ui) !bool {
-    if (self.jump != null) {
+    if (self.jump_labels.shown != null) {
         cancelJump(self);
         return true;
     }
@@ -64,8 +65,8 @@ pub fn startJump(self: *Ui) !bool {
         caret_row = c.row;
         caret_col = c.col - render_ui.gutterWidth(self);
     }
-    self.jump = try jump_mod.Jump.init(self.alloc, found.items, caret_row, caret_col);
-    self.jump_group = self.grp;
+    self.jump_labels.shown = try jump_mod.Jump.init(self.alloc, found.items, caret_row, caret_col);
+    self.jump_labels.group = self.grp;
     self.buf.ed.setStatus("Jump: type a label (Esc cancels)", .{});
     markJumpDirty(self);
     return true;
@@ -73,11 +74,11 @@ pub fn startJump(self: *Ui) !bool {
 
 /// Takes the labels down without moving.
 pub fn cancelJump(self: *Ui) void {
-    if (self.jump == null) return;
+    if (self.jump_labels.shown == null) return;
     markJumpDirty(self);
-    self.jump.?.deinit(self.alloc);
-    self.jump = null;
-    self.jump_group = null;
+    self.jump_labels.shown.?.deinit(self.alloc);
+    self.jump_labels.shown = null;
+    self.jump_labels.group = null;
     self.buf.ed.status.clearRetainingCapacity();
     self.status_dirty = true;
 }
@@ -85,7 +86,7 @@ pub fn cancelJump(self: *Ui) void {
 /// The pane the labels are on, repainted whole: they sit over rows the
 /// row-by-row repaint has no reason to touch.
 fn markJumpDirty(self: *Ui) void {
-    const g = self.jump_group orelse self.grp;
+    const g = self.jump_labels.group orelse self.grp;
     g.slot().full_redraw = true;
     g.buffer_dirty = true;
 }
@@ -96,7 +97,7 @@ fn markJumpDirty(self: *Ui) void {
 pub fn jumpKey(self: *Ui, k: glyphwire.KeyEvent) void {
     if (ui.isModifierKey(k.key)) return;
     if (k.key.isLetter() and !k.ctrl() and !k.alt()) return;
-    if (k.key == .backspace and self.jump.?.back()) {
+    if (k.key == .backspace and self.jump_labels.shown.?.back()) {
         markJumpDirty(self);
         return;
     }
@@ -107,7 +108,7 @@ pub fn jumpKey(self: *Ui, k: glyphwire.KeyEvent) void {
 /// the last one of a label moves the cursor there.
 pub fn jumpText(self: *Ui, text: []const u8) void {
     for (text) |c| {
-        const j = if (self.jump) |*j| j else return;
+        const j = if (self.jump_labels.shown) |*j| j else return;
         switch (j.key(c)) {
             .narrowed => markJumpDirty(self),
             .miss => cancelJump(self),
@@ -121,3 +122,12 @@ pub fn jumpText(self: *Ui, text: []const u8) void {
         }
     }
 }
+
+/// Shift+Enter's labels while they are up, and the group they are
+/// drawn over.
+pub const Labels = struct {
+    /// Shift+Enter's labels while they are up, and the group they are
+    /// drawn over (`zoe/jumpglue.zig`).
+    shown: ?jump_mod.Jump = null,
+    group: ?*Group = null,
+};

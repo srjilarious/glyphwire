@@ -74,24 +74,24 @@ fn prepare(self: *Ui, kind: Kind) !void {
     if (self.palette.isOpen()) self.palette.close();
     if (self.ext_list.isOpen()) self.ext_list.close();
     if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.close();
-    if (self.pick.isOpen()) closePick(self);
+    if (self.pick.popup.isOpen()) closePick(self);
     grepglue.closeGrep(self);
     // Row ids mean something different in every list: what was picked
     // last time is no ranking for this one.
-    self.pick.recent = .{};
-    try self.pick.setStyle(style(self, kind));
-    self.pick_kind = kind;
+    self.pick.popup.recent = .{};
+    try self.pick.popup.setStyle(style(self, kind));
+    self.pick.kind = kind;
 }
 
 /// Puts the cursor on row id `id`. The popup hasn't been placed yet, so
 /// the rows it will show are estimated from the window, as
 /// `openThemePicker` does.
 fn selectId(self: *Ui, id: u32) void {
-    const l = &self.pick.list.?;
+    const l = &self.pick.popup.list.?;
     for (0..l.matchCount()) |row| {
         if (l.matchAt(row).?.id != id) continue;
         l.list.selected = row;
-        const s = self.pick.chrome.style;
+        const s = self.pick.popup.chrome.style;
         l.follow(@max(@min(s.max_rows, self.winSize().rows) -| 3, 1));
         return;
     }
@@ -102,7 +102,7 @@ fn selectId(self: *Ui, id: u32) void {
 /// `:syntax` (bare) and "Change Syntax Language": every language the
 /// focused buffer could be put in, the one it is in highlighted.
 pub fn openSyntaxPicker(self: *Ui) !void {
-    if (self.pick.isOpen() and self.pick_kind == .syntax) return;
+    if (self.pick.popup.isOpen() and self.pick.kind == .syntax) return;
     try prepare(self, .syntax);
     const slot = self.buf;
 
@@ -134,16 +134,16 @@ pub fn openSyntaxPicker(self: *Ui) !void {
         try claims(self, &detail, name);
         try l.addWithCommand(id, name, name, null, detail.items);
     }
-    try self.pick.open(l);
-    self.pick_langs = try rows.toOwnedSlice(self.alloc);
-    self.pick_slot = slot;
-    self.pick_before = if (slot.doc.lang_override) |o| try self.alloc.dupe(u8, o) else null;
-    self.pick_previewed = null;
+    try self.pick.popup.open(l);
+    self.pick.langs = try rows.toOwnedSlice(self.alloc);
+    self.pick.slot = slot;
+    self.pick.before = if (slot.doc.lang_override) |o| try self.alloc.dupe(u8, o) else null;
+    self.pick.previewed = null;
 
     // The cursor on the hand-set language, or on Auto Detect.
     const current: u32 = blk: {
         const o = slot.doc.lang_override orelse break :blk 0;
-        for (self.pick_langs, 0..) |r, i| {
+        for (self.pick.langs, 0..) |r, i| {
             if (r != null and std.mem.eql(u8, r.?, o)) break :blk @intCast(i);
         }
         break :blk 0;
@@ -169,7 +169,7 @@ fn claims(self: *Ui, out: *std.ArrayList(u8), name: []const u8) !void {
 
 /// Whether the tab the picker was opened for is still open.
 fn pickSlotAlive(self: *Ui) bool {
-    const want = self.pick_slot orelse return false;
+    const want = self.pick.slot orelse return false;
     for (self.group_list.items) |g| {
         for (g.buffers.items) |s| {
             if (s == want) return true;
@@ -181,22 +181,22 @@ fn pickSlotAlive(self: *Ui) bool {
 /// Shows the highlighted language on the buffer, without telling the
 /// servers or remembering it: that waits for Enter.
 fn previewSyntax(self: *Ui) void {
-    const id = self.pick.selected() orelse return;
-    if (self.pick_previewed == id) return;
+    const id = self.pick.popup.selected() orelse return;
+    if (self.pick.previewed == id) return;
     if (!pickSlotAlive(self)) return;
-    const slot = self.pick_slot.?;
-    self.pick_previewed = id;
-    syntaxglue.putOverride(self, slot.doc, self.pick_langs[id]) catch return;
+    const slot = self.pick.slot.?;
+    self.pick.previewed = id;
+    syntaxglue.putOverride(self, slot.doc, self.pick.langs[id]) catch return;
     syntaxglue.refreshLanguage(self, slot);
 }
 
 fn acceptSyntax(self: *Ui, id: u32) void {
     if (!pickSlotAlive(self)) return;
-    const slot = self.pick_slot.?;
+    const slot = self.pick.slot.?;
     // Back to how it was before the preview, quietly, so `setSyntax`
     // lets go of the servers of the language the file really was in.
-    syntaxglue.putOverride(self, slot.doc, self.pick_before) catch {};
-    syntaxglue.setSyntax(self, slot, self.pick_langs[id]) catch |err| {
+    syntaxglue.putOverride(self, slot.doc, self.pick.before) catch {};
+    syntaxglue.setSyntax(self, slot, self.pick.langs[id]) catch |err| {
         slot.ed.setStatus("E: can't set the language ({t})", .{err});
         return;
     };
@@ -204,9 +204,9 @@ fn acceptSyntax(self: *Ui, id: u32) void {
 }
 
 fn restoreSyntax(self: *Ui) void {
-    if (self.pick_previewed == null or !pickSlotAlive(self)) return;
-    const slot = self.pick_slot.?;
-    syntaxglue.putOverride(self, slot.doc, self.pick_before) catch {};
+    if (self.pick.previewed == null or !pickSlotAlive(self)) return;
+    const slot = self.pick.slot.?;
+    syntaxglue.putOverride(self, slot.doc, self.pick.before) catch {};
     syntaxglue.refreshLanguage(self, slot);
 }
 
@@ -233,7 +233,7 @@ fn moreRecent(_: void, a: *Slot, b: *Slot) bool {
 
 /// Alt+P: the focused group's files, to switch between by name.
 pub fn openGroupFiles(self: *Ui) !void {
-    if (self.pick.isOpen() and self.pick_kind == .group_files) {
+    if (self.pick.popup.isOpen() and self.pick.kind == .group_files) {
         closePick(self);
         return;
     }
@@ -247,21 +247,21 @@ pub fn openGroupFiles(self: *Ui) !void {
         const label = s.ed.path orelse "[No Name]";
         try l.addWithCommand(@intCast(i), label, label, null, if (s.ed.buf.dirty) "modified" else "");
     }
-    try self.pick.open(l);
-    self.pick_slots = order;
-    self.pick_group = self.grp;
+    try self.pick.popup.open(l);
+    self.pick.slots = order;
+    self.pick.group = self.grp;
     // The most recent other file, so Enter goes straight back to it. With
     // one tab that is the shown one.
     selectId(self, 0);
 }
 
 fn acceptGroupFile(self: *Ui, id: u32) void {
-    const g = self.pick_group orelse return;
+    const g = self.pick.group orelse return;
     // The group must be the focused one still, and the tab in it: both
     // can only have changed from outside (a `zoe` forwarded from the
     // shell panel), but a stale pointer is not worth the risk.
     if (g != self.grp) return;
-    const want = self.pick_slots[id];
+    const want = self.pick.slots[id];
     for (g.buffers.items, 0..) |s, i| {
         if (s != want) continue;
         self.pushJump();
@@ -276,26 +276,26 @@ fn acceptGroupFile(self: *Ui, id: u32) void {
 /// A keystroke while the popup is up. The chord that opens a list closes
 /// it again, as Escape does.
 pub fn pickKey(self: *Ui, k: glyphwire.KeyEvent) !void {
-    const opener: Action = switch (self.pick_kind) {
+    const opener: Action = switch (self.pick.kind) {
         .syntax => .selectSyntax,
         .group_files => .findInGroup,
     };
     if (self.keymaps.lookup(self.keyScope(), k.key, k.mods) == opener) {
-        self.pick.close();
+        self.pick.popup.close();
         return pickOutcome(self, .closed);
     }
-    try pickOutcome(self, try self.pick.key(k));
+    try pickOutcome(self, try self.pick.popup.key(k));
 }
 
 /// Typing narrows the list; in the language picker, the best match is
 /// shown at once.
 pub fn pickText(self: *Ui, t: []const u8) !void {
-    try self.pick.text(t);
+    try self.pick.popup.text(t);
     try pickOutcome(self, .handled);
 }
 
 pub fn pickClick(self: *Ui, cell: glyphwire.CellPos) !void {
-    try pickOutcome(self, self.pick.click(cell));
+    try pickOutcome(self, self.pick.popup.click(cell));
 }
 
 /// After the popup took a key or a click: `.accept` acts on the row,
@@ -303,18 +303,18 @@ pub fn pickClick(self: *Ui, cell: glyphwire.CellPos) !void {
 pub fn pickOutcome(self: *Ui, outcome: palette_mod.Outcome) !void {
     self.status_dirty = true;
     switch (outcome) {
-        .handled => if (self.pick_kind == .syntax) previewSyntax(self),
+        .handled => if (self.pick.kind == .syntax) previewSyntax(self),
         .accept => {
-            const id = self.pick.selected() orelse return;
-            self.pick.close();
-            switch (self.pick_kind) {
+            const id = self.pick.popup.selected() orelse return;
+            self.pick.popup.close();
+            switch (self.pick.kind) {
                 .syntax => acceptSyntax(self, id),
                 .group_files => acceptGroupFile(self, id),
             }
             endPick(self);
         },
         .closed => {
-            if (self.pick_kind == .syntax) restoreSyntax(self);
+            if (self.pick.kind == .syntax) restoreSyntax(self);
             endPick(self);
         },
     }
@@ -322,21 +322,42 @@ pub fn pickOutcome(self: *Ui, outcome: palette_mod.Outcome) !void {
 
 /// Closes the popup as Escape would, undoing a preview.
 pub fn closePick(self: *Ui) void {
-    if (!self.pick.isOpen()) return;
-    self.pick.close();
-    if (self.pick_kind == .syntax) restoreSyntax(self);
+    if (!self.pick.popup.isOpen()) return;
+    self.pick.popup.close();
+    if (self.pick.kind == .syntax) restoreSyntax(self);
     endPick(self);
 }
 
 /// Frees what the open list held.
 fn endPick(self: *Ui) void {
-    if (self.pick_langs.len > 0) self.alloc.free(self.pick_langs);
-    self.pick_langs = &.{};
-    if (self.pick_before) |b| self.alloc.free(b);
-    self.pick_before = null;
-    self.pick_slot = null;
-    self.pick_previewed = null;
-    if (self.pick_slots.len > 0) self.alloc.free(self.pick_slots);
-    self.pick_slots = &.{};
-    self.pick_group = null;
+    if (self.pick.langs.len > 0) self.alloc.free(self.pick.langs);
+    self.pick.langs = &.{};
+    if (self.pick.before) |b| self.alloc.free(b);
+    self.pick.before = null;
+    self.pick.slot = null;
+    self.pick.previewed = null;
+    if (self.pick.slots.len > 0) self.alloc.free(self.pick.slots);
+    self.pick.slots = &.{};
+    self.pick.group = null;
 }
+
+/// The one popup both lists share, which list it holds, and each
+/// list's rows and what to put back on Escape.
+pub const Pick = struct {
+    /// `:syntax`'s language list and Alt+P's group files, in one palette
+    /// popup (`zoe/pickglue.zig`); `kind` says which is up.
+    popup: palette_mod.Popup,
+    kind: Kind = .syntax,
+    /// The language picker's rows by id: null is auto-detect. Owned;
+    /// the names borrow from the languages config. Empty while closed.
+    langs: []?[]const u8 = &.{},
+    /// The tab the language picker is for, and its document's hand-set
+    /// language when it opened (owned): Escape puts that back.
+    slot: ?*Slot = null,
+    before: ?[]u8 = null,
+    /// The row the language picker last showed; null until it shows one.
+    previewed: ?u32 = null,
+    /// The group-files rows by id, and the group they are from. Owned.
+    slots: []*Slot = &.{},
+    group: ?*Group = null,
+};
