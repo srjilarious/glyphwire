@@ -118,6 +118,8 @@ const fsops = @import("applib").fsops;
 const tabstrip = @import("applib").tabstrip;
 const buffer_mod = @import("buffer.zig");
 const shellpanel = @import("applib").shellpanel;
+const caret_mod = @import("caret.zig");
+const keyrepeat = @import("keyrepeat.zig");
 
 const Editor = editor.Editor;
 const Document = @import("document.zig").Document;
@@ -1043,24 +1045,15 @@ pub const Ui = struct {
     /// every keystroke but Ctrl+` while it is open. Rooted at the tree's
     /// directory. See `applib/shellpanel.zig`.
     shell: shellpanel.Panel,
-    /// Whether the host is drawing the caret (`true`, insert mode's bar
-    /// or the unfocused box) or zoe's own inverted cell is (`false`), as
-    /// last sent to the host; null when unknown and the next `syncCaret`
-    /// must send it. Nulled whenever the shell panel takes the caret or
-    /// gives it back.
-    caret_host: ?bool = null,
-    /// The shape last asked of the host, so a mode change inside the
-    /// host-drawn cases still re-sends it.
-    caret_shape: ?glyphwire.CaretShape = null,
     /// Whether zoe is what's being typed into -- the window has the
     /// keyboard and zoe's pane has focus -- from `focus` notifications.
     /// Assumed true until told otherwise: the host reports changes, and
     /// tells a program that starts out of focus straight away.
     has_focus: bool = true,
-    /// Whether the host's key repeat is currently the shell's -- its own
-    /// default, with a hold before the first repeat -- rather than the
-    /// editor's per-mode cadence. See `syncKeyRepeat`.
-    key_repeat_shell: bool = false,
+    /// Who draws the caret, as last sent to the host (`zoe/caret.zig`).
+    caret: caret_mod.Caret = .{},
+    /// The host's key repeat, per mode (`zoe/keyrepeat.zig`).
+    key_repeat: keyrepeat.KeyRepeat = .{},
     /// Where the popup last landed, for hit-testing a click, and how many
     /// list rows that left. Recomputed every time it is drawn.
 
@@ -1153,12 +1146,6 @@ pub const Ui = struct {
     hl_config: ?langconf.Config = null,
     grammars: ?syntax.Registry = null,
     hl_search_dirs: []const []const u8 = &.{},
-    /// The mode the key-repeat cadence was last sent for, so
-    /// `syncKeyRepeat` sends once per mode change. Tracks the *mode*
-    /// rather than the cadence because the send is also what stops a
-    /// held key repeating across the change -- which matters even when
-    /// both modes are configured to the same numbers.
-    key_repeat_mode_sent: ?editor.Mode = null,
     /// Reused span buffer for `renderRowSpans` and `fillSpanRun`.
     hl_scratch: std.ArrayList(syntax.Span) = .empty,
     /// `fillSpanRun`'s line list and per-line bounds into `hl_scratch`.
@@ -1537,79 +1524,25 @@ pub const Ui = struct {
         self.grammars = syntax.Registry.init(self.alloc, self.io, dirs, cfg.langs);
     }
 
-    /// Tells glyphwire-host, once per mode change, what cadence to repeat
-    /// held keys at.
-    ///
-    /// Two cadences, because the host repeats *typed* characters on this
-    /// clock too (`Keyboard.textRepeated`) and a held letter means
-    /// opposite things either side of `i`. In normal and visual mode a
-    /// repeat is a motion -- `j`, an arrow, PageDown. In insert and
-    /// command mode the same key types, and a hold short enough to feel
-    /// instant while navigating would turn one ordinary ~100ms keystroke
-    /// into several characters.
-    ///
-    /// Sent on every mode change, not only when the numbers differ: the
-    /// message is also what stops a key held across the change from
-    /// repeating (`Keyboard.cancelRepeats`), and the key that needs that
-    /// most is `i` itself -- it types, so it would otherwise go on
-    /// typing `i` into the buffer it just opened. That holds even when
-    /// both modes are configured to the same cadence.
-    ///
-    /// Best-effort: a failure leaves the host on whatever cadence it was
-    /// already using, and the next mode change tries again.
+    /// The host's key repeat for the current mode (`zoe/keyrepeat.zig`).
     pub fn syncKeyRepeat(self: *Ui) void {
-        // The shell panel wants the host's own cadence, hold and all: an
-        // editor's no-hold repeat re-runs a command a held Enter at a
-        // time. Clearing the override does that, and going back to the
-        // per-mode cadence afterwards means forgetting what was sent.
-        if (self.shell.isFocused()) {
-            if (self.key_repeat_shell) return;
-            self.client.setKeyRepeat(null, null) catch |err| {
-                std.log.warn("zoe: set_key_repeat failed ({t}); keeping the host's cadence", .{err});
-                return;
-            };
-            self.key_repeat_shell = true;
-            self.key_repeat_mode_sent = null;
-            return;
-        }
-        self.key_repeat_shell = false;
-
-        const mode = self.buf.ed.mode;
-        if (self.key_repeat_mode_sent) |sent| {
-            if (sent == mode) return;
-        }
-        const want = self.keyRepeatForMode();
-        self.client.setKeyRepeat(want.delay_ms, want.interval_ms) catch |err| {
-            std.log.warn("zoe: set_key_repeat failed ({t}); keeping the host's cadence", .{err});
-            return;
-        };
-        self.key_repeat_mode_sent = mode;
+        const cfg: ?*const langconf.Config = if (self.hl_config) |*c| c else null;
+        self.key_repeat.sync(self.client, self.shell.isFocused(), self.buf.ed.mode, cfg);
     }
 
-    /// The cadence the editor's current mode wants, from `zoe.conf.lua` --
-    /// or from the same defaults `zoe.conf.lua` would have left in place, if
-    /// the config failed to load at all.
-    pub fn keyRepeatForMode(self: *Ui) langconf.KeyRepeat {
-        const typing = switch (self.buf.ed.mode) {
-            // The `/` line is typed into, like the `:` line, so it wants
-            // the typing cadence rather than the normal-mode one.
-            .insert, .command, .search, .find, .goto_line => true,
-            .normal, .visual, .visual_line, .select => false,
-        };
-        const cfg = self.hl_config orelse return if (typing) .{
-            .delay_ms = langconf.key_repeat_insert_delay_ms_default,
-            .interval_ms = langconf.key_repeat_insert_interval_ms_default,
-        } else .{
-            .delay_ms = langconf.key_repeat_delay_ms_default,
-            .interval_ms = langconf.key_repeat_interval_ms_default,
-        };
-        return if (typing) .{
-            .delay_ms = cfg.key_repeat_insert_delay_ms,
-            .interval_ms = cfg.key_repeat_insert_interval_ms,
-        } else .{
-            .delay_ms = cfg.key_repeat_delay_ms,
-            .interval_ms = cfg.key_repeat_interval_ms,
-        };
+    /// Hands the caret to whoever should draw it (`zoe/caret.zig`). Not
+    /// at all while the shell panel has the keyboard: the shell owns the
+    /// caret then.
+    pub fn syncCaret(self: *Ui) void {
+        if (self.shell.isFocused()) return;
+        self.caret.sync(self.client, self.grp.buffer_layer, self.caretShape());
+    }
+
+    /// The shape the host draws the caret in, or null when it is zoe's
+    /// own inverted cell. Read by `renderBuffer` too, so the two can
+    /// never disagree about who is drawing it.
+    pub fn caretShape(self: *const Ui) ?glyphwire.CaretShape {
+        return caret_mod.shapeFor(self.has_focus, self.buf.ed.mode);
     }
 
     /// Ctrl+`: shows the shell panel (starting the shell the first time)
@@ -1634,7 +1567,7 @@ pub const Ui = struct {
             return;
         };
         // The shell takes the caret; what zoe last sent no longer stands.
-        self.caret_host = null;
+        self.caret.forget();
     }
 
     /// Where the shell panel starts: the workspace folder holding the
@@ -1656,7 +1589,7 @@ pub const Ui = struct {
     /// repainted: the panel is a layer over the panes, and hiding it
     /// shows them exactly as they were.
     pub fn shellClosed(self: *Ui) void {
-        self.caret_host = null;
+        self.caret.forget();
     }
 
     /// The open panel takes the keyboard back: a click on it, or Ctrl+`.
@@ -1669,7 +1602,7 @@ pub const Ui = struct {
         tabtip.dismiss(self);
         self.shell.focus();
         // The shell takes the caret; what zoe last sent no longer stands.
-        self.caret_host = null;
+        self.caret.forget();
     }
 
     /// A click outside the open panel: zoe has the keyboard and the
@@ -1696,55 +1629,6 @@ pub const Ui = struct {
         self.shell.place(self.winSize()) catch |err| {
             std.log.warn("zoe: can't resize the shell panel ({t})", .{err});
         };
-    }
-
-    /// Hands the caret to whoever should draw it for the current mode.
-    ///
-    /// The host draws it in two cases, both of them shapes that leave the
-    /// character underneath readable: insert mode, as a thin bar on the
-    /// buffer layer (nvim's insert cursor), and a window that has lost
-    /// the keyboard, as a hollow box (every terminal's convention). Every
-    /// other mode is zoe's own inverted cell (see `renderBuffer`), which
-    /// is a filled block the host has no equivalent for -- its `block`
-    /// paints over the glyph rather than inverting it -- and the host's
-    /// caret is hidden. Sent only when the answer changes.
-    ///
-    /// Not at all while the shell panel is up: the shell owns the caret
-    /// then, and `shellClosed` makes the next call send it afresh.
-    pub fn syncCaret(self: *Ui) void {
-        if (self.shell.isFocused()) return;
-        const shape = self.caretShape();
-        const host = shape != null;
-        if (self.caret_host == host and self.caret_shape == shape) return;
-        self.sendCaret(shape) catch |err| {
-            std.log.warn("zoe: can't set the caret ({t}); it may show in the wrong shape", .{err});
-            return;
-        };
-        self.caret_host = host;
-        self.caret_shape = shape;
-    }
-
-    /// The shape the host should draw the caret in, or null when the
-    /// caret is zoe's own inverted cell. Read by `renderBuffer` too, so
-    /// the two can never disagree about who is drawing it.
-    pub fn caretShape(self: *const Ui) ?glyphwire.CaretShape {
-        if (!self.has_focus) return .box;
-        if (self.buf.ed.mode == .insert or self.buf.ed.mode == .select) return .line;
-        return null;
-    }
-
-    /// `shape` non-null hands the host the caret, on the buffer layer, in
-    /// that shape; null takes it back for `renderBuffer` to draw.
-    pub fn sendCaret(self: *Ui, shape: ?glyphwire.CaretShape) !void {
-        if (shape) |s| {
-            try self.client.setCaretLayer(self.grp.buffer_layer);
-            try self.client.setCaretShape(s);
-            try self.client.setCaretVisible(true);
-        } else {
-            try self.client.setCaretVisible(false);
-            try self.client.setCaretShape(null);
-            try self.client.setCaretLayer(null);
-        }
     }
 
     /// Opens `path` -- or an empty scratch buffer when null -- as a new,
@@ -2159,7 +2043,7 @@ pub const Ui = struct {
             g.markRedraw();
             // The host's caret, when it is drawing one, sits on a group's
             // buffer layer: point it at the new one.
-            self.caret_host = null;
+            self.caret.forget();
             completionui.closeCompletion(self);
             _ = hoverui.close(self);
         }
