@@ -15,17 +15,15 @@ const trash_mod = @import("applib").trash;
 const homepath = @import("applib").homepath;
 const lineedit = @import("applib").lineedit;
 
+const zoe_workspace = @import("workspace.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const Bounds = ui.Bounds;
 const workspaceglue = @import("workspaceglue.zig");
 const diskglue = @import("diskglue.zig");
 const lspglue = @import("lspglue.zig");
 const render_ui = @import("render.zig");
 const syntaxglue = @import("syntaxglue.zig");
-const FindScope = ui.FindScope;
-const TreeEdit = ui.TreeEdit;
-const TreeAsk = ui.TreeAsk;
-const TreeFind = ui.TreeFind;
 const tree_scroll_margin = ui.tree_scroll_margin;
 const tree_trailing_rows = ui.tree_trailing_rows;
 
@@ -41,43 +39,43 @@ const tree_trailing_rows = ui.tree_trailing_rows;
 /// `clampTreeScroll` pulls the offset back too, so in practice these
 /// max out at the listing; this is the half that cannot be raced.
 pub fn treeContentRows(self: *const Ui) usize {
-    return @max(treeListedRows(self) + tree_trailing_rows, self.tree_scroll.row + self.tree_bounds.rows);
+    return @max(treeListedRows(self) + tree_trailing_rows, self.side.scroll.row + self.side.bounds.rows);
 }
 
 /// Rows the listing occupies: the tree's entries, plus the virtual
 /// row a create's name field is drawn on.
 pub fn treeListedRows(self: *const Ui) usize {
-    const extra: usize = if (self.tree_edit) |te| @intFromBool(te.inserts()) else 0;
+    const extra: usize = if (self.side.edit) |te| @intFromBool(te.inserts()) else 0;
     return self.tree.len() + extra;
 }
 
 /// The entry drawn on pane row `r`: the tree's own, shifted down one
 /// past a create's virtual row.
 pub fn treeRowEntry(self: *const Ui, r: usize) ?tree_mod.Entry {
-    if (self.tree_edit) |te| {
+    if (self.side.edit) |te| {
         if (te.inserts() and r > te.row) return self.tree.at(r - 1);
     }
     return self.tree.at(r);
 }
 
 pub fn treeContentCols(self: *const Ui) usize {
-    return @max(self.tree.widestCols(), self.tree_scroll.col + self.tree_bounds.cols);
+    return @max(self.tree.widestCols(), self.side.scroll.col + self.side.bounds.cols);
 }
 
 /// Pulls the tree's scroll offset back when the listing shrank under
 /// it, so the viewport keeps showing entries rather than the blank
 /// rows past the last one.
 pub fn clampTreeScroll(self: *Ui) void {
-    const rows = self.tree_bounds.rows;
+    const rows = self.side.bounds.rows;
     if (rows == 0) return;
     const max_top = (self.tree.len() + tree_trailing_rows) -| rows;
-    if (self.tree_scroll.row <= max_top) return;
-    self.tree_scroll.row = max_top;
+    if (self.side.scroll.row <= max_top) return;
+    self.side.scroll.row = max_top;
     // Immediate rather than batched, unlike `scrollTreeToCursor`: the
     // caller is about to shrink the content grid around this offset,
     // and the host has to have pulled the viewport back first.
-    self.tree_scroll_pending = null;
-    self.client.setLayerScrollOffset(self.tree_layer, max_top, self.tree_scroll.col) catch {};
+    self.side.scroll_pending = null;
+    self.client.setLayerScrollOffset(self.side.layer, max_top, self.side.scroll.col) catch {};
 }
 
 /// Whether the named key is one of the tree pane's own cursor
@@ -105,14 +103,14 @@ pub fn endsTreeSearch(key: glyphwire.Key) bool {
 
 pub fn treeKey(self: *Ui, ev: glyphwire.KeyEvent) !void {
     // So does the name field, and it never lets a key through.
-    if (self.tree_edit != null) return treeEditKey(self, ev);
+    if (self.side.edit != null) return treeEditKey(self, ev);
     // As does a delete question.
-    if (self.tree_ask != null) return treeAskKey(self, ev);
+    if (self.side.ask != null) return treeAskKey(self, ev);
 
     // A search owns the keyboard while it is up, the way the Ctrl+P
     // popup does: Tab steps the candidates, Backspace shortens the
     // prefix, Enter takes the row and Escape drops the search.
-    if (self.find != null and try findKey(self, ev)) return;
+    if (self.side.find != null and try findKey(self, ev)) return;
 
     // Moving the cursor by hand ends a running search -- the prefix
     // stops describing where the cursor is. Gated on the command set
@@ -156,7 +154,7 @@ pub fn treePageRows(self: *const Ui) usize {
     if (self.config) |cfg| {
         if (cfg.tree_page_lines >= 1) return cfg.tree_page_lines;
     }
-    return @max(1, self.tree_bounds.rows -| 1);
+    return @max(1, self.side.bounds.rows -| 1);
 }
 
 /// Tree navigation reuses vim's own keys, so switching panes doesn't
@@ -165,9 +163,9 @@ pub fn treePageRows(self: *const Ui) usize {
 /// here the letters are already commands. `f` searches what is on
 /// screen, `/` searches the whole tree. See `TreeFind`.
 pub fn treeText(self: *Ui, text: []const u8) !void {
-    if (self.tree_edit != null) return treeEditText(self, text);
-    if (self.tree_ask != null) return treeAskText(self, text);
-    if (self.find != null) return findText(self, text);
+    if (self.side.edit != null) return treeEditText(self, text);
+    if (self.side.ask != null) return treeAskText(self, text);
+    if (self.side.find != null) return findText(self, text);
 
     var it = (std.unicode.Utf8View.init(text) catch return).iterator();
     while (it.nextCodepointSlice()) |cp| {
@@ -243,9 +241,9 @@ pub fn revealInTree(self: *Ui) !void {
     };
     // A hidden tree's pane only gets its rows from the `layout` its
     // showing triggers, so the scroll waits for that.
-    if (!self.tree_visible) {
-        try self.setTreeVisible(true);
-        self.tree_reveal_pending = true;
+    if (!self.side.visible) {
+        try setTreeVisible(self, true);
+        self.side.reveal_pending = true;
     }
     // Opened folders added rows: the layer's grid grows to hold them
     // before the cursor is scrolled to (the host clamps the offset to
@@ -278,13 +276,13 @@ pub fn scrollTreeToCursor(self: *Ui) void {
 /// name field's, which sits in a listing one row longer than the
 /// tree while a create is being typed.
 pub fn scrollTreeToRow(self: *Ui, row: usize, len: usize) void {
-    const rows = self.tree_bounds.rows;
+    const rows = self.side.bounds.rows;
     if (rows == 0) return;
-    const top = treeScrollTop(row, self.tree_scroll.row, rows, len);
-    if (top == self.tree_scroll.row) return;
+    const top = treeScrollTop(row, self.side.scroll.row, rows, len);
+    if (top == self.side.scroll.row) return;
 
-    self.tree_scroll.row = top;
-    self.tree_scroll_pending = .{ .row = top, .col = self.tree_scroll.col };
+    self.side.scroll.row = top;
+    self.side.scroll_pending = .{ .row = top, .col = self.side.scroll.col };
 }
 
 /// Where the tree's viewport has to sit for a cursor at `cursor`,
@@ -340,7 +338,7 @@ pub fn startFind(self: *Ui, scope: FindScope) !void {
         defer self.alloc.free(roots);
         find.deep = try tree_mod.deepListRoots(self.alloc, self.io, roots, self.tree.visible);
     }
-    self.find = find;
+    self.side.find = find;
     self.status_dirty = true;
 }
 
@@ -363,7 +361,7 @@ pub fn startTreeCreate(self: *Ui, kind: TreeEdit.Kind) !void {
         depth = self.tree.entries.items[index].depth + 1;
         self.tree.cursor = index;
     }
-    self.tree_edit = .{ .kind = kind, .dir = dir, .old_name = old_name, .row = row, .depth = depth };
+    self.side.edit = .{ .kind = kind, .dir = dir, .old_name = old_name, .row = row, .depth = depth };
     showTreeEdit(self);
 }
 
@@ -390,7 +388,7 @@ pub fn startTreeRename(self: *Ui) !void {
     var field = try lineedit.LineEdit.init(self.alloc, e.name);
     errdefer field.deinit(self.alloc);
     _ = field.moveTo(fsops.renameCaret(e.name, e.is_dir));
-    self.tree_edit = .{
+    self.side.edit = .{
         .kind = .rename,
         .field = field,
         .dir = dir,
@@ -406,7 +404,7 @@ pub fn startTreeRename(self: *Ui) !void {
 /// view, and the listing repainted around it. Can't fail: the field
 /// already owns its strings, so the callers' cleanup is behind them.
 pub fn showTreeEdit(self: *Ui) void {
-    const te = &self.tree_edit.?;
+    const te = &self.side.edit.?;
     self.setFocus(.tree);
     self.syncContentSizes() catch {};
     scrollTreeToRow(self, te.row, treeListedRows(self));
@@ -417,9 +415,9 @@ pub fn showTreeEdit(self: *Ui) void {
 /// Closes the name field without doing anything. Safe to call when
 /// there is none.
 pub fn cancelTreeEdit(self: *Ui) void {
-    var te = self.tree_edit orelse return;
+    var te = self.side.edit orelse return;
     te.deinit(self.alloc);
-    self.tree_edit = null;
+    self.side.edit = null;
     clampTreeScroll(self);
     self.syncContentSizes() catch {};
     render_ui.markTreeDirty(self, .full);
@@ -430,26 +428,26 @@ pub fn cancelTreeEdit(self: *Ui) void {
 /// the field doesn't use is swallowed rather than moving a cursor the
 /// field is drawn relative to.
 pub fn treeEditKey(self: *Ui, ev: glyphwire.KeyEvent) !void {
-    const te = &self.tree_edit.?;
+    const te = &self.side.edit.?;
     switch (te.field.handleKey(ev.key, ev.mods)) {
         .submit => try commitTreeEdit(self),
         .cancel => cancelTreeEdit(self),
         .edited => {
             te.err = null;
-            self.tree_edit_dirty = true;
+            self.side.edit_dirty = true;
             self.status_dirty = true;
         },
-        .moved => self.tree_edit_dirty = true,
+        .moved => self.side.edit_dirty = true,
         .ignored => {},
     }
 }
 
 /// Typed text while the field is up.
 pub fn treeEditText(self: *Ui, text: []const u8) !void {
-    const te = &self.tree_edit.?;
+    const te = &self.side.edit.?;
     if (!try te.field.insert(self.alloc, text)) return;
     te.err = null;
-    self.tree_edit_dirty = true;
+    self.side.edit_dirty = true;
     self.status_dirty = true;
 }
 
@@ -459,7 +457,7 @@ pub fn treeEditText(self: *Ui, text: []const u8) !void {
 /// puts the cursor on the result. A new file also opens in a tab, with
 /// the keyboard there -- making one is a prelude to typing in it.
 pub fn commitTreeEdit(self: *Ui) !void {
-    const te = &self.tree_edit.?;
+    const te = &self.side.edit.?;
     const name = te.field.text();
     // An empty field, or a rename left as it was, is a change of mind.
     if (name.len == 0 or (te.kind == .rename and std.mem.eql(u8, name, te.old_name))) {
@@ -580,7 +578,7 @@ pub fn treeClipTake(self: *Ui, cut: bool) !void {
     }
     const path = try self.alloc.dupe(u8, e.path);
     dropTreeClip(self);
-    self.tree_clip = .{ .path = path, .cut = cut, .is_dir = e.is_dir };
+    self.side.clip = .{ .path = path, .cut = cut, .is_dir = e.is_dir };
     if (cut) {
         self.buf.ed.setStatus(" Cut {s}  (p in another folder moves it there)", .{e.name});
     } else {
@@ -593,9 +591,9 @@ pub fn treeClipTake(self: *Ui, cut: bool) !void {
 
 /// Empties the sidebar's clipboard. Safe to call when it is empty.
 pub fn dropTreeClip(self: *Ui) void {
-    const c = self.tree_clip orelse return;
+    const c = self.side.clip orelse return;
     self.alloc.free(c.path);
-    self.tree_clip = null;
+    self.side.clip = null;
     if (c.cut) render_ui.markTreeDirty(self, .full);
 }
 
@@ -606,7 +604,7 @@ pub fn dropTreeClip(self: *Ui) void {
 /// free `name (1).ext` in it rather than replacing anything.
 pub fn treePaste(self: *Ui) !void {
     cancelFind(self);
-    const clip = self.tree_clip orelse {
+    const clip = self.side.clip orelse {
         self.buf.ed.setStatus("E: nothing to paste (c copies, x cuts)", .{});
         self.status_dirty = true;
         return;
@@ -655,7 +653,7 @@ pub fn treePaste(self: *Ui) !void {
         depth = self.tree.entries.items[index].depth + 1;
         self.tree.cursor = index;
     }
-    self.tree_edit = .{ .kind = .paste, .field = field, .dir = dir_owned, .old_name = old_name, .row = row, .depth = depth };
+    self.side.edit = .{ .kind = .paste, .field = field, .dir = dir_owned, .old_name = old_name, .row = row, .depth = depth };
     showTreeEdit(self);
 }
 
@@ -663,7 +661,7 @@ pub fn treePaste(self: *Ui) !void {
 /// takes any open tab inside it along (as a rename does) and empties the
 /// clipboard; a copy leaves it for another paste.
 fn pasteTo(self: *Ui, dest: []const u8) !void {
-    const clip = self.tree_clip.?;
+    const clip = self.side.clip.?;
     const op: fileops.Operation = .{
         .kind = if (clip.cut) .move else .copy,
         .sources = &.{clip.path},
@@ -716,16 +714,16 @@ pub fn startTreeAsk(self: *Ui, kind: TreeAsk.Kind) !void {
         self.status_dirty = true;
         return;
     }
-    self.tree_ask = .{ .path = try self.alloc.dupe(u8, e.path), .kind = kind };
+    self.side.ask = .{ .path = try self.alloc.dupe(u8, e.path), .kind = kind };
     self.status_dirty = true;
 }
 
 /// Drops the question, which is answering no. Safe to call when there
 /// is none.
 pub fn cancelTreeAsk(self: *Ui) void {
-    const a = self.tree_ask orelse return;
+    const a = self.side.ask orelse return;
     self.alloc.free(a.path);
-    self.tree_ask = null;
+    self.side.ask = null;
     self.status_dirty = true;
 }
 
@@ -746,8 +744,8 @@ pub fn treeAskKey(self: *Ui, ev: glyphwire.KeyEvent) !void {
 pub fn treeAskText(self: *Ui, text: []const u8) !void {
     if (text.len == 0) return;
     if (text[0] != 'y' and text[0] != 'Y') return cancelTreeAsk(self);
-    const a = self.tree_ask.?;
-    self.tree_ask = null;
+    const a = self.side.ask.?;
+    self.side.ask = null;
     defer self.alloc.free(a.path);
     try removeTreeEntry(self, a);
 }
@@ -770,7 +768,7 @@ fn removeTreeEntry(self: *Ui, a: TreeAsk) !void {
             };
             trash_mod.moveToTrash(self.io, self.alloc, a.path, opts) catch |err| switch (err) {
                 error.NoTrash, error.InTrash => {
-                    self.tree_ask = .{ .path = try self.alloc.dupe(u8, a.path), .kind = .delete, .no_trash = true };
+                    self.side.ask = .{ .path = try self.alloc.dupe(u8, a.path), .kind = .delete, .no_trash = true };
                     self.status_dirty = true;
                     return;
                 },
@@ -791,7 +789,7 @@ fn removeTreeEntry(self: *Ui, a: TreeAsk) !void {
             self.buf.ed.setStatus(" Deleted {s}", .{name});
         },
     }
-    if (self.tree_clip) |c| {
+    if (self.side.clip) |c| {
         if (fileops.isWithin(c.path, a.path)) dropTreeClip(self);
     }
     // The row below slides up into the gone one's place, and the
@@ -804,9 +802,9 @@ fn removeTreeEntry(self: *Ui, a: TreeAsk) !void {
 }
 
 pub fn cancelFind(self: *Ui) void {
-    if (self.find) |*f| {
+    if (self.side.find) |*f| {
         f.deinit(self.alloc);
-        self.find = null;
+        self.side.find = null;
         self.status_dirty = true;
     }
 }
@@ -814,7 +812,7 @@ pub fn cancelFind(self: *Ui) void {
 /// A named key while a search is up. Returns true when the search
 /// consumed it, false to let the ordinary tree bindings have it.
 pub fn findKey(self: *Ui, ev: glyphwire.KeyEvent) !bool {
-    const f = &self.find.?;
+    const f = &self.side.find.?;
 
     if (ev.key == .escape) {
         // The cursor stays where the search put it, and so does any
@@ -858,7 +856,7 @@ pub fn findKey(self: *Ui, ev: glyphwire.KeyEvent) !bool {
 /// makes the same trade, and it is what stops a typo from stranding
 /// the search on a query nothing matches.
 pub fn findText(self: *Ui, text: []const u8) !void {
-    const f = &self.find.?;
+    const f = &self.side.find.?;
     var it = (std.unicode.Utf8View.init(text) catch return).iterator();
     while (it.nextCodepointSlice()) |cp| {
         // Tab and Enter reach the text stream as well as the key one,
@@ -884,7 +882,7 @@ pub fn findText(self: *Ui, text: []const u8) !void {
 /// against the *name*, not the path: what is being typed is a file
 /// name, in both scopes.
 pub fn refilterFind(self: *Ui) !void {
-    const f = &self.find.?;
+    const f = &self.side.find.?;
     f.hits.clearRetainingCapacity();
     f.pick = 0;
     if (f.query.items.len == 0) return;
@@ -920,7 +918,7 @@ pub fn refilterFind(self: *Ui) !void {
 /// (`Tree.reveal`), which changes the listing -- hence the full
 /// repaint and the content resize.
 pub fn applyFind(self: *Ui) !void {
-    const f = &self.find.?;
+    const f = &self.side.find.?;
     self.status_dirty = true;
     if (f.hits.items.len == 0) return;
     const hit = f.hits.items[f.pick];
@@ -935,4 +933,276 @@ pub fn applyFind(self: *Ui) !void {
             render_ui.markTreeDirty(self, .full);
         },
     }
+}
+
+/// How much of the tree pane the next frame owes, lowest first --
+/// `markTreeDirty` only ever raises it, so a full repaint already owed
+/// survives however many cursor moves land on top of it.
+///
+/// The `selection` level is the whole point: the tree layer holds the
+/// *entire* listing (the host scrolls a viewport over it), so a cursor
+/// move changes nothing but which row is highlighted. That is two
+/// `set_bg`s, which leave the text and the per-entry icons already on the
+/// layer exactly where they are -- see `renderTreeSelection`.
+pub const TreeDirty = enum(u2) {
+    none,
+    selection,
+    full,
+};
+
+/// The sidebar's in-place name field: `a` / Shift+F4 and F7 make an
+/// entry, `r` / F2 rename one. While it is up it owns the keyboard the
+/// way a tree search does, Enter commits and Escape abandons it.
+///
+/// A rename edits the entry's own row. A create has no row yet, so the
+/// pane draws a virtual one at the top of the directory it will land in
+/// (`row`), pushing the rows below it down one; `treeRowEntry` is the
+/// mapping. Nothing in `Tree` knows about it -- the entry only exists
+/// once the create has happened and the tree is re-read.
+pub const TreeEdit = struct {
+    kind: Kind,
+    field: lineedit.LineEdit = .{},
+    /// The directory the entry is made in or renamed within. Owned.
+    dir: []u8,
+    /// A rename's current name, or the name of the entry a paste is
+    /// copying or moving. Owned; empty for a create.
+    old_name: []u8,
+    /// The pane row the field is drawn on.
+    row: usize,
+    /// Its nesting, for the indent.
+    depth: usize,
+    /// Why the last Enter didn't take (a name that exists, one with a `/`
+    /// in a rename), shown on the statusline with the field kept open for
+    /// another try -- salacommander's F2 does the same. Static text.
+    err: ?[]const u8 = null,
+
+    pub const Kind = enum {
+        /// `a` / Shift+F4: a file, or a directory when the name ends in
+        /// `/`. Missing parents along the way are made too.
+        create,
+        /// F7: a directory, slash or not.
+        create_dir,
+        rename,
+        /// `p` onto a name that is taken: the clipboard entry (`TreeClip`)
+        /// lands under the name typed here instead, prefilled with a free
+        /// `name (1).ext`.
+        paste,
+    };
+
+    pub fn deinit(self: *TreeEdit, alloc: std.mem.Allocator) void {
+        self.field.deinit(alloc);
+        alloc.free(self.dir);
+        alloc.free(self.old_name);
+    }
+
+    /// Whether the field is a virtual row spliced into the listing.
+    pub fn inserts(self: *const TreeEdit) bool {
+        return self.kind != .rename;
+    }
+};
+
+/// `c` / `x` in the sidebar: the entry the next `p` copies or moves. One
+/// entry, kept in zoe rather than on the system clipboard (which only
+/// carries text). A copy stays for more pastes; a cut is used up by the
+/// first one, and until then its row is drawn dim.
+pub const TreeClip = struct {
+    /// Absolute. Owned.
+    path: []u8,
+    cut: bool,
+    is_dir: bool,
+};
+
+/// `d` / `D` in the sidebar: the yes/no on the statusline before anything
+/// is removed. `y` answers yes; any other key, or leaving the tree, no.
+pub const TreeAsk = struct {
+    /// Absolute. Owned.
+    path: []u8,
+    kind: Kind,
+    /// A `.delete` asked because the trash couldn't take the entry (no
+    /// trash on its filesystem), so the question says why.
+    no_trash: bool = false,
+
+    pub const Kind = enum {
+        /// `d`: to the freedesktop trash.
+        trash,
+        /// `D`, or a `d` whose entry the trash can't take: gone for good.
+        delete,
+    };
+};
+
+/// Which set of names a tree-pane search is walking.
+///
+/// The two scopes answer different questions, which is why the trigger
+/// key picks one rather than the search widening on its own: `f` is "find
+/// something I can already see", `/` is "find it anywhere under the root,
+/// and open whatever folders that takes".
+pub const FindScope = enum {
+    /// `f`: the flattened listing -- exactly the rows on screen.
+    visible,
+    /// `/`: every path under the tree root, collapsed folders included.
+    deep,
+};
+
+/// An in-progress tree-pane search. Prefix-matched against entry names,
+/// case-insensitively, with Tab stepping through the candidates -- the
+/// same shape as salacommander's type-to-find, and deliberately not the
+/// fuzzy ranking Ctrl+P uses: a prefix says exactly where the cursor will
+/// land, which is what makes Tab predictable.
+pub const TreeFind = struct {
+    scope: FindScope,
+    /// What has been typed, owned. Only characters that keep at least one
+    /// candidate are kept, so the query always describes where the cursor
+    /// is (`typeToFind` in salacommander does the same).
+    query: std.ArrayList(u8) = .empty,
+    /// `.deep` only: the whole-tree listing, read when the search started.
+    deep: ?tree_mod.DeepList = null,
+    /// The current candidates -- entry indices for `.visible`, `deep`
+    /// path indices for `.deep` -- and which one the cursor is on.
+    hits: std.ArrayList(usize) = .empty,
+    pick: usize = 0,
+    /// `.visible` only: the row the cursor was on when the search
+    /// started. Candidates are ordered forward from here, so "the next
+    /// match" means the next one after where you were -- and stays
+    /// meaning that as the prefix grows, rather than re-anchoring on
+    /// whatever the last keystroke found.
+    anchor: usize = 0,
+
+    pub fn deinit(self: *TreeFind, alloc: std.mem.Allocator) void {
+        self.query.deinit(alloc);
+        self.hits.deinit(alloc);
+        if (self.deep) |*d| d.deinit();
+        self.* = undefined;
+    }
+};
+
+/// The sidebar as a pane: its layer and where it is, its scroll, what
+/// is painted where, and the search, name field, clipboard or question
+/// it has going.
+pub const Sidebar = struct {
+    layer: glyphwire.LayerHandle,
+    bounds: Bounds = .{},
+    /// The tree pane's scroll offset, mirrored from `scroll_offset`
+    /// notifications so a click can be resolved to the right entry.
+    scroll: glyphwire.CellPos = .{},
+    /// A scroll offset the cursor needs the host to move to, held until
+    /// the frame it belongs to goes out. Pushing it straight from
+    /// `scrollTreeToCursor` put a notification on the wire *outside* the
+    /// render batch, so a held-down `j` interleaved scrolls and repaints
+    /// instead of sending one coherent frame per key.
+    scroll_pending: ?glyphwire.CellPos = null,
+    /// The row `set_bg` last painted as the cursor, in which colour
+    /// (focused or not), and whether it is painted at all -- not while a
+    /// name field stands in for it. `renderTreeSelection` needs all three
+    /// to know what to paint back to the pane colour.
+    /// Set by `revealInTree` when it had to show the tree: its pane has
+    /// no rows until the `layout` that follows, which then scrolls the
+    /// revealed entry into view.
+    reveal_pending: bool = false,
+    painted: struct { row: usize = 0, focused: bool = false, shown: bool = false } = .{},
+    /// An in-progress tree-pane search (`f` or `/`), null the rest of the
+    /// time. See `TreeFind`.
+    find: ?TreeFind = null,
+    /// The sidebar's name field, non-null while a create or rename is
+    /// being typed. See `TreeEdit`.
+    edit: ?TreeEdit = null,
+    /// Only the field's row needs repainting (a keystroke in it).
+    edit_dirty: bool = false,
+    /// What the sidebar's `p` pastes. See `TreeClip`.
+    clip: ?TreeClip = null,
+    /// The sidebar's delete question while it waits for `y`. See `TreeAsk`.
+    ask: ?TreeAsk = null,
+    visible: bool = true,
+    /// The sidebar's width in cells, as last read back from the host
+    /// (`syncTreeCols`) or restored from a workspace or session file.
+    /// Kept while the sidebar is hidden, so Ctrl+B brings it back at the
+    /// width it was dragged to rather than the default.
+    cols: u16 = zoe_workspace.default_sidebar_cols,
+    /// Per-pane redraw flags, set by whatever changed that pane's
+    /// contents and cleared by `render`. Split three ways because a
+    /// keystroke on the `:` line only touches the status row -- redrawing
+    /// the buffer (a fresh syntax pass per visible row) and the whole
+    /// file tree (a `draw_icon` per entry) on every such keystroke is
+    /// what made the command line feel laggy.
+    /// The buffer pane's and tab strip's flags are per group
+    /// (`Group.buffer_dirty`, `Group.tabs_dirty`).
+    ///
+    /// The tree's own flag has three levels rather than two: moving the
+    /// cursor changes exactly two rows' background, and repainting the
+    /// whole listing (a `write_text` *and* a `draw_icon` per entry) for
+    /// that is what made holding `j` down heavy. See `TreeDirty`.
+    dirty: TreeDirty = .full,
+};
+
+/// Reads the sidebar's width back into `tree_cols`: a divider drag
+/// changes the host's `fixed` cells without telling zoe. A no-op
+/// while the sidebar is hidden (it has no slot to read), and on a
+/// failed read, which keeps the last width known.
+pub fn syncTreeCols(self: *Ui) void {
+    if (!self.side.visible) return;
+    var state = self.client.getSplit(self.pane_split) catch return;
+    defer state.deinit();
+    const children = state.value().children;
+    if (children.len == 0) return;
+    const cols = children[0].fixed orelse return;
+    self.side.cols = zoe_workspace.clampSidebarCols(@intCast(@min(cols, zoe_workspace.max_sidebar_cols)));
+}
+
+pub fn toggleTree(self: *Ui) !void {
+    // Ctrl+B is also the shortest way *to* the sidebar, so showing it
+    // focuses it: opening a pane you then have to Ctrl+W into is two
+    // chords for one intention. Hiding it hands focus back.
+    if (!self.side.visible) {
+        self.focus = .tree;
+    } else if (self.focus == .tree) {
+        self.focus = .buffer;
+        cancelFind(self);
+        cancelTreeAsk(self);
+    }
+    try setTreeVisible(self, !self.side.visible);
+}
+
+/// Shows or hides the sidebar, leaving the keyboard to the caller.
+pub fn setTreeVisible(self: *Ui, visible: bool) !void {
+    // The width it was dragged to, before the split forgets it.
+    syncTreeCols(self);
+    self.side.visible = visible;
+    // Dropping the layer from the split reclaims its columns but
+    // leaves the layer itself mapped, and the host draws every mapped
+    // layer's scrollbars in a pass of their own, over the top of
+    // everything -- so a hidden sidebar left its scrollbar floating
+    // down the middle of the buffer. Hiding the layer is what the
+    // `visibility` property is for (see core.zig): the tree keeps its
+    // cells, its scroll position and its metadata for when it comes
+    // back.
+    self.client.setLayerVisible(self.side.layer, self.side.visible) catch {};
+    try self.applySplitChildren();
+    // The buffer pane -- and the strip above it -- is about to be
+    // re-laid-out wider or narrower.
+    self.buf.full_redraw = true;
+    self.grp.buffer_dirty = true;
+    render_ui.markTreeDirty(self, .full);
+    self.grp.tabs_dirty = true;
+    self.status_dirty = true;
+}
+
+/// Ctrl+H: flips "show everything" and re-reads the tree under it.
+///
+/// The listing has to be rebuilt rather than re-filtered, because the
+/// rows that were hidden were never read (see `Tree.reload`) -- which
+/// is also why the open folders and the cursor are restored by path.
+/// A search in progress is dropped: its candidates are indices into
+/// the listing that is about to be replaced.
+pub fn toggleHidden(self: *Ui) !void {
+    cancelFind(self);
+    cancelTreeEdit(self);
+    self.tree.visible.show_hidden = !self.tree.visible.show_hidden;
+    self.tree.reload(self.io) catch {};
+    clampTreeScroll(self);
+    try self.syncContentSizes();
+    scrollTreeToCursor(self);
+    render_ui.markTreeDirty(self, .full);
+    self.buf.ed.setStatus("hidden files {s}", .{
+        if (self.tree.visible.show_hidden) "shown" else "hidden",
+    });
+    self.status_dirty = true;
 }

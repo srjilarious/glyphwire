@@ -40,7 +40,7 @@ const Bounds = ui.Bounds;
 const Document = @import("document.zig").Document;
 const Color = ui.Color;
 const Group = ui.Group;
-const TreeDirty = ui.TreeDirty;
+const TreeDirty = treepane.TreeDirty;
 const first_parse_budget_ms = ui.first_parse_budget_ms;
 const hover_max_cols = ui.hover_max_cols;
 const hover_max_rows = ui.hover_max_rows;
@@ -65,9 +65,9 @@ pub fn render(self: *Ui) !void {
 
     // Before the rows, so the host has scrolled to where the cursor
     // is by the time the frame it belongs to lands.
-    if (self.tree_scroll_pending) |p| {
-        self.tree_scroll_pending = null;
-        try batch.setLayerScrollOffset(self.tree_layer, p.row, p.col);
+    if (self.side.scroll_pending) |p| {
+        self.side.scroll_pending = null;
+        try batch.setLayerScrollOffset(self.side.layer, p.row, p.col);
     }
 
     // Read before the groups are drawn, which clears their flags: the
@@ -78,14 +78,14 @@ pub fn render(self: *Ui) !void {
         if (!g.buffer_dirty and !g.tabs_dirty) continue;
         try renderGroup(self, &batch, g);
     }
-    if (self.tree_visible) switch (self.tree_dirty) {
+    if (self.side.visible) switch (self.side.dirty) {
         .none => {},
         .selection => try renderTreeSelection(self, &batch),
         .full => try renderTree(self, &batch),
     };
     // A keystroke in the sidebar's name field: its row and nothing
     // else, unless the whole listing was just written anyway.
-    if (self.tree_visible and self.tree_edit_dirty and self.tree_dirty != .full)
+    if (self.side.visible and self.side.edit_dirty and self.side.dirty != .full)
         try renderTreeEditRow(self, &batch, treepane.treeContentCols(self));
     if (self.status_dirty) try renderStatus(self, &batch);
     // Last in the frame, as they are last in the compositing order. The
@@ -152,8 +152,8 @@ pub fn render(self: *Ui) !void {
     self.prof.add(.send, t_send);
     self.prof.endFrame();
 
-    self.tree_dirty = .none;
-    self.tree_edit_dirty = false;
+    self.side.dirty = .none;
+    self.side.edit_dirty = false;
     self.status_dirty = false;
     self.popups.clearDirty();
     // Every shown view has read the journal for this frame.
@@ -165,8 +165,8 @@ pub fn render(self: *Ui) !void {
 /// single-layer one. A new popup in `Popups` is covered without an edit
 /// here.
 pub fn anyDirty(self: *const Ui) bool {
-    return anyGroupDirty(self) or self.tree_dirty != .none or self.status_dirty or
-        self.tree_edit_dirty or self.tree_scroll_pending != null or
+    return anyGroupDirty(self) or self.side.dirty != .none or self.status_dirty or
+        self.side.edit_dirty or self.side.scroll_pending != null or
         self.finder.dirty or self.palette.dirty or self.ext.list.dirty or self.theme_picker.popup.dirty or
         self.pick.popup.dirty or self.grep.popup.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
 }
@@ -212,7 +212,7 @@ pub fn renderGroup(self: *Ui, batch: *glyphwire.client.Client.Batch, g: *Group) 
 /// lowers it: a full repaint already owed stays owed however many
 /// cursor moves land on top of it before the next frame.
 pub fn markTreeDirty(self: *Ui, level: TreeDirty) void {
-    if (@intFromEnum(level) > @intFromEnum(self.tree_dirty)) self.tree_dirty = level;
+    if (@intFromEnum(level) > @intFromEnum(self.side.dirty)) self.side.dirty = level;
 }
 
 /// Writes one run at `(row, col)` on a layer -- a single positioned
@@ -1689,7 +1689,7 @@ pub fn cursorGrapheme(self: *Ui) ![]u8 {
 }
 
 pub fn renderTree(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    const b = self.tree_bounds;
+    const b = self.side.bounds;
     if (b.cols == 0 or b.rows == 0) return;
 
     // The whole listing is written, not just the visible slice: the
@@ -1703,10 +1703,10 @@ pub fn renderTree(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
 
     // The name field stands in for the highlight while it is up: it is
     // where the keyboard is.
-    const editing = self.tree_edit != null;
+    const editing = self.side.edit != null;
     var r: usize = 0;
     while (r < content_rows) : (r += 1) {
-        if (self.tree_edit) |te| {
+        if (self.side.edit) |te| {
             if (r == te.row) {
                 try renderTreeEditRow(self, batch, content_cols);
                 continue;
@@ -1721,7 +1721,7 @@ pub fn renderTree(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             try line.appendSlice(self.alloc, e.name);
             // The host pads the row to the full content width.
             try batch.writeText(line.items, .{
-                .layer = self.tree_layer,
+                .layer = self.side.layer,
                 .row = r,
                 .col = 0,
                 // A row that is only here because Ctrl+H is on is
@@ -1754,23 +1754,23 @@ pub fn renderTree(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             // shrink it back to the narrow cell width. Falls back to
             // `.fit` if the cell metrics somehow didn't load.
             const natural = self.cell_px_h > 0;
-            try batch.drawIcon(r, e.depth * tree_mod.indent_cols, iconFor(e), .{ .layer = self.tree_layer, .scale = if (natural) .natural else .fit,
+            try batch.drawIcon(r, e.depth * tree_mod.indent_cols, iconFor(e), .{ .layer = self.side.layer, .scale = if (natural) .natural else .fit,
                 .h_align = .start,
                 .v_align = .center,
                 .max_h = if (natural) self.cell_px_h else null,
                 .foreground = true,
             });
         } else {
-            try batch.clear(.{ .layer = self.tree_layer, .row = r, .rows = 1, .cols = content_cols, .bg = role(.sidebar_bg) });
+            try batch.clear(.{ .layer = self.side.layer, .row = r, .rows = 1, .cols = content_cols, .bg = role(.sidebar_bg) });
         }
     }
 
-    self.tree_painted = .{ .row = self.tree.cursor, .focused = self.focus == .tree, .shown = !editing };
+    self.side.painted = .{ .row = self.tree.cursor, .focused = self.focus == .tree, .shown = !editing };
 }
 
 /// Whether `e` is the entry the sidebar's clipboard holds as a cut.
 fn isCutEntry(self: *const Ui, e: tree_mod.Entry) bool {
-    const c = self.tree_clip orelse return false;
+    const c = self.side.clip orelse return false;
     return c.cut and std.mem.eql(u8, c.path, e.path);
 }
 
@@ -1786,7 +1786,7 @@ fn treeCursorBg(focused: bool) Color {
 /// typed name and the caret, on the highlight. The cheap repaint for a
 /// keystroke in the field -- the rest of the listing hasn't moved.
 pub fn renderTreeEditRow(self: *Ui, batch: *glyphwire.client.Client.Batch, content_cols: usize) !void {
-    const te = &(self.tree_edit orelse return);
+    const te = &(self.side.edit orelse return);
     const text = te.field.text();
     const indent = te.depth * tree_mod.indent_cols;
     const start = indent + tree_mod.icon_cols;
@@ -1796,7 +1796,7 @@ pub fn renderTreeEditRow(self: *Ui, batch: *glyphwire.client.Client.Batch, conte
     try line.appendNTimes(self.alloc, ' ', start);
     try line.appendSlice(self.alloc, text);
     try batch.writeText(line.items, .{
-        .layer = self.tree_layer,
+        .layer = self.side.layer,
         .row = te.row,
         .col = 0,
         .fg = role(.fg),
@@ -1813,7 +1813,7 @@ pub fn renderTreeEditRow(self: *Ui, batch: *glyphwire.client.Client.Batch, conte
         else
             " ";
         try batch.writeText(under, .{
-            .layer = self.tree_layer,
+            .layer = self.side.layer,
             .row = te.row,
             .col = caret_col,
             .fg = role(.selection_bg),
@@ -1827,7 +1827,7 @@ pub fn renderTreeEditRow(self: *Ui, batch: *glyphwire.client.Client.Batch, conte
     const icon: []const u8 = switch (te.kind) {
         .rename => if (self.tree.at(te.row)) |e| iconFor(e) else "file/folder",
         .create_dir => "file/folder",
-        .paste => if (self.tree_clip) |c|
+        .paste => if (self.side.clip) |c|
             (if (c.is_dir) "file/folder" else ls_icons.iconForFileName(text) orelse ls_icons.iconForExtension(text))
         else
             "file/folder",
@@ -1837,7 +1837,7 @@ pub fn renderTreeEditRow(self: *Ui, batch: *glyphwire.client.Client.Batch, conte
             ls_icons.iconForFileName(text) orelse ls_icons.iconForExtension(text),
     };
     const natural = self.cell_px_h > 0;
-    try batch.drawIcon(te.row, indent, icon, .{ .layer = self.tree_layer, .scale = if (natural) .natural else .fit,
+    try batch.drawIcon(te.row, indent, icon, .{ .layer = self.side.layer, .scale = if (natural) .natural else .fit,
         .h_align = .start,
         .v_align = .center,
         .max_h = if (natural) self.cell_px_h else null,
@@ -1856,20 +1856,20 @@ pub fn renderTreeEditRow(self: *Ui, batch: *glyphwire.client.Client.Batch, conte
 /// (drawn `foreground: true`) survive untouched, which is the whole
 /// reason it exists -- see docs/api.md.
 pub fn renderTreeSelection(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    if (self.tree_bounds.cols == 0 or self.tree_bounds.rows == 0) return;
+    if (self.side.bounds.cols == 0 or self.side.bounds.rows == 0) return;
     // The field's start and end repaint in full; there is no
     // highlight to move while it is up.
-    if (self.tree_edit != null) return;
+    if (self.side.edit != null) return;
     const focused = self.focus == .tree;
     const cols = treepane.treeContentCols(self);
-    const was = self.tree_painted;
+    const was = self.side.painted;
     if (was.shown and was.focused == focused and was.row == self.tree.cursor) return;
 
     if (was.shown and was.row != self.tree.cursor) {
-        try batch.setBg(.{ .layer = self.tree_layer, .row = was.row, .rows = 1, .cols = cols, .bg = role(.sidebar_bg) });
+        try batch.setBg(.{ .layer = self.side.layer, .row = was.row, .rows = 1, .cols = cols, .bg = role(.sidebar_bg) });
     }
-    try batch.setBg(.{ .layer = self.tree_layer, .row = self.tree.cursor, .rows = 1, .cols = cols, .bg = treeCursorBg(focused) });
-    self.tree_painted = .{ .row = self.tree.cursor, .focused = focused, .shown = true };
+    try batch.setBg(.{ .layer = self.side.layer, .row = self.tree.cursor, .rows = 1, .cols = cols, .bg = treeCursorBg(focused) });
+    self.side.painted = .{ .row = self.tree.cursor, .focused = focused, .shown = true };
 }
 
 pub fn iconFor(e: tree_mod.Entry) []const u8 {
@@ -2012,7 +2012,7 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // readable while it runs.
     // The sidebar's name field says what Enter will do, or why the
     // last one didn't.
-    if (self.tree_ask) |a| {
+    if (self.side.ask) |a| {
         // The delete question, in the error colour: it is the one
         // prompt here whose yes can't be taken back from inside zoe.
         fg = role(.message_error);
@@ -2025,7 +2025,7 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             else
                 try line.print(self.alloc, " Delete {s} for good? (y/n)", .{what}),
         }
-    } else if (self.tree_edit) |te| {
+    } else if (self.side.edit) |te| {
         if (te.err) |msg| {
             fg = role(.message_error);
             try line.print(self.alloc, " {s}", .{msg});
@@ -2039,7 +2039,7 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
                 .paste => try line.print(self.alloc, " {s} is taken in {s}; paste under a new name  (Enter pastes, Esc cancels)", .{ te.old_name, where }),
             }
         }
-    } else if (self.find) |f| {
+    } else if (self.side.find) |f| {
         const prompt: []const u8 = if (f.scope == .deep) "/" else "find: ";
         const n = f.hits.items.len;
         if (n == 0) {
@@ -2120,8 +2120,8 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // Only the plain status form starts with the mode word; the tree's
     // search and name field take the row with text of their own.
     const show_mode = self.buf.ed.mode != .command and self.buf.ed.mode != .search and
-        self.buf.ed.mode != .goto_line and self.buf.ed.status.items.len == 0 and self.find == null and self.tree_edit == null and
-        self.tree_ask == null;
+        self.buf.ed.mode != .goto_line and self.buf.ed.status.items.len == 0 and self.side.find == null and self.side.edit == null and
+        self.side.ask == null;
     const opts: glyphwire.client.Client.TextOpts = .{
         .layer = self.status_layer,
         .row = 0,

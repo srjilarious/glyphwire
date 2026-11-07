@@ -85,7 +85,7 @@ pub fn setOtherGroupsVisible(self: *Ui, visible: bool) void {
 /// Re-points the editors' slot of `pane_split` at `editorsChild`,
 /// keeping the slot's size (the sidebar's dragged width).
 pub fn replaceEditorsSlot(self: *Ui) !void {
-    const index: usize = if (self.tree_visible) 1 else 0;
+    const index: usize = if (self.side.visible) 1 else 0;
     try self.client.replaceSplitChild(self.pane_split, index, .{ .split = editorsChild(self).split.? });
 }
 
@@ -116,7 +116,7 @@ pub fn replaceInListHolding(self: *Ui, node: *const groups.Node) !void {
     } else {
         // The editors follow the sidebar when it is shown (see
         // `applySplitChildren`).
-        const index: usize = if (self.tree_visible) 1 else 0;
+        const index: usize = if (self.side.visible) 1 else 0;
         try self.client.replaceSplitChild(self.pane_split, index, child);
     }
 }
@@ -467,7 +467,7 @@ pub fn focusToward(self: *Ui, dir: groups.Direction) void {
         if (dir != .right) return;
         // Zoomed, the one group on screen is the one facing it.
         if (self.zoomed != null) return focusGroup(self, self.grp);
-        const t = self.tree_bounds;
+        const t = self.side.bounds;
         const from: groups.Rect = .{ .row = t.row, .col = t.col, .cols = t.cols, .rows = t.rows };
         focusGroup(self, groupFacing(self, from, null, dir) orelse self.grp);
         return;
@@ -477,7 +477,7 @@ pub fn focusToward(self: *Ui, dir: groups.Direction) void {
     unzoom(self) catch {};
     if (groupFacing(self, self.grp.rect(), self.grp, dir)) |g| {
         focusGroup(self, g);
-    } else if (dir == .left and self.tree_visible) {
+    } else if (dir == .left and self.side.visible) {
         self.setFocus(.tree);
     }
 }
@@ -517,7 +517,7 @@ pub fn cycleFocus(self: *Ui) !void {
     const here = std.mem.indexOfScalar(groups.GroupId, order.items, self.grp.id) orelse 0;
     if (here + 1 < order.items.len) {
         focusGroup(self, groupById(self, order.items[here + 1]));
-    } else if (self.tree_visible) {
+    } else if (self.side.visible) {
         self.setFocus(.tree);
     } else {
         focusGroup(self, groupById(self, order.items[0]));

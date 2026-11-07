@@ -274,6 +274,6 @@ pub fn themeChanged(self: *Ui, st: themes.Stored) !void {
     // Restyled per list as it opens; one up now closes like the hover.
     pickglue.closePick(self);
 
-    self.tree_dirty = .full;
+    self.side.dirty = .full;
     self.status_dirty = true;
 }

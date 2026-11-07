@@ -503,10 +503,10 @@ pub fn isVisible(self: *Ui) bool {
 }
 
 pub fn handleTreeClick(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
-    if (!self.tree_visible) return;
+    if (!self.side.visible) return;
     // The click reports a root-grid cell; the panes are laid out on
     // that same grid, so a hit test is just the pane's bounds.
-    const b = self.tree_bounds;
+    const b = self.side.bounds;
     if (ev.cell.row < b.row or ev.cell.row >= b.row + b.rows) return;
     if (ev.cell.col < b.col or ev.cell.col >= b.col + b.cols) return;
     // A click abandons a name being typed -- and takes the virtual
@@ -515,7 +515,7 @@ pub fn handleTreeClick(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
     treepane.cancelTreeEdit(self);
     treepane.cancelTreeAsk(self);
 
-    const index = self.tree_scroll.row + (ev.cell.row - b.row);
+    const index = self.side.scroll.row + (ev.cell.row - b.row);
     if (index >= self.tree.len()) return;
     // A click is a new starting point, so it drops any search the way
     // every other cursor move does.

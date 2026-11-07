@@ -188,7 +188,7 @@ pub fn checkDisk(self: *Ui) void {
 /// indices a re-read would shift -- and caught on the next beat once
 /// they close (`disk_check_retry` makes sure there is one).
 pub fn checkTreeDisk(self: *Ui) !void {
-    self.disk.check_retry = self.find != null or self.tree_edit != null;
+    self.disk.check_retry = self.side.find != null or self.side.edit != null;
     if (self.disk.check_retry) return;
     if (!self.tree.changedOnDisk(self.io)) return;
     try refreshTree(self, null);

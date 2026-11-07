@@ -107,9 +107,9 @@ pub fn changeDir(self: *Ui, target: ?[]const u8) void {
         treepane.cancelFind(self);
         self.tree.deinit();
         self.tree = fresh;
-        self.tree_scroll = .{};
-        self.tree_scroll_pending = null;
-        self.client.setLayerScrollOffset(self.tree_layer, 0, 0) catch {};
+        self.side.scroll = .{};
+        self.side.scroll_pending = null;
+        self.client.setLayerScrollOffset(self.side.layer, 0, 0) catch {};
         self.syncContentSizes() catch {};
     } else |_| {}
 
@@ -249,9 +249,9 @@ pub fn autosaveWorkspace(self: *Ui) bool {
 pub fn workspaceSnapshot(self: *Ui, arena: std.mem.Allocator) !zoe_workspace.Snapshot {
     const folders = try arena.alloc(zoe_workspace.FolderSpec, self.tree.roots.items.len);
     for (self.tree.roots.items, folders) |r, *f| f.* = .{ .path = r.path, .name = r.name };
-    self.syncTreeCols();
+    treepane.syncTreeCols(self);
     return .{
-        .sidebar = .{ .width = self.tree_cols, .visible = self.tree_visible },
+        .sidebar = .{ .width = self.side.cols, .visible = self.side.visible },
         .folders = folders,
         .theme = switch (self.theme_source) {
             .named => self.th.name(),
@@ -386,11 +386,11 @@ pub fn workspaceOpen(self: *Ui, path: []const u8) !void {
     if (ws.sidebar) |sb| {
         // Read the current width first so `setTreeVisible`'s own
         // read-back can't overwrite the workspace's.
-        self.syncTreeCols();
+        treepane.syncTreeCols(self);
         if (self.focus == .tree and !sb.visible) self.setFocus(.buffer);
-        self.tree_visible = sb.visible;
-        self.tree_cols = sb.width;
-        self.client.setLayerVisible(self.tree_layer, sb.visible) catch {};
+        self.side.visible = sb.visible;
+        self.side.cols = sb.width;
+        self.client.setLayerVisible(self.side.layer, sb.visible) catch {};
         try self.applySplitChildren();
         render_ui.markTreeDirty(self, .full);
     }
@@ -436,9 +436,9 @@ pub fn replaceFolders(self: *Ui, folders: []const zoe_workspace.Folder) !void {
     }
     self.tree.deinit();
     self.tree = fresh;
-    self.tree_scroll = .{};
-    self.tree_scroll_pending = null;
-    self.client.setLayerScrollOffset(self.tree_layer, 0, 0) catch {};
+    self.side.scroll = .{};
+    self.side.scroll_pending = null;
+    self.client.setLayerScrollOffset(self.side.layer, 0, 0) catch {};
     try treeChanged(self);
 }
 
