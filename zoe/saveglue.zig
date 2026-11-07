@@ -26,6 +26,7 @@ const Editor = editor.Editor;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const diskglue = @import("diskglue.zig");
 const backupglue = @import("backupglue.zig");
 const lspglue = @import("lspglue.zig");
 const syntaxglue = @import("syntaxglue.zig");
@@ -92,7 +93,7 @@ pub fn saveSlot(self: *Ui, slot: *Slot, target: ?[]const u8, force: bool) bool {
     backupglue.dropBackup(self, slot);
     // Our own write moves the mtime too; this is the version on disk
     // now, not an outside change to react to.
-    slot.doc.disk = self.diskStamp(slot.ed.path orelse dest);
+    slot.doc.disk = diskglue.diskStamp(self, slot.ed.path orelse dest);
     slot.doc.disk_warned = null;
     // A deleted file just came back.
     slot.doc.gone = false;

@@ -19,6 +19,7 @@
 //! need: a view per person over the one document.
 
 const std = @import("std");
+const diskglue = @import("diskglue.zig");
 const syntax = @import("applib").syntax;
 const Buffer = @import("buffer.zig").Buffer;
 const LineEnding = @import("fileformat.zig").LineEnding;
@@ -74,7 +75,7 @@ pub const Document = struct {
     abs_path: ?[]u8 = null,
 
     /// The file's size and mtime as of zoe's last read or write of it --
-    /// what `Ui.checkDisk` compares against to notice a change made
+    /// what `diskglue.checkDisk` compares against to notice a change made
     /// outside zoe. Null for a scratch buffer, or a `[New]` one until its
     /// first `:w`. `disk_warned` is the changed stamp already reported
     /// for a modified buffer, so it is reported once, not every poll.

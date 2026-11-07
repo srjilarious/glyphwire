@@ -17,6 +17,7 @@ const lineedit = @import("applib").lineedit;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const diskglue = @import("diskglue.zig");
 const lspglue = @import("lspglue.zig");
 const render_ui = @import("render.zig");
 const syntaxglue = @import("syntaxglue.zig");
@@ -477,7 +478,7 @@ pub fn commitTreeEdit(self: *Ui) !void {
             defer self.alloc.free(new_abs);
             retargetBuffers(self, old_abs, new_abs);
             cancelTreeEdit(self);
-            try self.refreshTree(new_abs);
+            try diskglue.refreshTree(self, new_abs);
         },
         .create, .create_dir => {
             fsops.checkNewPath(name) catch |err| {
@@ -495,7 +496,7 @@ pub fn commitTreeEdit(self: *Ui) !void {
                 return;
             };
             cancelTreeEdit(self);
-            try self.refreshTree(abs);
+            try diskglue.refreshTree(self, abs);
             if (!as_dir) {
                 try self.openFile(abs);
                 self.setFocus(.buffer);
@@ -676,7 +677,7 @@ fn pasteTo(self: *Ui, dest: []const u8) !void {
         // A copy can stop partway; whatever did land is shown.
         const why = if (result.first_error) |err| treeEditError(err) else "E: not all of it could be copied";
         self.buf.ed.setStatus("{s} ({s})", .{ why, name });
-        try self.refreshTree(dest);
+        try diskglue.refreshTree(self, dest);
         self.status_dirty = true;
         return;
     }
@@ -689,7 +690,7 @@ fn pasteTo(self: *Ui, dest: []const u8) !void {
     } else {
         self.buf.ed.setStatus(" Copied {s} to {s}", .{ name, where });
     }
-    try self.refreshTree(dest);
+    try diskglue.refreshTree(self, dest);
     self.status_dirty = true;
 }
 
