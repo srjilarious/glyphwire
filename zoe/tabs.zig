@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
+const tabstrip = @import("applib").tabstrip;
 
 /// The close box. One cell, and a plain `×` (U+00D7) rather than a
 /// heavier dingbat -- it is in every font a terminal is likely to use,
@@ -58,6 +59,10 @@ pub const Span = struct {
     /// The single column the close box occupies.
     close: usize,
 };
+
+/// One group's strip: its spans, scroll and what was last pushed to its
+/// layer (`applib/tabstrip.zig`).
+pub const Strip = tabstrip.Strip(Span);
 
 /// What a click at some strip column landed on.
 pub const Hit = struct {
@@ -155,7 +160,7 @@ pub const TipArea = struct {
     /// The tab strip's row and first column on screen.
     strip_row: usize,
     strip_col: usize,
-    /// The strip's horizontal scroll, as in `Ui.tab_scroll`.
+    /// The strip's horizontal scroll, as in `Group.strip.scroll`.
     scroll: usize,
     /// The columns the tooltip must stay inside -- the whole window, so a
     /// long path can extend left over the file tree.

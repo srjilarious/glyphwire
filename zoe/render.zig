@@ -122,7 +122,10 @@ pub fn render(self: *Ui) !void {
     // repaint (a scroll, a wrap) as well as its own changes.
     if (self.popups.completion.dirty or (self.completion != null and focused_buffer_dirty))
         try self.renderCompletion(&batch);
-    if (self.popups.path_menu.dirty) try self.renderPathMenu(&batch);
+    if (self.popups.path_menu.dirty or self.cmdline.completer.changed) {
+        const sb = self.status_bounds;
+        try self.cmdline.renderMenu(&batch, &self.popups.path_menu, .{ .row = sb.row, .col = sb.col, .cols = sb.cols }, self.buf.ed.cmdline.text());
+    }
     // With the statusline, which every input repaints, and with the
     // buffer, whose pane it is placed against.
     if (self.status_dirty or focused_buffer_dirty) try self.renderFindBar(&batch);
@@ -159,7 +162,7 @@ pub fn anyDirty(self: *const Ui) bool {
     return self.anyGroupDirty() or self.tree_dirty != .none or self.status_dirty or
         self.tree_edit_dirty or self.tree_scroll_pending != null or
         self.finder.dirty or self.palette.dirty or self.ext_list.dirty or self.theme_picker.dirty or
-        self.pick.dirty or self.grep.dirty or self.popups.anyDirty();
+        self.pick.dirty or self.grep.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
 }
 
 pub fn anyGroupDirty(self: *const Ui) bool {
@@ -1061,7 +1064,7 @@ pub fn renderTabTip(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     const g = self.tab_tip_group orelse return self.popups.tab_tip.hide(batch);
     // The buffer list or the strip may have changed under a tooltip
     // that is still up.
-    if (hide or index >= g.buffers.items.len or index >= g.tab_spans.items.len)
+    if (hide or index >= g.buffers.items.len or index >= g.strip.spans.items.len)
         return self.popups.tab_tip.hide(batch);
     const slot = g.buffers.items[index];
     const abs = self.slotAbs(slot) orelse return self.popups.tab_tip.hide(batch);
@@ -1072,12 +1075,12 @@ pub fn renderTabTip(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     // The window's full width: the statusline spans it.
     const area: tabs.TipArea = .{
         .strip_row = g.tabs_bounds.row,
-        .strip_col = g.tabs_bounds.col + g.tab_win.left,
-        .scroll = g.tab_scroll,
+        .strip_col = g.tabs_bounds.col + g.strip.win.left,
+        .scroll = g.strip.scroll,
         .area_col = self.status_bounds.col,
         .area_cols = self.status_bounds.cols,
     };
-    const r = tabs.tipRect(g.tab_spans.items[index], glyphwire.stringWidth(path), area) orelse
+    const r = tabs.tipRect(g.strip.spans.items[index], glyphwire.stringWidth(path), area) orelse
         return self.popups.tab_tip.hide(batch);
     const clipped = tabs.clipHead(path, r.cols - tabs.tip_chrome_cols);
 
@@ -2084,26 +2087,19 @@ pub fn renderTabs(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
     }
 
     const g = self.grp;
-    g.tab_total = try tabs.layout(self.alloc, labels.items, &g.tab_spans);
-    g.tab_win = tabstrip.window(g.tab_total, b.cols);
+    g.strip.total = try tabs.layout(self.alloc, labels.items, &g.strip.spans);
     // The shown tab is scrolled into view when it, or the strip, has
     // changed; otherwise the strip keeps the scroll an arrow or the
     // wheel gave it.
-    const follow = g.tab_follow.changed(g.active, g.tab_spans.items.len, g.tab_total, b.cols);
-    if (follow and g.active < g.tab_spans.items.len) {
-        const span = g.tab_spans.items[g.active];
-        g.tab_scroll = tabstrip.scrollToShow(span.start, span.end, g.tab_win, g.tab_scroll, g.tab_total);
-    } else {
-        g.tab_scroll = g.tab_win.clamp(g.tab_scroll, g.tab_total);
-    }
-    try self.syncTabScrollbar(batch);
+    g.strip.fit(g.active, b.cols);
+    try g.strip.syncLayer(batch, g.tabs_layer);
 
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(self.alloc);
 
     try batch.clear(.{ .layer = self.grp.tabs_layer, .row = 0, .rows = 1, .bg = role(.tab_bar_bg) });
 
-    for (self.grp.tab_spans.items, labels.items, 0..) |span, tab, i| {
+    for (self.grp.strip.spans.items, labels.items, 0..) |span, tab, i| {
         const active = i == self.grp.active;
         const bg = if (active) role(.bg) else role(.tab_bg);
         // The deleted mark is a run of its own, in the error colour.
@@ -2136,11 +2132,11 @@ pub fn renderTabs(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
             if (active and self.render_focused) role(.fg) else role(.fg_dim),
             bg,
         );
-        if (i + 1 < self.grp.tab_spans.items.len) {
+        if (i + 1 < self.grp.strip.spans.items.len) {
             try self.writeStripRun(batch, span.end, tabs.separator, role(.fg_dim), role(.tab_bar_bg));
         }
     }
-    try tabstrip.drawArrows(batch, g.tabs_layer, 0, g.tab_win, g.tab_scroll, g.tab_total, .{
+    try g.strip.paintArrows(batch, g.tabs_layer, 0, .{
         .fg = role(.fg),
         .fg_dim = role(.fg_dim),
         .bg = role(.tab_bar_bg),
@@ -2160,9 +2156,9 @@ pub fn writeStripRun(
     bg: Color,
 ) !void {
     const width = glyphwire.stringWidth(text);
-    const win = self.grp.tab_win;
-    const view_lo = self.grp.tab_scroll;
-    const view_hi = self.grp.tab_scroll + win.cols;
+    const win = self.grp.strip.win;
+    const view_lo = self.grp.strip.scroll;
+    const view_hi = self.grp.strip.scroll + win.cols;
     const lo = @max(start, view_lo);
     const hi = @min(start + width, view_hi);
     if (lo >= hi) return;
@@ -2172,22 +2168,6 @@ pub fn writeStripRun(
     const from = display.byteAtCol(text, lo - start, .{});
     const to = display.byteAtCol(text, hi - start, .{});
     try writeAt(batch, self.grp.tabs_layer, 0, win.left + lo - view_lo, text[from..to], fg, bg);
-}
-
-/// Keeps the tabs layer's virtual extent and offset in step with the
-/// strip, the same arrangement the buffer pane has: the layer's grid
-/// is only pane-wide, and reporting the strip's real width is what
-/// lets the host turn a shift+wheel or a drag over it into the
-/// `scroll_offset` `handleEvent` follows. Silent when nothing moved.
-pub fn syncTabScrollbar(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
-    const now: [2]usize = .{ self.grp.tab_win.extent(self.grp.tab_total), self.grp.tab_scroll };
-    if (std.mem.eql(usize, &now, &self.grp.pushed_tab_bar)) return;
-
-    if (now[0] != self.grp.pushed_tab_bar[0]) {
-        try batch.setLayerContentExtent(self.grp.tabs_layer, now[0], 1);
-    }
-    try batch.setLayerScrollOffset(self.grp.tabs_layer, 0, self.grp.tab_scroll);
-    self.grp.pushed_tab_bar = now;
 }
 
 /// The diagnostic the statusline should show, if any: whatever covers the

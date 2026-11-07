@@ -812,25 +812,11 @@ pub const Group = struct {
     tabs_bounds: Bounds = .{},
     buffer_bounds: Bounds = .{},
 
-    /// The tab strip's horizontal scroll, in strip columns, and the tab
-    /// spans the last layout produced (also strip coordinates --
-    /// `tab_win` turns them into screen columns). `renderTabs` refills
-    /// the spans; a click reads them back through `tabs.hit`.
-    tab_scroll: usize = 0,
-    tab_spans: std.ArrayList(tabs.Span) = .empty,
-    /// The strip's total width, so a scroll can be clamped without
-    /// re-running the layout.
-    tab_total: usize = 0,
-    /// Where the tabs show in the strip's row: between the scroll
-    /// arrows while it overflows (`tabstrip.window`).
-    tab_win: tabstrip.Window = .{ .arrows = false, .left = 0, .cols = 0 },
-    /// What the strip last scrolled the shown tab into view for: an
-    /// arrow or the wheel can scroll it away, and it stays put until
-    /// the shown tab or the strip changes.
-    tab_follow: tabstrip.Follow = .{},
-    /// The `(width, scroll)` last pushed to the tabs layer as its content
-    /// extent and offset, so a still strip is silent on the wire.
-    pushed_tab_bar: [2]usize = .{ std.math.maxInt(usize), 0 },
+    /// The tab strip's layout and scroll: the tab spans the last layout
+    /// produced (in strip columns -- `strip.win` turns them into screen
+    /// columns), the scroll, and what was last pushed to `tabs_layer`.
+    /// `renderTabs` refills it; a click reads it back through `tabs.hit`.
+    strip: tabs.Strip = .{},
 
     buffer_dirty: bool = true,
     tabs_dirty: bool = true,
@@ -1102,20 +1088,14 @@ pub const Ui = struct {
     /// inotify the next one is armed without waiting for an event.
     disk_check_retry: bool = false,
     tab_tip_shown: bool = false,
-    /// The context title last sent (`syncTitle`): `zoe` and the focused
-    /// buffer's file, which glyphwire-host shows in the window title.
-    title_buf: [glyphwire.Context.max_title_len]u8 = undefined,
-    title_len: usize = 0,
+    /// The context title (`syncTitle`): `zoe` and the focused buffer's
+    /// file, which glyphwire-host shows in the window title.
+    title: fullscreen.Title = .{},
 
     /// The completion popup, non-null while it is up (insert mode only).
     /// See `zoe/complete.zig` for the model and `afterInsertEdit` for when
     /// it opens, narrows and closes.
     completion: ?complete.Menu = null,
-    /// The `:` line's filename popup (Tab on a path argument), non-null
-    /// while it is up. See `zoe/pathmenu.zig`. A layer of its own rather
-    /// than the completion popup's: it hangs over the statusline, not
-    /// under a word in the buffer.
-    path_menu: ?pathmenu.Menu = null,
     /// Where the find widget was last drawn (window cells) while it is
     /// showing -- what a click is tested against. Redrawn with the
     /// statusline, which every input repaints.
@@ -1203,16 +1183,10 @@ pub const Ui = struct {
     /// The Lua extensions `zoe.conf.lua` turned on, and the commands and
     /// bindings they added (`zoe/ext.zig`). Null with no config file.
     extensions: ?*ext.Runtime = null,
-    /// The `:` and `/` lines' histories, shared by every buffer the same
-    /// way `keymaps` is (`Editor.cmd_history`). See `zoe/cmdhistory.zig`.
-    cmd_history: cmdhistory.History,
-    search_history: cmdhistory.History,
-    /// Where each is persisted (`zoe_history`, `zoe_search_history` in
-    /// the config directory). Owned; null when there is no config
-    /// directory or `GLYPHWIRE_NO_HISTORY` is set, and history is then
-    /// this session's only.
-    cmd_history_file: ?[]u8 = null,
-    search_history_file: ?[]u8 = null,
+    /// The `:` line's filename completion and the `:` and `/` lines'
+    /// histories, shared by every buffer the same way `keymaps` is
+    /// (`Editor.cmd_history`). See `zoe/cmdline.zig`.
+    cmdline: cmdline.CmdLine,
 
     /// The process environment, kept for `:cd` (`$HOME`) and passed on
     /// to the highlighter setup.
@@ -1422,8 +1396,7 @@ pub const Ui = struct {
             .alloc = alloc,
             .io = io,
             .keymaps = keymaps,
-            .cmd_history = .init(alloc),
-            .search_history = .init(alloc),
+            .cmdline = .init(alloc, io, environ.get("HOME")),
             .syntax_memo = .init(alloc),
             .client = client,
             .listener = listener,
@@ -1480,7 +1453,7 @@ pub const Ui = struct {
         }
         self.shell.setFrameStyle(self.th.panelStyle());
         // Best-effort too: a history that can't be read is an empty one.
-        self.loadHistories();
+        self.cmdline.loadHistories(self.environ);
 
         // After the config (which carries the server list) and before the
         // first buffer (which announces itself to whatever started).
@@ -1612,7 +1585,7 @@ pub const Ui = struct {
         // The tab strip scrolls sideways but draws no bar of its own: it
         // is one row tall, and a horizontal bar under it would double its
         // height for a scrollbar nothing needs to see. It still reports a
-        // `content_extent` (`syncTabScrollbar`), which is what makes the
+        // `content_extent` (`tabstrip.Strip.syncLayer`), which is what makes the
         // host treat it as scrollable and route a shift+wheel over it
         // back as a `scroll_offset`.
         try client.setLayerScrollbars(tabs_layer, false, false);
@@ -1897,8 +1870,8 @@ pub const Ui = struct {
         slot.ed.author = self.next_author;
         self.next_author += 1;
         slot.ed.keymaps = &self.keymaps;
-        slot.ed.cmd_history = &self.cmd_history;
-        slot.ed.search_history = &self.search_history;
+        slot.ed.cmd_history = &self.cmdline.cmd_history;
+        slot.ed.search_history = &self.cmdline.search_history;
         // A language picked by hand for this file last time, before
         // anything below asks which language it is in.
         self.applyRememberedSyntax(slot);
@@ -2041,16 +2014,12 @@ pub const Ui = struct {
         if (self.hover) |*h| h.deinit();
         if (self.hover_hl) |*h| h.deinit();
         if (self.completion) |*m| m.deinit();
-        if (self.path_menu) |*m| m.deinit();
         self.jumps.deinit(self.alloc);
         if (self.jump) |*j| j.deinit(self.alloc);
         // Before anything a command could reach: the Lua state goes first.
         if (self.extensions) |rt| rt.deinit();
         self.keymaps.deinit(self.alloc);
-        self.cmd_history.deinit();
-        self.search_history.deinit();
-        if (self.cmd_history_file) |p| self.alloc.free(p);
-        if (self.search_history_file) |p| self.alloc.free(p);
+        self.cmdline.deinit();
         self.client.destroyContext(self.context) catch {};
         self.tree.deinit();
         self.finder.deinit();
@@ -2083,7 +2052,7 @@ pub const Ui = struct {
         for (self.group_list.items) |g| {
             for (g.buffers.items) |slot| slot.deinit(self.alloc);
             g.buffers.deinit(self.alloc);
-            g.tab_spans.deinit(self.alloc);
+            g.strip.deinit(self.alloc);
             self.alloc.destroy(g);
         }
         self.group_list.deinit(self.alloc);
@@ -2578,7 +2547,7 @@ pub const Ui = struct {
             }
         }
         g.buffers.deinit(self.alloc);
-        g.tab_spans.deinit(self.alloc);
+        g.strip.deinit(self.alloc);
         self.alloc.destroy(g);
         for (self.group_list.items) |each| each.markRedraw();
     }
@@ -3140,12 +3109,8 @@ pub const Ui = struct {
                     // A wheel (plain or shifted) over a tab strip. Only
                     // the column matters -- the strip is one row tall --
                     // and the offset is recorded as already pushed so
-                    // `syncTabScrollbar` doesn't echo it straight back.
-                    if (so.layer == g.tabs_layer and so.col != g.tab_scroll) {
-                        g.tab_scroll = so.col;
-                        g.pushed_tab_bar[1] = so.col;
-                        g.tabs_dirty = true;
-                    }
+                    // `Strip.syncLayer` doesn't echo it straight back.
+                    if (so.layer == g.tabs_layer and g.strip.hostScrolled(so.col)) g.tabs_dirty = true;
                 }
             },
             // Focus came back or went away: the window, or a move to or
@@ -3302,7 +3267,10 @@ pub const Ui = struct {
                 // The same for the `:` line's filename popup, which also
                 // owns Tab there whether it is up or not.
                 if (self.focus == .buffer and self.buf.ed.mode == .command) {
-                    if (try self.cmdlineKey(k)) return;
+                    if (try self.cmdline.key(&self.buf.ed.cmdline, k, self.cmdline.menuRows(self.status_bounds.row))) {
+                        self.status_dirty = true;
+                        return;
+                    }
                 }
 
                 // Everything else is a binding (`actions.zig`), looked up
@@ -3332,7 +3300,7 @@ pub const Ui = struct {
                 const was_insert = self.buf.ed.mode == .insert;
                 try self.applyOutcome(try self.buf.ed.feedKey(k.key, k.mods));
                 // An Enter on the `:` or `/` line just recorded it.
-                self.flushHistories();
+                self.cmdline.flushHistories();
                 try self.syncPathMenu();
                 // Out of insert mode (into select mode, say), the popup has
                 // nothing left to complete.
@@ -3798,11 +3766,11 @@ pub const Ui = struct {
         const to = self.groupAt(cell) orelse return;
         const from = (self.findSlot(slot) orelse return).group;
         if (copy and to != from) {
-            const index: ?usize = if (dropStripCol(to, cell)) |col| tabs.dropIndex(to.tab_spans.items, col) else null;
+            const index: ?usize = if (dropStripCol(to, cell)) |col| tabs.dropIndex(to.strip.spans.items, col) else null;
             return self.copyTab(slot, to, index);
         }
         if (dropStripCol(to, cell)) |col| {
-            const index = tabs.dropIndex(to.tab_spans.items, col);
+            const index = tabs.dropIndex(to.strip.spans.items, col);
             try self.moveTab(slot, to, index);
         } else if (to != self.grp) {
             try self.moveTab(slot, to, null);
@@ -3837,7 +3805,7 @@ pub const Ui = struct {
     pub fn tabDropTarget(self: *const Ui, cell: glyphwire.CellPos) ?DropShown {
         const to = self.groupAt(cell) orelse return null;
         if (dropStripCol(to, cell)) |col| {
-            const spans = to.tab_spans.items;
+            const spans = to.strip.spans.items;
             const index = tabs.dropIndex(spans, col);
             // The left edge of the tab it would go in front of, or the
             // right edge of the last one for the end.
@@ -3848,9 +3816,9 @@ pub const Ui = struct {
             else
                 0;
             // A gap scrolled out of view is marked at the edge it's past.
-            const win = to.tab_win;
-            const shown_at = win.paneCol(to.tab_scroll, at) orelse
-                if (at < to.tab_scroll) win.left else win.left + win.cols;
+            const win = to.strip.win;
+            const shown_at = win.paneCol(to.strip.scroll, at) orelse
+                if (at < to.strip.scroll) win.left else win.left + win.cols;
             return .{ .layer = to.tabs_layer, .target = .{ .insert = .{ .row = 0, .col = shown_at, .rows = to.tabs_bounds.rows } } };
         }
         if (to != self.grp) return .{ .layer = to.buffer_layer, .target = .layer };
@@ -3884,7 +3852,7 @@ pub const Ui = struct {
         if (b.cols == 0 or b.rows == 0) return null;
         if (cell.row < b.row or cell.row >= b.row + b.rows) return null;
         if (cell.col < b.col or cell.col >= b.col + b.cols) return null;
-        return g.tab_win.at(g.tab_scroll, cell.col - b.col);
+        return g.strip.spotAt(cell.col - b.col);
     }
 
     /// The tab under a root-grid cell, or null when the cell isn't on
@@ -3892,7 +3860,7 @@ pub const Ui = struct {
     /// which the spans `renderTabs` recorded answer directly.
     pub fn tabAt(g: *const Group, cell: glyphwire.CellPos) ?tabs.Hit {
         return switch (stripSpotAt(g, cell) orelse return null) {
-            .strip => |col| tabs.hit(g.tab_spans.items, col),
+            .strip => |col| tabs.hit(g.strip.spans.items, col),
             .back, .forward, .past => null,
         };
     }
@@ -3901,24 +3869,14 @@ pub const Ui = struct {
     /// off the strip. An arrow counts as the visible edge next to it, so
     /// a drop there lands at the first or last tab in view.
     fn dropStripCol(g: *const Group, cell: glyphwire.CellPos) ?usize {
-        return switch (stripSpotAt(g, cell) orelse return null) {
-            .strip => |col| col,
-            .back => g.tab_scroll,
-            .forward => g.tab_scroll + g.tab_win.cols,
-            .past => g.tab_total,
-        };
+        _ = stripSpotAt(g, cell) orelse return null;
+        return g.strip.dropCol(cell.col - g.tabs_bounds.col);
     }
 
     /// A click on one of `g`'s strip arrows: scrolls the next tab hidden
     /// that way into view. The shown tab stays shown.
     fn stepStrip(g: *Group, forward: bool) void {
-        const next = if (forward)
-            tabstrip.stepForward(g.tab_spans.items, g.tab_scroll, g.tab_win, g.tab_total)
-        else
-            tabstrip.stepBack(g.tab_spans.items, g.tab_scroll);
-        if (next == g.tab_scroll) return;
-        g.tab_scroll = next;
-        g.tabs_dirty = true;
+        if (g.strip.step(forward)) g.tabs_dirty = true;
     }
 
     /// The group whose strip or pane is under `cell`, if any.
@@ -4087,19 +4045,16 @@ pub const Ui = struct {
     }
 
     // ── Command line, filename popup and history (cmdline.zig) ──────────
-    pub const cmdlineKey = cmdline.cmdlineKey;
-    pub const completePath = cmdline.completePath;
-    pub const acceptPathPick = cmdline.acceptPathPick;
-    pub const syncPathMenu = cmdline.syncPathMenu;
-    pub const closePathMenu = cmdline.closePathMenu;
-    pub const scanPathMatches = cmdline.scanPathMatches;
-    pub const replaceCmdline = cmdline.replaceCmdline;
-    pub const pathMenuRows = cmdline.pathMenuRows;
-    pub const renderPathMenu = cmdline.renderPathMenu;
-    pub const loadHistories = cmdline.loadHistories;
-    pub const loadHistory = cmdline.loadHistory;
-    pub const flushHistories = cmdline.flushHistories;
-    pub const flushHistory = cmdline.flushHistory;
+    /// After anything that may have changed the `:` line, or taken it
+    /// away: an open filename popup follows it (`CmdLine.sync`).
+    pub fn syncPathMenu(self: *Ui) !void {
+        const up = self.focus == .buffer and self.buf.ed.mode == .command;
+        try self.cmdline.sync(if (up) &self.buf.ed.cmdline else null);
+    }
+
+    pub fn closePathMenu(self: *Ui) void {
+        self.cmdline.completer.close();
+    }
 
     // ── Editor outcomes ─────────────────────────────────────────────────
 
@@ -4702,7 +4657,7 @@ pub const Ui = struct {
             return err;
         };
         g.active = 0;
-        g.tab_scroll = 0;
+        g.strip.reset();
         self.buf = fresh;
         g.markRedraw();
     }
@@ -5861,12 +5816,7 @@ pub const Ui = struct {
         };
         var home_buf: [std.fs.max_path_bytes]u8 = undefined;
         const shown = homepath.collapseHome(where, self.environ.get("HOME"), &home_buf);
-        var next: [glyphwire.Context.max_title_len]u8 = undefined;
-        const title = std.fmt.bufPrint(&next, "zoe {s}", .{shown}) catch "zoe";
-        if (std.mem.eql(u8, title, self.title_buf[0..self.title_len])) return;
-        self.client.setContextTitle(title) catch return;
-        @memcpy(self.title_buf[0..title.len], title);
-        self.title_len = title.len;
+        self.title.set(self.client, "zoe", shown);
     }
 
     // ── Completion (completionui.zig) ───────────────────────────────────
@@ -6267,7 +6217,6 @@ pub const Ui = struct {
     pub const iconFor = render_ui.iconFor;
     pub const renderTabs = render_ui.renderTabs;
     pub const writeStripRun = render_ui.writeStripRun;
-    pub const syncTabScrollbar = render_ui.syncTabScrollbar;
     pub const cursorDiagnostic = render_ui.cursorDiagnostic;
     pub const renderStatus = render_ui.renderStatus;
     pub const modeName = render_ui.modeName;
