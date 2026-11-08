@@ -60,6 +60,8 @@ const state_mod = @import("state.zig");
 const study_mod = @import("study.zig");
 const learn = @import("gw_yomi").learn;
 const quiz_mod = @import("gw_yomi").quiz;
+const chat_mod = @import("gw_yomi").chat;
+const LineEdit = @import("applib").LineEdit;
 const zoom = @import("glyphwire").zoom;
 
 const Direction = config_mod.Direction;
@@ -280,6 +282,34 @@ const AiPanel = struct {
     /// Whole seconds shown on the sending panel, so `run` only redraws it
     /// when the count changes.
     shown_secs: u64 = 0,
+    /// Follow-up questions about the translation (`i`, see `Chat`). Set
+    /// once a translation is showing; null for a quiz.
+    chat: ?Chat = null,
+};
+
+/// A conversation about the translation in the AI panel (gw-yomi's
+/// `chat`): questions typed under the answer, each sent with the bubble,
+/// the translation and every earlier turn. Every reply's categorized
+/// points go into the learner log as `explain` events, and the whole
+/// transcript is cached under `ai_cache.chatKey` so reopening the bubble
+/// shows it again.
+const Chat = struct {
+    /// Holds `turns` and everything they point at.
+    arena: std.heap.ArenaAllocator,
+    turns: std.ArrayList(chat_mod.Turn) = .empty,
+    key: ai_cache.Key,
+    /// The question being typed, while the field is open. It takes the
+    /// keyboard (`Ui.handleKey`, `Ui.handleText`).
+    input: ?LineEdit = null,
+    /// A question that's out. Same job and future handling as the
+    /// panel's own `.sending`; `question` is owned.
+    request: ?struct { job: *ai.Job, future: std.Io.Future(void), started: std.Io.Timestamp, question: []u8 } = null,
+    /// Owned: why the last question got no answer.
+    failure: ?[]u8 = null,
+    /// Something new is at the bottom (the field opened, a question went
+    /// out, a reply came in): the next draw scrolls down to it once, and
+    /// leaves PgUp/PgDn alone after that.
+    reveal_end: bool = false,
 };
 
 /// An Anki card being made (`c`, see anki.zig): the captured note, then
@@ -2177,6 +2207,7 @@ pub const Ui = struct {
                 try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "AI  {s}", .{model}), .fg = fg_lookup_term });
                 try lines.append(a, .{ .text = "" });
                 try appendWrapped(a, &lines, text, inner_max, fg_dialog);
+                if (self.ai.?.chat) |*ch| try self.appendChat(a, &lines, ch, inner_max);
             },
             .failure => |msg| {
                 try lines.append(a, .{ .text = "AI lookup failed", .fg = fg_warn });
@@ -2185,7 +2216,13 @@ pub const Ui = struct {
             .quiz => |qv| try appendQuiz(a, &lines, qv.q, qv.picked, inner_max),
         }
 
-        try self.drawSidePanel(lines.items, inner_max, null);
+        // Scroll a new question, reply or the field into view, once.
+        var reveal: ?Reveal = null;
+        if (self.ai.?.chat) |*ch| if (ch.reveal_end and lines.items.len > 0) {
+            reveal = .{ .row = lines.items.len - 1, .rows = 1 };
+            ch.reveal_end = false;
+        };
+        try self.drawSidePanel(lines.items, inner_max, reveal);
     }
 
     /// The study quiz: the numbered choices, and once one is picked, a
@@ -2510,6 +2547,7 @@ pub const Ui = struct {
         "  ] / [                focus the next / previous match",
         "  s                    cycle the lookup title size",
         "  a                    AI translation of the bubble",
+        "  i                    ask a follow-up about it",
         "  c                    Anki card from the lookup / AI",
         "  page_up / page_down  scroll a long lookup / answer",
         "  escape               close the dialog",
@@ -2707,6 +2745,19 @@ pub const Ui = struct {
             return;
         }
 
+        // The follow-up question field, likewise: its editing keys, Enter
+        // to ask, Escape to drop it. PgUp/PgDn still scroll the panel so
+        // the answer above can be reread while typing.
+        if (self.chatInput()) |field| {
+            switch (field.handleKey(key, k.mods)) {
+                .submit => return self.submitFollowUp(),
+                .cancel => return self.closeFollowUp(),
+                .moved, .edited => self.side_dirty = true,
+                .ignored => if (key == .page_up) self.scrollSide(.up) else if (key == .page_down) self.scrollSide(.down),
+            }
+            return;
+        }
+
         // `gg` -- the second `g` arrives as its own keystroke, so the
         // first one only arms the prefix.
         if (self.pending == .goto_prefix) {
@@ -2727,6 +2778,7 @@ pub const Ui = struct {
     /// take over the page, see `actions.parentScope`.
     fn keyScope(self: *const Ui) actions.Scope {
         if (self.card != null) return .card;
+        if (self.ai) |panel| if (panel.chat) |ch| if (ch.request != null) return .busy;
         if (self.ai) |panel| switch (panel.phase) {
             .confirm => return .confirm,
             .sending => return .busy,
@@ -2794,6 +2846,7 @@ pub const Ui = struct {
             .cycleOcrScale => self.cycleOcrScale(),
             .startCard => self.startCard(),
             .startAi => self.startAi(),
+            .askFollowUp => self.startFollowUp(),
             .toggleStudy => self.toggleStudy(),
             .markKnown => self.markLookup(true),
             .markUnknown => self.markLookup(false),
@@ -2806,7 +2859,9 @@ pub const Ui = struct {
                 .card => try self.performCard(action),
                 .confirm => if (action == .accept) self.confirmAi() else if (action == .cancel) self.clearAi(),
                 .busy => if (action == .cancel) {
-                    self.clearAi();
+                    // A follow-up out cancels just that question; the
+                    // translation and the earlier turns stay.
+                    if (!self.cancelFollowUp()) self.clearAi();
                     try self.setMessage("AI request cancelled", .{});
                     self.status_dirty = true;
                 },
@@ -2908,6 +2963,11 @@ pub const Ui = struct {
                 try prompt.append(self.alloc, ch);
             }
             self.status_dirty = true;
+            return;
+        }
+
+        if (self.chatInput()) |field| {
+            if (try field.insert(self.alloc, text)) self.side_dirty = true;
             return;
         }
 
@@ -3418,6 +3478,7 @@ pub const Ui = struct {
 
     fn aiSending(self: *const Ui) bool {
         const panel = self.ai orelse return false;
+        if (panel.chat) |ch| if (ch.request != null) return true;
         return panel.phase == .sending;
     }
 
@@ -3491,7 +3552,10 @@ pub const Ui = struct {
             if (kind == .quiz) {
                 defer alloc.free(text);
                 self.takeQuizAnswer(panel, text);
-            } else panel.phase = .{ .answer = text };
+            } else {
+                panel.phase = .{ .answer = text };
+                self.openChat(panel);
+            }
             return;
         }
         if (self.conf.ai_provider.needsKey() and self.ai_api_key == null) {
@@ -3513,32 +3577,48 @@ pub const Ui = struct {
     /// the answer it was cached under.
     fn buildAiPrompt(self: *Ui, o: *Ocr, highlight: []const u8) !ai.Prompt {
         const alloc = self.alloc;
+        const ctx = try self.bubbleContext(o);
+        defer ctx.deinit(alloc);
+
+        return ai.buildPrompt(alloc, self.conf.ai_prompt, .{
+            .dialog = ctx.dialog,
+            .highlight = if (highlight.len > 0) highlight else null,
+            .previous = ctx.previous,
+            .next = ctx.next,
+            .title = if (self.conf.ai_include_book_info) ai.bookTitle(self.book.path) else null,
+            .page = if (self.conf.ai_include_book_info) self.page + 1 else null,
+        });
+    }
+
+    /// The open bubble's text, and the bubbles either side in reading
+    /// order when `ai_include_neighbor_dialog` asks for them -- context
+    /// for a line that only makes sense as a reply. What the translation,
+    /// the quiz and a follow-up question all send. Owned.
+    const BubbleContext = struct {
+        dialog: []u8,
+        previous: ?[]u8 = null,
+        next: ?[]u8 = null,
+
+        fn deinit(self: BubbleContext, alloc: std.mem.Allocator) void {
+            alloc.free(self.dialog);
+            if (self.previous) |p| alloc.free(p);
+            if (self.next) |n| alloc.free(n);
+        }
+    };
+
+    fn bubbleContext(self: *Ui, o: *Ocr) !BubbleContext {
+        const alloc = self.alloc;
         const page = o.page orelse return error.NoOcrPage;
         const at = o.at orelse return error.NoOcrBlock;
         const block = o.current() orelse return error.NoOcrBlock;
 
-        const dialog = try mokuro.joinLines(alloc, block.lines);
-        defer alloc.free(dialog);
-
-        // The bubbles either side in reading order, when asked for --
-        // context for a line that only makes sense as a reply.
-        var previous: ?[]u8 = null;
-        defer if (previous) |p| alloc.free(p);
-        var next: ?[]u8 = null;
-        defer if (next) |n| alloc.free(n);
+        var ctx: BubbleContext = .{ .dialog = try mokuro.joinLines(alloc, block.lines) };
+        errdefer ctx.deinit(alloc);
         if (self.conf.ai_include_neighbor_dialog) {
-            if (at > 0) previous = try mokuro.joinLines(alloc, page.blocks[o.order.items[at - 1]].lines);
-            if (at + 1 < o.order.items.len) next = try mokuro.joinLines(alloc, page.blocks[o.order.items[at + 1]].lines);
+            if (at > 0) ctx.previous = try mokuro.joinLines(alloc, page.blocks[o.order.items[at - 1]].lines);
+            if (at + 1 < o.order.items.len) ctx.next = try mokuro.joinLines(alloc, page.blocks[o.order.items[at + 1]].lines);
         }
-
-        return ai.buildPrompt(alloc, self.conf.ai_prompt, .{
-            .dialog = dialog,
-            .highlight = if (highlight.len > 0) highlight else null,
-            .previous = previous,
-            .next = next,
-            .title = if (self.conf.ai_include_book_info) ai.bookTitle(self.book.path) else null,
-            .page = if (self.conf.ai_include_book_info) self.page + 1 else null,
-        });
+        return ctx;
     }
 
     /// Study mode's question about the open bubble (gw-yomi's `quiz`):
@@ -3548,20 +3628,8 @@ pub const Ui = struct {
     /// Never the book's name: the question doesn't need it.
     fn buildQuizPrompt(self: *Ui, o: *Ocr) !ai.Prompt {
         const alloc = self.alloc;
-        const page = o.page orelse return error.NoOcrPage;
-        const at = o.at orelse return error.NoOcrBlock;
-        const block = o.current() orelse return error.NoOcrBlock;
-
-        const dialog = try mokuro.joinLines(alloc, block.lines);
-        defer alloc.free(dialog);
-        var previous: ?[]u8 = null;
-        defer if (previous) |p| alloc.free(p);
-        var next: ?[]u8 = null;
-        defer if (next) |n| alloc.free(n);
-        if (self.conf.ai_include_neighbor_dialog) {
-            if (at > 0) previous = try mokuro.joinLines(alloc, page.blocks[o.order.items[at - 1]].lines);
-            if (at + 1 < o.order.items.len) next = try mokuro.joinLines(alloc, page.blocks[o.order.items[at + 1]].lines);
-        }
+        const ctx = try self.bubbleContext(o);
+        defer ctx.deinit(alloc);
 
         // As written in the bubble, which is what the model can find.
         var unfamiliar: std.ArrayList([]const u8) = .empty;
@@ -3574,9 +3642,9 @@ pub const Ui = struct {
         };
 
         return quiz_mod.buildPrompt(alloc, .{
-            .dialog = dialog,
-            .previous = previous,
-            .next = next,
+            .dialog = ctx.dialog,
+            .previous = ctx.previous,
+            .next = ctx.next,
             .level = self.conf.learn_level,
             .unfamiliar = unfamiliar.items,
         });
@@ -3638,6 +3706,7 @@ pub const Ui = struct {
     /// Once a tick while a request is out: collect it when it's done,
     /// otherwise keep the elapsed counter on the panel current.
     fn pollAi(self: *Ui) void {
+        self.pollFollowUp();
         const panel = &(self.ai orelse return);
         const sending = switch (panel.phase) {
             .sending => |s| s,
@@ -3676,6 +3745,7 @@ pub const Ui = struct {
                 const text = ai.plainText(self.alloc, raw) catch return self.failAi("out of memory");
                 panel.phase = .{ .answer = text };
                 self.cachePut(panel, text);
+                self.openChat(panel);
             },
         }
     }
@@ -3695,6 +3765,7 @@ pub const Ui = struct {
             .quiz => |*q| q.q.deinit(),
             .confirm => {},
         }
+        if (panel.chat) |*ch| self.dropChat(ch);
         panel.prompt.deinit(self.alloc);
         self.alloc.free(panel.highlight);
         self.ai = null;
@@ -3735,6 +3806,274 @@ pub const Ui = struct {
             .provider = self.conf.ai_provider,
             .model = self.conf.aiModel(),
         }) catch |err| std.log.warn("gw-read: couldn't cache the AI answer ({t})", .{err});
+    }
+
+    // -- follow-up chat ----------------------------------------------------
+
+    /// Starts the panel's chat once a translation is showing, with the
+    /// transcript cached for this translation when there is one.
+    fn openChat(self: *Ui, panel: *AiPanel) void {
+        if (panel.kind != .translate or panel.chat != null) return;
+        var ch: Chat = .{
+            .arena = .init(self.alloc),
+            .key = ai_cache.chatKey(self.conf.ai_provider, self.conf.aiModel(), panel.prompt),
+        };
+        if (self.cacheGet(ch.key)) |text| {
+            defer self.alloc.free(text);
+            if (chat_mod.parseTranscript(ch.arena.allocator(), text)) |t| {
+                ch.turns.appendSlice(ch.arena.allocator(), t.turns) catch {};
+            } else |err| std.log.warn("gw-read: couldn't read a cached chat ({t}); starting it afresh", .{err});
+        }
+        panel.chat = ch;
+    }
+
+    fn dropChat(self: *Ui, ch: *Chat) void {
+        _ = self.cancelFollowUp();
+        if (ch.input) |*field| field.deinit(self.alloc);
+        if (ch.failure) |f| self.alloc.free(f);
+        ch.arena.deinit();
+    }
+
+    /// The panel's chat, when there is one.
+    fn openPanelChat(self: *Ui) ?*Chat {
+        if (self.ai) |*panel| if (panel.chat) |*ch| return ch;
+        return null;
+    }
+
+    /// The question field, while it is open.
+    fn chatInput(self: *Ui) ?*LineEdit {
+        const ch = self.openPanelChat() orelse return null;
+        if (ch.input) |*field| return field;
+        return null;
+    }
+
+    /// `i`: opens the question field under the translation.
+    fn startFollowUp(self: *Ui) void {
+        const ch = self.openPanelChat() orelse {
+            self.setMessage("a follow-up needs an AI translation showing -- press a first", .{}) catch {};
+            self.status_dirty = true;
+            return;
+        };
+        if (ch.request != null or ch.input != null) return;
+        ch.input = .empty;
+        ch.reveal_end = true;
+        self.side_dirty = true;
+    }
+
+    fn closeFollowUp(self: *Ui) void {
+        const ch = self.openPanelChat() orelse return;
+        if (ch.input) |*field| field.deinit(self.alloc);
+        ch.input = null;
+        self.side_dirty = true;
+    }
+
+    /// Enter in the question field: sends the question with the bubble,
+    /// the translation and the turns so far. Typing a question and
+    /// pressing Enter is consent enough to send it, so it also counts as
+    /// the session's first-send confirmation.
+    fn submitFollowUp(self: *Ui) void {
+        const alloc = self.alloc;
+        const panel = &(self.ai orelse return);
+        const ch = &(panel.chat orelse return);
+        const field = &(ch.input orelse return);
+        const question = std.mem.trim(u8, field.text(), " \t");
+        if (question.len == 0) return self.closeFollowUp();
+        const translation = switch (panel.phase) {
+            .answer => |t| t,
+            else => return,
+        };
+
+        const failed = struct {
+            fn set(ui: *Ui, c: *Chat, comptime fmt: []const u8, args: anytype) void {
+                if (c.failure) |f| ui.alloc.free(f);
+                c.failure = std.fmt.allocPrint(ui.alloc, fmt, args) catch null;
+                c.reveal_end = true;
+                ui.side_dirty = true;
+            }
+        }.set;
+
+        // The panel follows the bubble it was opened on; a follow-up
+        // about another bubble would send the wrong text.
+        const o = &(self.ocr orelse return);
+        if (o.at == null or o.at.? != panel.block or panel.page != self.page + 1)
+            return failed(self, ch, "the panel is about another bubble -- press a on this one first", .{});
+        if (self.conf.ai_provider.needsKey() and self.ai_api_key == null)
+            return failed(self, ch, "No API key: ${s} is not set.", .{self.conf.aiApiKeyEnv()});
+
+        const ctx = self.bubbleContext(o) catch |err| return failed(self, ch, "couldn't read the bubble ({t})", .{err});
+        defer ctx.deinit(alloc);
+        const prompt = chat_mod.buildPrompt(alloc, .{
+            .dialog = ctx.dialog,
+            .previous = ctx.previous,
+            .next = ctx.next,
+            .translation = translation,
+            .history = ch.turns.items,
+            .question = question,
+            .level = self.conf.learn_level,
+        }) catch return failed(self, ch, "out of memory building the question", .{});
+        // The job keeps its own copy.
+        defer prompt.deinit(alloc);
+
+        const provider = self.conf.ai_provider;
+        const io = self.client.io;
+        const job = ai.Job.create(alloc, io, .{
+            .provider = provider,
+            .endpoint = self.conf.aiEndpoint(),
+            .model = self.conf.aiModel(),
+            .api_key = if (provider.needsKey()) self.ai_api_key else null,
+            .prompt = prompt,
+        }) catch return failed(self, ch, "out of memory building the request", .{});
+        const owned_question = alloc.dupe(u8, question) catch {
+            job.destroy();
+            return failed(self, ch, "out of memory", .{});
+        };
+        const future = io.concurrent(ai.Job.run, .{job}) catch |err| {
+            job.destroy();
+            alloc.free(owned_question);
+            return failed(self, ch, "couldn't start the request ({t})", .{err});
+        };
+        self.ai_confirmed = true;
+        if (ch.failure) |f| alloc.free(f);
+        ch.failure = null;
+        field.deinit(alloc);
+        ch.input = null;
+        ch.request = .{ .job = job, .future = future, .started = std.Io.Clock.awake.now(io), .question = owned_question };
+        panel.shown_secs = 0;
+        ch.reveal_end = true;
+        self.side_dirty = true;
+    }
+
+    /// Cancels a follow-up that's out. False when there wasn't one.
+    fn cancelFollowUp(self: *Ui) bool {
+        const ch = self.openPanelChat() orelse return false;
+        const req = ch.request orelse return false;
+        var future = req.future;
+        future.cancel(self.client.io);
+        req.job.destroy();
+        self.alloc.free(req.question);
+        ch.request = null;
+        self.side_dirty = true;
+        return true;
+    }
+
+    /// Once a tick while a follow-up is out, like `pollAi` for the
+    /// panel's own request.
+    fn pollFollowUp(self: *Ui) void {
+        const panel = &(self.ai orelse return);
+        const ch = &(panel.chat orelse return);
+        const req = ch.request orelse return;
+        const io = self.client.io;
+        if (!req.job.done.load(.acquire)) {
+            const secs: u64 = @intCast(@max(req.started.durationTo(std.Io.Clock.awake.now(io)).toSeconds(), 0));
+            if (secs != panel.shown_secs) {
+                panel.shown_secs = secs;
+                self.side_dirty = true;
+            }
+            return;
+        }
+
+        var future = req.future;
+        future.await(io);
+        const result = req.job.takeResult();
+        req.job.destroy();
+        ch.request = null;
+        defer self.alloc.free(req.question);
+        ch.reveal_end = true;
+        self.side_dirty = true;
+
+        const answer = result orelse {
+            ch.failure = self.alloc.dupe(u8, "the request produced no result") catch null;
+            return;
+        };
+        switch (answer) {
+            .failure => |msg| ch.failure = msg,
+            .text => |raw| {
+                defer self.alloc.free(raw);
+                self.takeFollowUp(panel, ch, req.question, raw) catch {
+                    ch.failure = self.alloc.dupe(u8, "out of memory reading the reply") catch null;
+                };
+            },
+        }
+    }
+
+    /// A reply into the transcript: its points logged as `explain`
+    /// events, the transcript re-cached.
+    fn takeFollowUp(self: *Ui, panel: *const AiPanel, ch: *Chat, question: []const u8, raw: []const u8) !void {
+        var reply = try chat_mod.parse(self.alloc, raw);
+        defer reply.deinit();
+
+        const a = ch.arena.allocator();
+        const points = try a.alloc(chat_mod.Point, reply.points.len);
+        for (reply.points, points) |p, *dst| dst.* = .{
+            .item = try a.dupe(u8, p.item),
+            .category = try a.dupe(u8, p.category),
+            .note = try a.dupe(u8, p.note),
+        };
+        try ch.turns.append(a, .{
+            .question = try a.dupe(u8, question),
+            .answer = try ai.plainText(a, reply.answer),
+            .points = points,
+        });
+
+        if (self.study) |*st| {
+            for (points) |p| st.record(self.bubbleEvent(chat_mod.explainEvent(p)));
+            if (points.len > 0) {
+                self.dialog_dirty = true;
+                self.setMessage("{d} study point{s} logged", .{ points.len, if (points.len == 1) "" else "s" }) catch {};
+                self.status_dirty = true;
+            }
+        }
+
+        const cch = self.aiCache() orelse return;
+        const text = try chat_mod.encodeTranscript(self.alloc, ch.turns.items);
+        defer self.alloc.free(text);
+        cch.put(ch.key, text, .{
+            .title = ai.bookTitle(self.book.path),
+            .page = panel.page,
+            .block = panel.block,
+            .highlight = panel.highlight,
+            .provider = self.conf.ai_provider,
+            .model = self.conf.aiModel(),
+        }) catch |err| std.log.warn("gw-read: couldn't cache the chat ({t})", .{err});
+    }
+
+    /// The chat under the translation: each question, its answer and the
+    /// points it logged, then the field, the wait or the key hint.
+    fn appendChat(self: *Ui, a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), ch: *const Chat, width: usize) !void {
+        for (ch.turns.items) |t| {
+            try lines.append(a, .{ .text = "" });
+            try appendWrapped(a, lines, try std.fmt.allocPrint(a, "> {s}", .{t.question}), width, fg_lookup_term);
+            try appendWrapped(a, lines, t.answer, width, fg_dialog);
+            for (t.points) |p| {
+                const name = if (std.mem.indexOfScalar(u8, p.item, ':')) |i| p.item[i + 1 ..] else p.item;
+                const line = try std.fmt.allocPrint(a, "  + {s}  {s}{s}{s}", .{ p.category, name, if (p.note.len > 0) " -- " else "", p.note });
+                try appendWrapped(a, lines, line, width, fg_dim);
+            }
+        }
+        try lines.append(a, .{ .text = "" });
+        if (ch.request) |req| {
+            try appendWrapped(a, lines, try std.fmt.allocPrint(a, "> {s}", .{req.question}), width, fg_lookup_term);
+            const secs = req.started.durationTo(std.Io.Clock.awake.now(self.client.io)).toSeconds();
+            try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "Asking...  {d}s        Esc  cancel", .{secs}), .fg = fg_dim });
+            return;
+        }
+        if (ch.failure) |f| {
+            try appendWrapped(a, lines, f, width, fg_warn);
+            try lines.append(a, .{ .text = "" });
+        }
+        if (ch.input) |field| {
+            // The caret as a bar at its byte offset: the field is short
+            // and redrawn whole, so there's no grid caret to place.
+            const t = field.text();
+            try appendWrapped(a, lines, try std.fmt.allocPrint(a, "> {s}\u{258f}{s}", .{ t[0..field.caret], t[field.caret..] }), width, fg_lookup_term);
+            const hint = if (self.ai_confirmed)
+                "Enter  ask        Esc  cancel"
+            else
+                try std.fmt.allocPrint(a, "Enter  ask {s}        Esc  cancel", .{self.conf.ai_provider.label()});
+            try lines.append(a, .{ .text = hint, .fg = fg_dim });
+            return;
+        }
+        try lines.append(a, .{ .text = "i  ask a follow-up", .fg = fg_dim });
     }
 
     // -- Anki cards -------------------------------------------------------

@@ -239,13 +239,15 @@ fn learnStats(alloc: std.mem.Allocator, io: std.Io, conf: *const read.ReadConfig
         try out.writeAll("nothing giving trouble yet\n");
         return;
     }
-    try out.writeAll("\n  score  looked up  wrong  right  card  item\n");
+    // `asked`: times a follow-up chat explained it (`explain` events).
+    try out.writeAll("\n  score  looked up  asked  wrong  right  card  item\n");
     for (weak) |item| {
         const s = item.state;
-        try out.print("  {d:>5}  {d:>9}  {d:>5}  {d:>5}  {s:>4}  {s}\n", .{
+        try out.print("  {d:>5}  {d:>9}  {d:>5}  {d:>5}  {d:>5}  {s:>4}  {s}\n", .{
             // `weakest` only returns items with trouble above zero.
             @as(u64, @intCast(s.trouble())),
             s.lookups,
+            s.explains,
             s.wrong,
             s.correct,
             if (s.cards > 0) "yes" else "",

@@ -16,9 +16,9 @@
 //! every key, and the AI panel's confirm / in-flight states take a few
 //! before the page does.
 //!
-//! Not here: the `:` goto prompt's digits and editing keys, and the
-//! second `g` of `gg`, which are a text field and a key sequence rather
-//! than bindings.
+//! Not here: the `:` goto prompt's digits and editing keys, the
+//! follow-up question field's typing, and the second `g` of `gg`, which
+//! are text fields and a key sequence rather than bindings.
 //!
 //! The tag names are the config names, so they're camelCase on purpose
 //! and renaming one breaks users' configs.
@@ -82,6 +82,9 @@ pub const Action = enum {
     cycleOcrScale,
     startCard,
     startAi,
+    /// Opens the question field under an AI translation, for a follow-up
+    /// about it.
+    askFollowUp,
     /// Study mode on/off: unfamiliar words underlined, and the AI key
     /// asks a multiple-choice question before it translates.
     toggleStudy,
@@ -182,6 +185,7 @@ pub const page_defaults = [_]Default{
     .{ .chord = "shift+s", .action = .cycleOcrScale },
     .{ .chord = "c", .action = .startCard },
     .{ .chord = "a", .action = .startAi },
+    .{ .chord = "i", .action = .askFollowUp },
     .{ .chord = "shift+l", .action = .toggleStudy },
     .{ .chord = "shift+k", .action = .markKnown },
     .{ .chord = "shift+u", .action = .markUnknown },

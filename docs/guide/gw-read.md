@@ -8,7 +8,7 @@ it shows a speech bubble's text you can click word by word for a
 dictionary entry, asks an AI to translate a bubble, and makes Anki cards
 from what you look up.
 
-This page covers `gw-read` 0.12.0.
+This page covers `gw-read` 0.13.0.
 
 ![gw-read with a word highlighted in a speech bubble and its dictionary entry](../images/gw-read.png)
 
@@ -83,7 +83,8 @@ and it keeps track of where you struggle.
 - **`K`** / **`U`** mark the word in the dictionary panel as known or not
   known.
 
-Every lookup, mark, quiz answer and Anki card goes into a learner log,
+Every lookup, mark, quiz answer, Anki card and follow-up explanation
+(see the follow-up questions under [read.conf.lua](#readconflua)) goes into a learner log,
 whether study mode is on or not. A wrong quiz pick counts against the
 word or grammar point it misread. `gw-read --learn-stats` prints the
 items giving you the most trouble.
@@ -154,6 +155,17 @@ config = {
 
 Answers are cached in `read.ai-cache.sqlite3`, so reopening a bubble
 costs nothing.
+
+**Follow-up questions.** With a translation showing, `i` opens a
+question field under it: ask why a verb is conjugated that way, what a
+particle is doing, whether a line is rude. Each question goes out with
+the bubble, the translation and the conversation so far. Every reply
+also lists the words and grammar it explained, each with a category
+(particle, conjugation, auxiliary, sentence_ending, expression, keigo,
+vocabulary, kanji, other) and a one-line note; with `learn` on, those
+go into the learner log as `explain` events, which count like a lookup.
+The conversation is cached with the translation, so reopening the bubble
+shows it again.
 
 **Anki cards** need desktop Anki running with the AnkiConnect add-on.
 `anki_deck`, `anki_model` and `anki_fields` choose where a card goes and

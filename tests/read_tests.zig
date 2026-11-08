@@ -829,6 +829,7 @@ pub fn readKeymapModesTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(km.lookup(.page, .g, .{ .shift = true }).?, ractions.Action.lastPage);
     try testz.expectEqual(km.lookupText(.page, "?").?, ractions.Action.toggleHelp);
     try testz.expectEqual(km.lookupText(.page, "+").?, ractions.Action.zoomIn);
+    try testz.expectEqual(km.lookup(.page, .i, .{}).?, ractions.Action.askFollowUp);
     // Confirm binds `a` and Escape itself, and passes `f` to the page.
     try testz.expectEqual(km.lookup(.confirm, .a, .{}).?, ractions.Action.accept);
     try testz.expectEqual(km.lookup(.confirm, .f, .{}).?, ractions.Action.fitScreen);

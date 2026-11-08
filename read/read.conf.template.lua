@@ -386,7 +386,7 @@
 --     --   nextBlock tab, prevBlock shift+tab, toggleHints o,
 --     --   cycleLayout v, peek z (hold), toggleDialogHidden \,
 --     --   cycleDictScale s, cycleOcrScale shift+s, startCard c, startAi a,
---     --   toggleStudy shift+l, markKnown shift+k, markUnknown shift+u
+--     --   askFollowUp i, toggleStudy shift+l, markKnown shift+k, markUnknown shift+u
 --     -- card: accept enter, cancel escape, recrop r, nudgeLeft left / h,
 --     --   nudgeRight right / l, nudgeUp up / k, nudgeDown down / j,
 --     --   cropGrow + / =, cropShrink -, scrollPanelDown page_down,
