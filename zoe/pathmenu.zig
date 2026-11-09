@@ -35,6 +35,8 @@ const path_commands = [_]struct { name: []const u8, dirs_only: bool }{
     .{ .name = "w!", .dirs_only = false },
     .{ .name = "write!", .dirs_only = false },
     .{ .name = "view", .dirs_only = false },
+    .{ .name = "open", .dirs_only = false },
+    .{ .name = "saveas", .dirs_only = false },
     .{ .name = "wq", .dirs_only = false },
     .{ .name = "wq!", .dirs_only = false },
     .{ .name = "x", .dirs_only = false },

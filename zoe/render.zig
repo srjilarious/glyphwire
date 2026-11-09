@@ -122,6 +122,11 @@ pub fn render(self: *Ui) !void {
         const w = self.winSize();
         try self.grep.popup.render(&batch, .{ .cols = w.cols, .rows = w.rows }, grepglue.grepHighlighting(self));
     }
+    // The file dialog, centred in the window like a desktop one.
+    if (self.file_dialog.dialog.dirty) {
+        const w = self.winSize();
+        try self.file_dialog.dialog.render(&batch, .{ .cols = w.cols, .rows = w.rows });
+    }
     if (self.popups.hover.dirty) try hoverui.render(self, &batch);
     // Placed against the word being typed, so it follows a buffer
     // repaint (a scroll, a wrap) as well as its own changes.
@@ -167,7 +172,7 @@ pub fn anyDirty(self: *const Ui) bool {
     return anyGroupDirty(self) or self.side.dirty != .none or self.status_dirty or
         self.side.edit_dirty or self.side.scroll_pending != null or
         self.finder.dirty or self.palette.dirty or self.ext.list.dirty or self.theme_picker.popup.dirty or
-        self.pick.popup.dirty or self.grep.popup.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
+        self.pick.popup.dirty or self.grep.popup.dirty or self.file_dialog.dialog.dirty or self.popups.anyDirty() or self.cmdline.completer.changed;
 }
 
 pub fn anyGroupDirty(self: *const Ui) bool {

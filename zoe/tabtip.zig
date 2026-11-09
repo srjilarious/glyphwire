@@ -50,7 +50,7 @@ pub fn track(self: *Ui, cell: glyphwire.CellPos) void {
     var over_group: ?*Group = null;
     const over: ?usize = blk: {
         // A drag and the modal popups own the pointer while they last.
-        if (self.pointer.text_drag != null or self.pointer.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext.list.isOpen() or self.theme_picker.popup.isOpen() or self.pick.popup.isOpen() or self.grep.popup.isOpen()) break :blk null;
+        if (self.pointer.text_drag != null or self.pointer.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext.list.isOpen() or self.theme_picker.popup.isOpen() or self.pick.popup.isOpen() or self.grep.popup.isOpen() or self.file_dialog.dialog.isOpen()) break :blk null;
         const g = mouse.groupAt(self, cell) orelse break :blk null;
         const h = mouse.tabAt(g, cell) orelse break :blk null;
         if (h.index >= g.buffers.items.len) break :blk null;

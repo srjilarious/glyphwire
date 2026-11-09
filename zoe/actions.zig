@@ -58,6 +58,15 @@ pub const Action = enum {
     /// by ripgrep as it is typed, with the file shown around the
     /// selected hit (`zoe/grepglue.zig`); `:grep [pattern]` too.
     findInFiles,
+    /// The file dialog (`zoe/filedialogglue.zig`), browsing folders for
+    /// a file to open, a name to save under (also Ctrl+S on a buffer
+    /// with no file), a folder to add to the sidebar, or a workspace
+    /// file to open. `:open`, `:saveas`, and `:addfolder` / `:wsopen`
+    /// without an argument too.
+    openFile,
+    saveAs,
+    addFolder,
+    openWorkspace,
     toggleTree,
     /// Dotfiles and `.gitignore`d paths, in the tree and the finder.
     toggleHidden,
@@ -257,6 +266,10 @@ pub const Action = enum {
             .selectSyntax => "Change Syntax Language",
             .findInGroup => "Go to File in Group",
             .findInFiles => "Find in Files",
+            .openFile => "Open File...",
+            .saveAs => "Save As...",
+            .addFolder => "Add Folder to Workspace...",
+            .openWorkspace => "Open Workspace...",
             .fileStart => "Go to Start of File",
             .fileEnd => "Go to End of File",
             .gotoLine => "Go to Line",
@@ -291,6 +304,10 @@ pub const global_defaults = [_]Default{
     .{ .chord = "alt+p", .action = .findInGroup },
     // VS Code's.
     .{ .chord = "ctrl+shift+f", .action = .findInFiles },
+    // VS Code's Save As. Its Open File is Ctrl+O, which is vim's
+    // jumplist here, so Alt joins it.
+    .{ .chord = "ctrl+alt+o", .action = .openFile },
+    .{ .chord = "ctrl+shift+s", .action = .saveAs },
     .{ .chord = "ctrl+b", .action = .toggleTree },
     // A second chord for the same thing: gmux's prefix is Ctrl+B, and
     // the session hands it to gmux before zoe ever sees it.

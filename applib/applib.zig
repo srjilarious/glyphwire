@@ -69,6 +69,12 @@
 //!                named actions (zoe, salacommander)
 //!   `popupframe` the framed, shadowed chrome both popups above are
 //!                drawn in
+//!   `filepicker` the file dialog's model: a folder's listing, places,
+//!                type filters and the name field (zoe; written to be
+//!                salacommander's too)
+//!   `filedialog` the file dialog drawn around a `filepicker` (zoe's
+//!                Open File..., Save As..., Add Folder..., Open
+//!                Workspace...)
 //!   `filetype`   "is this text?" (zoe, salacommander)
 //!   `entries`    directory scanning and per-entry classification
 //!                (gw-ls, salacommander)
@@ -104,6 +110,8 @@ pub const gitignore = @import("gitignore.zig");
 pub const finder = @import("finder.zig");
 pub const popupframe = @import("popupframe.zig");
 pub const finderpopup = @import("finderpopup.zig");
+pub const filepicker = @import("filepicker.zig");
+pub const filedialog = @import("filedialog.zig");
 pub const palette = @import("palette.zig");
 pub const themepicker = @import("themepicker.zig");
 pub const filetype = @import("filetype.zig");

@@ -66,6 +66,7 @@
 //!     theming.zig       `:theme`, the picker, repainting      Ui.theme_picker
 //!     pickglue.zig      `:syntax` and Alt+P's lists           Ui.pick
 //!     grepglue.zig      find in files                         Ui.grep
+//!     filedialogglue.zig the file dialog: Open File..., etc.  Ui.file_dialog
 //!     paletteglue.zig   the command palette
 //!     jumpglue.zig      Shift+Enter's jump labels             Ui.jump_labels
 //!     lspglue.zig       language servers, diagnostics         Ui.servers
@@ -132,6 +133,8 @@ const backupglue = @import("backupglue.zig");
 const saveglue = @import("saveglue.zig");
 const grepglue = @import("grepglue.zig");
 const greppopup = @import("greppopup.zig");
+const filedialogglue = @import("filedialogglue.zig");
+const filedialog = @import("applib").filedialog;
 const grepsearch = @import("grepsearch.zig");
 const fileformat = @import("fileformat.zig");
 const formatNote = fileformat.note;
@@ -373,6 +376,9 @@ const Focus = enum { buffer, tree };
 /// text that comes with it) and nothing below it runs. See
 /// `Ui.activeModal`.
 pub const Modal = enum {
+    /// Open File..., Save As..., Add Folder..., Open Workspace...
+    /// (`zoe/filedialogglue.zig`). Opening it closes every popup below.
+    file_dialog,
     /// Ctrl+Shift+F: find in files (`zoe/grepglue.zig`). Opening it
     /// closes every popup below, like `pick`.
     grep,
@@ -802,6 +808,7 @@ pub const Ui = struct {
 
     pick: pickglue.Pick,
     grep: grepglue.Grep,
+    file_dialog: filedialogglue.State,
     /// Bumped on every `setActive` and stamped on the tab shown, which
     /// is how Alt+P lists the most recently shown first
     /// (`Slot.last_shown`).
@@ -1006,6 +1013,9 @@ pub const Ui = struct {
         errdefer pick.deinit();
         var grep = try greppopup.Popup.init(alloc, io, client, paletteStyle(&th));
         errdefer grep.deinit();
+        // Over every other list popup: it can be opened from the palette.
+        var file_dialog = try filedialog.Dialog.init(alloc, io, client, filedialogglue.style(&th));
+        errdefer file_dialog.deinit();
         // The single-layer floats, in stacking order (`zoe/popup.zig`).
         const popups: popup_mod.Popups = .{
             // Placed against the cursor rather than the pane: `hoverui.rect`.
@@ -1063,6 +1073,7 @@ pub const Ui = struct {
             .theme_picker = .{ .popup = theme_picker },
             .pick = .{ .popup = pick },
             .grep = .{ .popup = grep, .search = grepsearch.Search.init(alloc, io, listener) },
+            .file_dialog = .{ .dialog = file_dialog },
             .ext = .{ .list = ext_list },
             .langs = .{ .memo = .init(alloc) },
             .servers = .{ .diags = diag.Store.init(alloc) },
@@ -1572,6 +1583,7 @@ pub const Ui = struct {
         // inbox the popup knows nothing about.
         self.grep.search.deinit();
         self.grep.popup.deinit();
+        self.file_dialog.deinit(self.alloc);
         self.langs.memo.deinit();
         if (self.langs.memo_dir) |p| self.alloc.free(p);
         if (self.side.find) |*f| f.deinit(self.alloc);
@@ -1645,7 +1657,10 @@ pub const Ui = struct {
         const in_buffer = self.focus == .buffer;
         switch (action) {
             // Ctrl+S is the plain `:w`: a read-only buffer refuses it.
+            // A buffer with no file yet asks where, rather than `:w`'s
+            // E32.
             .save => {
+                if (self.buf.ed.path == null) return self.performUi(.saveAs);
                 saveglue.save(self, null, false);
                 self.status_dirty = true;
             },
@@ -1660,6 +1675,10 @@ pub const Ui = struct {
             .selectSyntax => try pickglue.openSyntaxPicker(self),
             .findInGroup => try pickglue.openGroupFiles(self),
             .findInFiles => try grepglue.openGrep(self),
+            .openFile => try filedialogglue.open(self, .open_file, false),
+            .saveAs => try filedialogglue.open(self, .save_as, false),
+            .addFolder => try filedialogglue.open(self, .add_folder, false),
+            .openWorkspace => try filedialogglue.open(self, .open_workspace, false),
             .toggleTree => try treepane.toggleTree(self),
             // Dotfiles and everything `.gitignore` excludes, in one flag --
             // the sidebar, both tree searches and Ctrl+P alike. Global so
@@ -1985,6 +2004,7 @@ pub const Ui = struct {
                 if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
                 if (self.pick.popup.isOpen()) self.pick.popup.dirty = true;
                 if (self.grep.popup.isOpen()) self.grep.popup.dirty = true;
+                if (self.file_dialog.dialog.isOpen()) self.file_dialog.dialog.dirty = true;
                 self.replaceShell();
             },
             // The shell panel's top edge was dragged. It floats over the
@@ -2020,6 +2040,7 @@ pub const Ui = struct {
                 if (self.theme_picker.popup.isOpen()) self.theme_picker.popup.dirty = true;
                 if (self.pick.popup.isOpen()) self.pick.popup.dirty = true;
                 if (self.grep.popup.isOpen()) self.grep.popup.dirty = true;
+                if (self.file_dialog.dialog.isOpen()) self.file_dialog.dialog.dirty = true;
                 self.replaceShell();
             },
             .scroll_offset => |so| {
@@ -2031,6 +2052,7 @@ pub const Ui = struct {
                 _ = self.theme_picker.popup.scrolled(so);
                 _ = self.pick.popup.scrolled(so);
                 _ = self.grep.popup.scrolled(so);
+                _ = self.file_dialog.dialog.scrolled(so);
                 if (so.layer == self.side.layer) self.side.scroll = .{ .row = so.row, .col = so.col };
                 // A wheel or thumb drag over the buffer pane: the host moved
                 // the virtual offset and told us where. Follow it, and drag
@@ -2098,6 +2120,7 @@ pub const Ui = struct {
     /// The modal that has the keyboard, if any (see `Modal` for the
     /// order).
     pub fn activeModal(self: *Ui) ?Modal {
+        if (self.file_dialog.dialog.isOpen()) return .file_dialog;
         if (self.grep.popup.isOpen()) return .grep;
         if (self.pick.popup.isOpen()) return .pick;
         if (self.theme_picker.popup.isOpen()) return .theme_picker;
@@ -2155,6 +2178,7 @@ pub const Ui = struct {
                 // so nothing below here runs. The backup question lets a
                 // bare modifier by: it is on the way to the answer.
                 if (self.activeModal()) |m| switch (m) {
+                    .file_dialog => return filedialogglue.key(self, k),
                     .grep => return grepglue.grepKey(self, k),
                     .pick => return pickglue.pickKey(self, k),
                     .theme_picker => return theming.pickerKey(self, k),
@@ -2266,6 +2290,7 @@ pub const Ui = struct {
                 // Typing with no key behind it (an input method) doesn't
                 // answer the backup question.
                 if (self.activeModal()) |m| switch (m) {
+                    .file_dialog => return filedialogglue.text(self, t.text),
                     .grep => return grepglue.grepText(self, t.text),
                     .pick => return pickglue.pickText(self, t.text),
                     .theme_picker => return theming.pickerText(self, t.text),
@@ -2288,6 +2313,7 @@ pub const Ui = struct {
             .paste => |t| {
                 if (self.shell.isFocused()) return;
                 if (self.activeModal()) |m| switch (m) {
+                    .file_dialog => return filedialogglue.text(self, t.text),
                     .grep => return grepglue.grepText(self, t.text),
                     .pick => return pickglue.pickText(self, t.text),
                     .theme_picker => return theming.pickerText(self, t.text),
@@ -2496,14 +2522,11 @@ pub const Ui = struct {
             .zoom_group => try groupops.zoomToggle(self),
             .chdir => |target| workspaceglue.changeDir(self, target),
             .add_folder => |target| try workspaceglue.addFolder(self, self.expandArg(target, &home_buf)),
+            .file_dialog => |fd| try filedialogglue.open(self, fd.kind, fd.force),
             .remove_folder => |target| try workspaceglue.removeFolder(self, self.expandArg(target, &home_buf)),
             .ws_save => |target| _ = workspaceglue.workspaceSave(self, self.expandArg(target, &home_buf)),
             .ws_open => |o| {
-                const path = self.expandArg(o.path, &home_buf) orelse {
-                    self.buf.ed.setStatus("E471: Argument required", .{});
-                    self.status_dirty = true;
-                    return;
-                };
+                const path = self.expandArg(o.path, &home_buf).?;
                 if (o.force) backupglue.discardBackups(self) else if (!backupglue.hotExitReady(self)) return;
                 try workspaceglue.workspaceOpen(self, path);
             },

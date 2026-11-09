@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.34.0. Every key is in the
+This page covers `zoe` 0.35.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -80,8 +80,9 @@ Toggle Word Wrap                       Alt+Z
 ```
 
 Type to filter: by name, or by the `:` form (`bd` finds Close Tab).
-Enter runs it; a command that needs an argument (`:theme`, `:addfolder`)
-puts the `:` line up for you to finish. Recently used commands list
+Enter runs it; a command that needs an argument (`:theme`) puts the `:`
+line up for you to finish, and one that needs a file or folder (Open
+File..., Save As..., Add Folder to Workspace...) puts up the file dialog. Recently used commands list
 first, and commands added by extensions show here too.
 
 That makes the palette the way to discover zoe: open it, type a word,
@@ -94,7 +95,9 @@ and read the key off the right-hand column.
 | Ctrl+P | Fuzzy-find a file in the workspace |
 | Alt+P | Fuzzy-find among the focused group's open files, most recent first |
 | Ctrl+Shift+P | Command palette |
-| Ctrl+S | Save |
+| Ctrl+S | Save (a new buffer asks where) |
+| Ctrl+Alt+O | Open a file by browsing folders (`:open`) |
+| Ctrl+Shift+S | Save as, browsing for the folder (`:saveas`) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut, paste; with no selection copy and cut take the line |
 | Ctrl+A | Select all |
 | Ctrl+G | Go to line: `N` or `N:col`, previewed as you type, Escape goes back |
@@ -133,10 +136,12 @@ and read the key off the right-hand column.
 
 A workspace is several folders open as one session, each a section of
 the tree, with Ctrl+P and the tree's search covering all of them.
-`:addfolder dir` and `:rmfolder` change the folders, `:wssave file`
+`:addfolder dir` and `:rmfolder` change the folders (a bare
+`:addfolder` lets you browse for one), `:wssave file`
 writes everything (folders, the split layout, every group's tabs, the
 focus, the sidebar's width and whether it is shown, and the theme) to a
-`.zoe-workspace`, and `:wsopen file` switches to one. A workspace you
+`.zoe-workspace`, and `:wsopen file` (or a bare `:wsopen`, to browse)
+switches to one. A workspace you
 opened is saved again when you quit.
 
 A session without a `.zoe-workspace` remembers the same things (minus

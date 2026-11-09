@@ -37,11 +37,15 @@ tree's keys, the key after Ctrl+W, and the completion popup's keys.
 
 | Action | Default | What it does |
 |---|---|---|
-| `save` | Ctrl+S | `:w`, leaving the mode and selection alone |
+| `save` | Ctrl+S | `:w`, leaving the mode and selection alone; a buffer with no file yet asks where (`saveAs`) |
+| `openFile` | Ctrl+Alt+O | The file dialog: browse folders for a file to open, starting in the focused file's folder. Typing narrows the listing (a path with a `/` or a leading `~` goes there on Enter), Up / Down move, Enter opens a folder or picks a file, Backspace on an empty name or Alt+Up goes up, Tab / Shift+Tab move between the list, the places (home, the workspace folders, `/`) and the type filter, Alt+H shows dotfiles, Ctrl+L puts the folder's path in the name field, Escape cancels. The path above the list is clickable, a double click opens. Filters: All files, or the focused file's kind. `:open` too |
+| `saveAs` | Ctrl+Shift+S | The file dialog for a name to save under, the buffer's own name filled in. Moving onto a file takes its name; Enter writes whichever of the name field and the list was touched last, and asks `y`/`n` before replacing a file. `:saveas` too |
+| `addFolder` | (unbound; `:addfolder`) | The file dialog over folders only, starting beside the first workspace folder: Enter goes into a folder, Enter on the `.` row (or Ctrl+Enter on a highlighted folder) adds it to the sidebar |
+| `openWorkspace` | (unbound; `:wsopen`) | The file dialog filtered to `.zoe-workspace` and `.code-workspace` files; `:wsopen!` discards unsaved changes as usual |
 | `findFile` | Ctrl+P | Fuzzy file finder |
 | `findInFiles` | Ctrl+Shift+F | Find in files: ripgrep over the sidebar's folders as you type (`.gitignore` respected), hits on the left, the highlighted file around the selected one on the right. Alt+R toggles regex / literal, Alt+C steps smart case / match case / ignore case. Enter opens the hit (Ctrl+O comes back); Ctrl+Shift+F or Escape closes, keeping the pattern and results for next time. `:grep [pattern]` too. Needs `rg` on PATH |
 | `findInGroup` | Alt+P | The focused group's files only, most recently shown first and the shown one last, so Alt+P Enter goes back to the previous file. Typing filters like Ctrl+P; Enter shows the tab, Alt+P or Escape closes |
-| `commandPalette` | Ctrl+Shift+P | Command palette: every action below that isn't a motion or a typing key (Go to Start / End of File excepted), and every `:` command (each `:set` option a row of its own), by name, with its `:` form and its chord in the current mode (`Close Tab  :bd  Ctrl+F4`). Typing `bd` or `:bd` finds it too. A `:` command that takes an argument (`:addfolder`, `:wsopen`, `:theme`) puts the `:` line up for it; the rest run. Recently run ones list first |
+| `commandPalette` | Ctrl+Shift+P | Command palette: every action below that isn't a motion or a typing key (Go to Start / End of File excepted), and every `:` command (each `:set` option a row of its own), by name, with its `:` form and its chord in the current mode (`Close Tab  :bd  Ctrl+F4`). Typing `bd` or `:bd` finds it too. A `:` command that takes an argument (`:theme`, Open File by Path) puts the `:` line up for it; the rest run, and the ones that need a path (Open File..., Add Folder to Workspace..., Open Workspace..., Save As...) put up the file dialog. Recently run ones list first |
 | `listExtensions` | (unbound; `:extensions`) | Every extension zoe could load, built in or in `~/.config/glyphwire/zoe/extensions/`, and whether it loaded. Enter on one with a user file opens it |
 | `selectTheme` | (unbound; `:themes`) | Every theme `:theme` can switch to (built-ins, `theme.lua`'s, `zoe.conf.lua`'s), filtered by typing like the palette; `light` or `dark` finds those. The first rows are `window` (follow the window's theme) and, when `zoe.conf.lua` sets a `theme`, `config` (go back to it): the way out of a workspace's theme. The highlighted one is applied as the cursor moves, Enter keeps it for this run (`:wssave` records it), Escape or a click outside puts back the one from before |
 | `selectSyntax` | (unbound; `:syntax`) | Every language the buffer could be put in: Auto Detect (with what it detects), each configured and bundled language with the extensions and file names that claim it (so `sh` finds bash), and Plain Text. The highlighted one is shown as the cursor moves; Enter sets it by hand, for highlighting, Ctrl+/, indent and the language servers, and remembers it for the file; Escape puts back the one from before |
@@ -259,7 +263,7 @@ All normal-mode motions move the free end. Then:
 ### Command line (`:`)
 
 Every command below is in the Ctrl+Shift+P palette too, under a name
-("Add Folder to Workspace" is `:addfolder`).
+("Add Folder to Workspace..." is `:addfolder`).
 
 Line editing: Home / Ctrl+A, End / Ctrl+E, Ctrl+Left / Right (by path
 segment), Ctrl+Backspace, Ctrl+U, Ctrl+K, Backspace on an empty line leaves.
@@ -270,7 +274,7 @@ back. `/` and `?` keep a history of their own. Both are shared by every
 tab and persist across sessions in `zoe_history` and `zoe_search_history`
 in the config directory (`GLYPHWIRE_NO_HISTORY=1` keeps them in memory).
 
-Filenames: Tab on the path of `:e`, `:w`, `:wq`/`:x`, `:sp`, `:vs`, or
+Filenames: Tab on the path of `:e`, `:open`, `:w`, `:saveas`, `:wq`/`:x`, `:sp`, `:vs`, or
 `:wssave` / `:wsopen`, or `:cd` / `:addfolder` / `:rmfolder` (directories
 only) completes it. One match is filled in, a
 directory with its `/`; several fill in what they share and open a list
@@ -292,6 +296,8 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:qa` `:qa!` (`:qall`, `:quitall`) | Same as `:q` / `:q!`: zoe quits as a whole, and checks every buffer either way |
 | `:wqa` `:xa` (`:wqall`, `:xall`) | `:wa`, then quit if every write landed |
 | `:e path` | Open in a new tab (or focus it) |
+| `:open [path]` (`:o`) | `:e path`; bare, the file dialog (`openFile`) |
+| `:saveas [path]` (`:sav`) | `:w path`; bare, the file dialog (`saveAs`) |
 | `:view path` | Open read-only; bare `:view` makes this buffer read-only |
 | `:grep [pattern]` | Find in files, searching `pattern` at once (bare: as Ctrl+Shift+F) |
 | `:e` `:e!` | Reload from disk (`!` discards changes) |
@@ -301,10 +307,10 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:enew` | New `[No Name]` scratch tab |
 | `:vs [path]` `:sp [path]` `:clo` | Split / close a group. A split with no path shows a second view of the current file |
 | `:cd [dir]` `:pwd` | Working directory (in a workspace, `:cd` leaves the sidebar's folders alone) |
-| `:addfolder dir` | Add a folder to the sidebar's workspace |
+| `:addfolder [dir]` | Add a folder to the sidebar's workspace (bare: pick it in the file dialog) |
 | `:rmfolder [dir]` | Take a folder out of the workspace (bare: the one the tree cursor is in) |
 | `:wssave [file]` | Save the workspace to a `.zoe-workspace` (bare: the one opened from or last saved to; also done on `:q`, `:wq` and window close) |
-| `:wsopen file` `:wsopen! file` | Open a saved workspace, closing every tab (`!` discards changes) |
+| `:wsopen [file]` `:wsopen! [file]` | Open a saved workspace, closing every tab (`!` discards changes; bare: pick it in the file dialog) |
 | `:noh` | Clear the search highlight |
 | `:set lineno=off\|absolute\|relative` | Line numbers |
 | `:set tabwidth=N`, `expandtab=on\|off`, `whitespace=on\|off` | Indent and whitespace display |

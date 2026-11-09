@@ -25,6 +25,7 @@ const pickglue = @import("pickglue.zig");
 const tabtip = @import("tabtip.zig");
 
 const ui = @import("ui.zig");
+const filedialogglue = @import("filedialogglue.zig");
 const Ui = ui.Ui;
 const hoverui = @import("hoverui.zig");
 
@@ -271,6 +272,7 @@ pub fn themeChanged(self: *Ui, st: themes.Stored) !void {
     // Its preview's highlighter goes too: the colours were the old
     // theme's.
     try self.grep.popup.setStyle(ui.paletteStyle(&self.th));
+    try self.file_dialog.dialog.setStyle(filedialogglue.style(&self.th));
     // Restyled per list as it opens; one up now closes like the hover.
     pickglue.closePick(self);
 

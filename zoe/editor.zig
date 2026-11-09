@@ -191,8 +191,12 @@ pub const Outcome = union(enum) {
     /// editor doesn't know it, so the host fills the message in.
     pwd,
     /// `:addfolder <dir>` -- add a folder to the sidebar's workspace.
-    /// Borrows `Editor.cmd_arg`; null when no directory was given.
+    /// Borrows `Editor.cmd_arg`. A bare `:addfolder` is `file_dialog`.
     add_folder: ?[]const u8,
+    /// A file dialog to pick the argument a command was given without
+    /// (`zoe/filedialogglue.zig`): `:open`, `:saveas`, and a bare
+    /// `:addfolder` or `:wsopen[!]`. `force` is `:wsopen!`'s.
+    file_dialog: struct { kind: FileDialog, force: bool = false },
     /// `:rmfolder [dir]` -- drop a workspace folder: the named one, or
     /// with null the one the tree's cursor is in. Borrows `cmd_arg`.
     remove_folder: ?[]const u8,
@@ -206,8 +210,9 @@ pub const Outcome = union(enum) {
     /// groups and their tabs, and the theme with a workspace file's.
     /// Every open tab closes, so a modified buffer refuses it unless
     /// `force` (the `!` form) -- the UI checks, since only it sees every
-    /// buffer. `path` borrows `cmd_arg`; null when no file was given.
-    ws_open: struct { path: ?[]const u8, force: bool },
+    /// buffer. `path` borrows `cmd_arg`; a bare `:wsopen` is
+    /// `file_dialog`.
+    ws_open: struct { path: []const u8, force: bool },
     /// `:bn` / `:bp` -- move to the next / previous open buffer. An
     /// `Editor` *is* one buffer and knows nothing about the others, so
     /// the list lives in `zoe/ui.zig` and these just name the direction.
@@ -279,6 +284,9 @@ pub const Outcome = union(enum) {
     shell_position: ?[]const u8,
 
     pub const TabsClose = struct { which: tabs.CloseSet, force: bool };
+
+    /// What a `file_dialog` is for.
+    pub const FileDialog = enum { open_file, save_as, add_folder, open_workspace };
 };
 
 /// The closer auto-close types after opener `c`, or null when `c` opens
@@ -1129,6 +1137,10 @@ pub const Editor = struct {
             .selectSyntax,
             .findInGroup,
             .findInFiles,
+            .openFile,
+            .saveAs,
+            .addFolder,
+            .openWorkspace,
             .toggleTree,
             .toggleHidden,
             .revealInTree,
@@ -3796,11 +3808,25 @@ pub const Editor = struct {
         }
         if (eq(u8, name, "cd") or eq(u8, name, "chdir")) return .{ .chdir = arg_opt };
         if (eq(u8, name, "pwd")) return .pwd;
-        if (eq(u8, name, "addfolder")) return .{ .add_folder = arg_opt };
+        // The bare forms of these, and `:open` / `:saveas`, put up the
+        // file dialog to pick what was left out.
+        if (eq(u8, name, "addfolder")) {
+            return if (arg_opt) |a| .{ .add_folder = a } else .{ .file_dialog = .{ .kind = .add_folder } };
+        }
         if (eq(u8, name, "rmfolder")) return .{ .remove_folder = arg_opt };
         if (eq(u8, name, "wssave")) return .{ .ws_save = arg_opt };
-        if (eq(u8, name, "wsopen")) return .{ .ws_open = .{ .path = arg_opt, .force = false } };
-        if (eq(u8, name, "wsopen!")) return .{ .ws_open = .{ .path = arg_opt, .force = true } };
+        if (eq(u8, name, "wsopen") or eq(u8, name, "wsopen!")) {
+            const force = name.len == "wsopen!".len;
+            return if (arg_opt) |a| .{ .ws_open = .{ .path = a, .force = force } } else .{ .file_dialog = .{ .kind = .open_workspace, .force = force } };
+        }
+        // `:open <path>` is `:e <path>`; bare, it asks which.
+        if (eq(u8, name, "open") or eq(u8, name, "o")) {
+            return if (arg_opt) |a| .{ .edit = a } else .{ .file_dialog = .{ .kind = .open_file } };
+        }
+        // `:saveas <path>` is `:w <path>`; bare, it asks where.
+        if (eq(u8, name, "saveas") or eq(u8, name, "sav")) {
+            return if (arg_opt) |a| .{ .write = a } else .{ .file_dialog = .{ .kind = .save_as } };
+        }
         if (eq(u8, name, "set")) {
             // The one option that is the host's: which language the
             // buffer is in. Empty after the `=` goes back to auto.

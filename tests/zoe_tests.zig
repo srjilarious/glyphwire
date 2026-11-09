@@ -5010,7 +5010,9 @@ pub fn keymapsLookInTheModeTableFirstTest(_: std.Io, alloc: std.mem.Allocator) !
     try testz.expectEqual(km.lookup(.insert, .left, .{ .ctrl = true }).?, .subwordLeft);
     try testz.expectEqual(km.lookup(.global, .s, .{ .ctrl = true }).?, .save);
     // Modifiers match exactly.
-    try testz.expectEqual(km.lookup(.normal, .s, .{ .ctrl = true, .shift = true }), null);
+    try testz.expectEqual(km.lookup(.normal, .s, .{ .ctrl = true, .alt = true }), null);
+    try testz.expectEqual(km.lookup(.normal, .s, .{ .ctrl = true, .shift = true }).?, .saveAs);
+    try testz.expectEqual(km.lookup(.insert, .o, .{ .ctrl = true, .alt = true }).?, .openFile);
     // Every default chord parses, and the UI/editor split is what
     // `isUi` says.
     try testz.expectTrue(actions.Action.save.isUi());
@@ -6985,6 +6987,44 @@ pub fn editorAddAndRemoveFolderCommandsTest(_: std.Io, alloc: std.mem.Allocator)
     }
     switch (try keys.feed(&ed, ":rmfolder<cr>")) {
         .remove_folder => |p| try testz.expectTrue(p == null),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+pub fn editorBareCommandsAskWithTheFileDialogTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "", null);
+    defer ed.deinit();
+    const Want = struct { line: []const u8, kind: zoe.editor.Outcome.FileDialog, force: bool = false };
+    const cases = [_]Want{
+        .{ .line = ":open<cr>", .kind = .open_file },
+        .{ .line = ":saveas<cr>", .kind = .save_as },
+        .{ .line = ":addfolder<cr>", .kind = .add_folder },
+        .{ .line = ":wsopen<cr>", .kind = .open_workspace },
+        .{ .line = ":wsopen!<cr>", .kind = .open_workspace, .force = true },
+    };
+    for (cases) |c| {
+        switch (try keys.feed(&ed, c.line)) {
+            .file_dialog => |fd| {
+                try testz.expectEqual(fd.kind, c.kind);
+                try testz.expectEqual(fd.force, c.force);
+            },
+            else => return error.TestUnexpectedResult,
+        }
+    }
+    // With a path they are the commands they stand for.
+    switch (try keys.feed(&ed, ":open notes.md<cr>")) {
+        .edit => |p| try testz.expectEqualStr(p.?, "notes.md"),
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try keys.feed(&ed, ":saveas out.md<cr>")) {
+        .write => |p| try testz.expectEqualStr(p.?, "out.md"),
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try keys.feed(&ed, ":wsopen! x.zoe-workspace<cr>")) {
+        .ws_open => |o| {
+            try testz.expectEqualStr(o.path, "x.zoe-workspace");
+            try testz.expectTrue(o.force);
+        },
         else => return error.TestUnexpectedResult,
     }
 }

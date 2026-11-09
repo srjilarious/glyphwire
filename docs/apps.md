@@ -81,6 +81,10 @@ A modal text editor: vim's grammar with VS Code's keys alongside it.
 
 - Ctrl+P fuzzy-finds files over the working directory; Alt+P over the
   focused group's open files, most recently shown first.
+- A file dialog for browsing instead: Ctrl+Alt+O opens a file, Ctrl+Shift+S
+  saves as, and a bare `:addfolder` / `:wsopen` picks a folder or a
+  workspace file. Places (home, the workspace folders), type filters,
+  clickable path, type-to-narrow or type a path.
 - In the tree, `f` jumps by name prefix and `/` searches the whole tree,
   opening whatever folders that takes.
 - Dotfiles and `.gitignore`d paths stay out of the tree and every search

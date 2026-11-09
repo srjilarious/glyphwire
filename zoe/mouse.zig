@@ -22,6 +22,7 @@ const completionui = @import("completionui.zig");
 const display = @import("display.zig");
 const extglue = @import("extglue.zig");
 const grepglue = @import("grepglue.zig");
+const filedialogglue = @import("filedialogglue.zig");
 const hoverui = @import("hoverui.zig");
 const motion = @import("motion.zig");
 const pickglue = @import("pickglue.zig");
@@ -117,6 +118,10 @@ pub fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
     // The jump labels and the backup question don't take the
     // pointer; the list popups do.
     if (self.activeModal()) |m| switch (m) {
+        .file_dialog => {
+            if (ev.pressed) try filedialogglue.click(self, ev.cell, ev.clicks);
+            return;
+        },
         .grep => {
             if (ev.pressed) try grepglue.grepClick(self, ev.cell);
             return;
