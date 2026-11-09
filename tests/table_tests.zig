@@ -1207,6 +1207,61 @@ pub fn tableRowsAreNotRewrappedByReflowTest(io: std.Io, alloc: std.mem.Allocator
     }
 }
 
+/// A table taller than the screen (a long `gw-ls -l`) scrolls mostly into
+/// history as it renders. Narrowed past its last column and widened back,
+/// every row -- the ones up in scrollback too -- has that column again:
+/// the whole table is kept out of the rewrap and repainted from its data.
+pub fn tableInScrollbackSurvivesReflowNarrowAndWidenTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 4, 20);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-table-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+
+    const thread = try std.Thread.spawn(.{}, serveOne, .{ &srv, alloc });
+    defer thread.join();
+
+    var client = try glyphwire.Client.connect(io, alloc, socket_path);
+    defer client.deinit();
+
+    try client.setLayerReflow(glyphwire.root_layer_handle, true, null);
+    const table = try client.createTable(null, 0, 0, &.{
+        .{ .name = "Size", .width = 4 },
+        .{ .name = "Name", .width = 6 },
+    }, .{ .borders = false, .header_separator = false });
+    try client.tableSetRows(table, &.{
+        &.{ .{ .display = "1" }, .{ .display = "aaa" } },
+        &.{ .{ .display = "2" }, .{ .display = "bbb" } },
+        &.{ .{ .display = "3" }, .{ .display = "ccc" } },
+        &.{ .{ .display = "4" }, .{ .display = "ddd" } },
+        &.{ .{ .display = "5" }, .{ .display = "eee" } },
+        &.{ .{ .display = "6" }, .{ .display = "fff" } },
+        &.{ .{ .display = "7" }, .{ .display = "ggg" } },
+        &.{ .{ .display = "8" }, .{ .display = "hhh" } },
+    });
+    {
+        var s = try client.getCells(.{});
+        s.deinit();
+    }
+
+    // The names start at column 5; 4 wide cuts every one of them off.
+    try srv.reportResize(alloc, 4, 4);
+    try srv.reportResize(alloc, 20, 4);
+
+    var it = ctx.root.tables.valueIterator();
+    const t = it.next().?;
+    try testz.expectEqual(t.span_rows, 9);
+    const names = [_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h" };
+    for (names, 0..) |name, i| {
+        const row = ctx.root.rowAtSigned(t.top_live + 1 + @as(i64, @intCast(i))).?;
+        try testz.expectEqualStr(name, row[5].grapheme());
+    }
+}
+
 /// A `case_insensitive` text column folds ASCII case when sorted, so
 /// mixed-case values interleave the natural way instead of every capital
 /// clumping ahead of every lowercase. Case-folded ties (`"Bat"` vs

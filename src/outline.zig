@@ -440,6 +440,17 @@ pub const Outline = struct {
     /// terminal-style as it runs past the bottom -- `Table.render`'s
     /// model, and right only when the outline is first put on screen.
     /// `setNodeCollapsed` uses `paintAt` afterwards.
+    /// Redraws the outline in place at `top_live` from its own nodes --
+    /// `Table.repaint`'s counterpart, for when the layer under it changed
+    /// rather than the outline (a `reflow` rewrap). Never scrolls. Falls
+    /// back to `render` if it was never drawn.
+    pub fn repaint(self: *Outline, layer: *Layer, ctx: *const Context) !void {
+        if (self.revision == 0) return self.render(layer, ctx);
+        self.painted = try self.paintAt(layer, ctx, self.top_live);
+        self.revision += 1;
+        layer.touchRender();
+    }
+
     pub fn render(self: *Outline, layer: *Layer, ctx: *const Context) !void {
         clearExtent(layer, self.painted);
 

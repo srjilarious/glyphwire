@@ -287,6 +287,12 @@ pub const Table = struct {
     /// are the only readers; nothing persists it across a `resize` (the
     /// ring is rebuilt and the owning client re-renders).
     top_live: i64 = 0,
+    /// How many rows the table occupies from `top_live` down, all of
+    /// them: on screen, in scrollback, or (for a long one) mostly in
+    /// scrollback. Unlike `painted`, which is only the on-screen part,
+    /// this is what `reflow.zig` needs to keep a whole table out of a
+    /// rewrap. Set by `render` and `paintAt`.
+    span_rows: usize = 0,
 
     /// Takes ownership of `columns` and `style` outright (the caller,
     /// `handleCreateTable`, built them specifically to hand off) -- same
@@ -564,6 +570,7 @@ pub const Table = struct {
         // history. `scrollOne` decrements it as more output arrives, so
         // `headerColumnAt`/`repaint` can always find the table again.
         self.top_live = @as(i64, @intCast(anchor_row)) - @as(i64, @intCast(scrolled));
+        self.span_rows = cur_row + scrolled - anchor_row;
         self.painted = .{
             .row = painted_top,
             .col = self.col,
@@ -685,6 +692,7 @@ pub const Table = struct {
             cur += 1;
         }
 
+        self.span_rows = @intCast(cur - top);
         const vis_top = std.math.clamp(top, 0, height_i);
         const vis_bot = std.math.clamp(cur, 0, height_i);
         return .{

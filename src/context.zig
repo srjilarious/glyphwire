@@ -686,10 +686,31 @@ pub const Context = struct {
         // Any previously computed split layout (and its divider rects) is
         // now stale -- see `layout_gen`.
         self.layout_gen +%= 1;
-        try self.root.resize(width, height);
+        try self.resizeLayer(&self.root, width, height);
         var it = self.layers.valueIterator();
         while (it.next()) |layer| {
-            if (layer.tracks_context_size) try layer.resize(width, height);
+            if (layer.tracks_context_size) try self.resizeLayer(layer, width, height);
+        }
+    }
+
+    /// `Layer.resize`, plus what only the context can do after a `reflow`
+    /// rewrap: repaint the layer's tables and outlines from their own
+    /// data. The rewrap keeps their rows out of the text it rewraps but
+    /// can only clip them, and a clipped column (a long `gw-ls -l`'s
+    /// names, narrowed past) would otherwise never come back. Repainting
+    /// needs the context for icons and theme colours, which is why it
+    /// isn't `Layer.resize`'s job.
+    fn resizeLayer(self: *Context, layer: *Layer, width: usize, height: usize) !void {
+        const rewrapped = layer.reflow and width != layer.width;
+        try layer.resize(width, height);
+        if (!rewrapped) return;
+        if (layer.tables.count() > 0) {
+            var it = layer.tables.valueIterator();
+            while (it.next()) |t| try t.repaint(layer, self);
+        }
+        if (layer.outlines.count() > 0) {
+            var it = layer.outlines.valueIterator();
+            while (it.next()) |o| try o.repaint(layer, self);
         }
     }
 
@@ -763,7 +784,7 @@ pub const Context = struct {
                 const cols = @max(sz.cols, 1);
                 const rows = @max(sz.rows, 1);
                 if (cols == layer.width and rows == layer.height) return;
-                try layer.resize(cols, rows);
+                try self.resizeLayer(layer, cols, rows);
                 // The client owns this layer's geometry from here on, so
                 // a later window resize must not drag it around too.
                 layer.tracks_context_size = false;

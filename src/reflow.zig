@@ -12,8 +12,12 @@
 //! Some rows aren't text that can be rewrapped, and are kept as one row
 //! each, clipped or padded exactly as the plain resize would:
 //!
-//! - rows under a table or an outline, which are placed by row and
-//!   hit-tested by column (a header click, a fold marker);
+//! - rows under a table or an outline -- all of them, scrollback
+//!   included -- which are placed by row and hit-tested by column (a
+//!   header click, a fold marker). Clipping them would lose what's past
+//!   the new edge for good, so the context repaints each one from its own
+//!   data after the rewrap (`Context.resizeLayer`): narrowed it's cut at
+//!   the edge, widened again it's whole;
 //! - rows holding scaled text, an image or an icon background, which
 //!   span cells (and rows) as one picture;
 //! - the reflow floor and everything below it (`core.Reflow.floor`): the
@@ -339,11 +343,11 @@ fn markHardRows(layer: *const Layer, hard: []bool, row: OldRows) void {
     if (layer.reflow_floor) |f| markRange(hard, f + hist, @intCast(hard.len));
     if (layer.tables.count() > 0) {
         var it = layer.tables.valueIterator();
-        while (it.next()) |t| markRange(hard, t.top_live + hist, t.top_live + hist + @as(i64, @intCast(t.painted.rows)));
+        while (it.next()) |t| markRange(hard, t.top_live + hist, t.top_live + hist + @as(i64, @intCast(t.span_rows)));
     }
     if (layer.outlines.count() > 0) {
         var it = layer.outlines.valueIterator();
-        while (it.next()) |o| markRange(hard, o.top_live + hist, o.top_live + hist + @as(i64, @intCast(o.painted.rows)));
+        while (it.next()) |o| markRange(hard, o.top_live + hist, o.top_live + hist + @as(i64, @intCast(o.visibleRows())));
     }
 }
 
@@ -360,17 +364,20 @@ fn pinnedEnd(layer: *const Layer, hist: usize) ?usize {
     var end: ?i64 = null;
     if (layer.tables.count() > 0) {
         var it = layer.tables.valueIterator();
-        while (it.next()) |t| if (t.painted.rows > 0) {
-            const e = t.top_live + hist_i + @as(i64, @intCast(t.painted.rows)) - 1;
+        while (it.next()) |t| if (t.span_rows > 0) {
+            const e = t.top_live + hist_i + @as(i64, @intCast(t.span_rows)) - 1;
             end = if (end) |x| @max(x, e) else e;
         };
     }
     if (layer.outlines.count() > 0) {
         var it = layer.outlines.valueIterator();
-        while (it.next()) |o| if (o.painted.rows > 0) {
-            const e = o.top_live + hist_i + @as(i64, @intCast(o.painted.rows)) - 1;
-            end = if (end) |x| @max(x, e) else e;
-        };
+        while (it.next()) |o| {
+            const n = o.visibleRows();
+            if (n > 0) {
+                const e = o.top_live + hist_i + @as(i64, @intCast(n)) - 1;
+                end = if (end) |x| @max(x, e) else e;
+            }
+        }
     }
     const e = end orelse return null;
     return if (e < 0) null else @intCast(e);
