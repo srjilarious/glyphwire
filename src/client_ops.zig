@@ -566,6 +566,15 @@ pub fn Ops(comptime Self: type) type {
             try self.notify("set_property", .{ .layer = layer, .property = "resize_edge", .edge = @tagName(edge) });
         }
 
+        /// `set_property(layer, "reflow", {enabled, row?})` -- a
+        /// notification. Turns rewrapping on a width change on or off,
+        /// and sets (or, with `floor` null, clears) the reflow floor:
+        /// the viewport row from which down the layer is left unwrapped
+        /// for this client to redraw. See `core.Reflow`.
+        pub fn setLayerReflow(self: *Self, layer: core.LayerHandle, enabled: bool, floor: ?usize) !void {
+            try self.notify("set_property", .{ .layer = layer, .property = "reflow", .enabled = enabled, .row = floor });
+        }
+
         /// `set_property(layer, "pty_mode", {enabled})` -- a notification.
         /// Turns on cross-`write_text`-call persistence of the layer's
         /// escape-sequence / charset / SGR-pen state, so a sequence a PTY

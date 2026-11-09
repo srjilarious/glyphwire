@@ -458,11 +458,13 @@ pub const LayerSelection = struct {
                 if (underScaledRows(cells, null) != 0) continue;
                 if (!anySelectable(cells)) continue;
             }
-            const joined = join != null and join.? != .newline;
+            // A client's word wrap indents its continuation rows; the
+            // terminal's own (`wrap`) doesn't, so its blanks are text.
+            const joined = join != null and join.? != .newline and join.? != .wrap;
             if (join) |j| switch (j) {
                 .newline => try out.append(alloc, '\n'),
                 .space => try out.append(alloc, ' '),
-                .direct => {},
+                .direct, .wrap => {},
             };
             join = .newline;
 
@@ -589,11 +591,14 @@ fn underScaledRows(cells: []const Cell, col: ?usize) i64 {
 /// A narrow, unscaled cell showing nothing -- what trailing-blank
 /// trimming drops. A wide character's spacer isn't blank: it's half
 /// of the character to its left.
-/// How `text` joins row `cells` to the row below: the `line_join` of its
-/// last selectable glyph (`core.LineJoin`), `.newline` when it has none.
+/// How `text` joins row `cells` to the row below: `.wrap` when VT autowrap
+/// marked the last column, else the `line_join` of its last selectable
+/// glyph (`core.LineJoin`), `.newline` when it has none.
 /// Trailing blanks -- a scaled glyph's fill, the rest of the row -- are
 /// skipped, so the mark is found wherever the write that set it ended.
 fn rowJoin(cells: []const Cell) core.LineJoin {
+    // VT autowrap marks the last column itself, blank or not.
+    if (cells.len > 0 and cells[cells.len - 1].line_join == .wrap) return .wrap;
     var i = cells.len;
     while (i > 0) {
         i -= 1;

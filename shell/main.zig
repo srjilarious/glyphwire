@@ -2088,6 +2088,25 @@ pub const Prompt = struct {
         try self.client.setLayerPtyMode(self.layer orelse glyphwire.root_layer_handle, enabled);
     }
 
+    /// Turns rewrapping on for the surface (`core.Layer.reflow`), so
+    /// narrowing the window rewraps scrollback instead of cutting it off,
+    /// and sets the reflow floor: the row from which down the server
+    /// leaves the grid unwrapped. Null while a command runs, so its output
+    /// rewraps too.
+    pub fn drawSetReflowFloor(self: *Prompt, floor: ?usize) !void {
+        try self.client.setLayerReflow(self.layer orelse glyphwire.root_layer_handle, true, floor);
+    }
+
+    /// Pins the reflow floor to the prompt's top row. The prompt is
+    /// redrawn wholesale on a resize (`handleResize`), so it must not be
+    /// rewrapped first: rewrapped, its rows would no longer be where the
+    /// redraw clears, and the old prompt would show through below the
+    /// new one. The floor also keeps one row per row, which is what lets
+    /// `handleResize` read it back as the prompt's new top.
+    pub fn pinPromptFloor(self: *Prompt) !void {
+        try self.drawSetReflowFloor(self.line_start_row -| (self.prompt_lines -| 1));
+    }
+
     /// Tells the host whether the foreground child wants the mouse
     /// (`core.Layer.mouse_report`), on the same layer its output goes to,
     /// so the host forwards raw clicks, drags and wheel notches instead
@@ -2211,6 +2230,7 @@ pub const Prompt = struct {
         if (cols == self.grid_cols and rows == self.grid_rows) return;
 
         const old_rows = self.grid_rows;
+        const old_cols = self.grid_cols;
         self.grid_cols = cols;
         self.grid_rows = rows;
 
@@ -2230,12 +2250,22 @@ pub const Prompt = struct {
             self.view_scroll = res.offset;
         }
 
-        // The prompt's current top row: input row minus the segment rows
-        // above it (0 for a single-line prompt).
-        const cur_top = self.line_start_row -| (self.prompt_lines -| 1);
-        const delta: isize = @as(isize, @intCast(rows)) - @as(isize, @intCast(old_rows));
-        const shifted: isize = @as(isize, @intCast(cur_top)) + delta;
-        const top: usize = if (shifted < 0) 0 else @min(@as(usize, @intCast(shifted)), rows -| 1);
+        // The prompt's current top row. A width change rewrapped the
+        // scrollback above it by however much the server found, so ask
+        // where the floor (`pinPromptFloor`) ended up. Otherwise the grid
+        // only moved bottom-anchored, by the height change: input row
+        // minus the segment rows above it (0 for a single-line prompt),
+        // plus that.
+        const floor: ?usize = if (cols != old_cols)
+            (if (self.client.getLayerReflow(null)) |r| r.floor else |_| null)
+        else
+            null;
+        const top: usize = floor orelse blk: {
+            const cur_top = self.line_start_row -| (self.prompt_lines -| 1);
+            const delta: isize = @as(isize, @intCast(rows)) - @as(isize, @intCast(old_rows));
+            const shifted: isize = @as(isize, @intCast(cur_top)) + delta;
+            break :blk if (shifted < 0) 0 else @min(@as(usize, @intCast(shifted)), rows -| 1);
+        };
 
         try self.client.setCursor(top, 0, .{});
 
@@ -2259,6 +2289,7 @@ pub const Prompt = struct {
 
         var res = try b.send();
         res.deinit();
+        try self.pinPromptFloor();
     }
 
     /// ctrl+l: clears the screen, redraws the whole prompt (all segment
@@ -2276,6 +2307,7 @@ pub const Prompt = struct {
         self.input_rows_drawn = 1; // the clear took the old rows
         self.armCompletionHint();
         try self.renderInputLine();
+        try self.pinPromptFloor();
     }
 
     /// Replaces the whole line -- `buffer` and on screen -- with `text`,
@@ -2956,6 +2988,9 @@ pub const Prompt = struct {
             try self.renderInputLine();
         }
 
+        // From here the prompt is scrollback like any other output, so it
+        // rewraps with the rest on a later resize (see `pinPromptFloor`).
+        try self.drawSetReflowFloor(null);
         try self.echoInputForScrollback();
         // Drop to the row the re-echo actually ended on, read back from
         // the server rather than assumed: a command line longer than the

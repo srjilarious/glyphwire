@@ -976,4 +976,5 @@ pub fn showPrompt(self: *Prompt) !void {
     }
     self.armCompletionHint();
     try self.renderInputLine();
+    try self.pinPromptFloor();
 }

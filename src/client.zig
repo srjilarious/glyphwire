@@ -483,6 +483,7 @@ pub const Client = struct {
     pub const setLayerShadow = ops.setLayerShadow;
     pub const setLayerResizeEdge = ops.setLayerResizeEdge;
     pub const setLayerPtyMode = ops.setLayerPtyMode;
+    pub const setLayerReflow = ops.setLayerReflow;
     pub const setLayerMouseSelect = ops.setLayerMouseSelect;
     pub const setLayerSelectionFlow = ops.setLayerSelectionFlow;
     pub const setLayerMouseReport = ops.setLayerMouseReport;
@@ -1234,6 +1235,14 @@ pub const Client = struct {
         var parsed = try self.request(protocol.ScrollModeResult, "get_property", .{ .layer = layer, .property = "scroll_mode" });
         defer parsed.deinit();
         return std.meta.stringToEnum(core.ScrollMode, parsed.value.result.mode) orelse error.InvalidScrollMode;
+    }
+
+    /// `get_property(layer?, "reflow")`: whether it's on, and the floor
+    /// row where it is now (null for none). See `core.Reflow`.
+    pub fn getLayerReflow(self: *Client, layer: ?core.LayerHandle) !core.Reflow {
+        var parsed = try self.request(protocol.ReflowResult, "get_property", .{ .layer = layer, .property = "reflow" });
+        defer parsed.deinit();
+        return .{ .enabled = parsed.value.result.enabled, .floor = parsed.value.result.row };
     }
 
     /// `get_property(layer?, "pty_mode")`.
@@ -2058,6 +2067,7 @@ pub const Client = struct {
         pub const setLayerShadow = batch_ops.setLayerShadow;
         pub const setLayerResizeEdge = batch_ops.setLayerResizeEdge;
         pub const setLayerPtyMode = batch_ops.setLayerPtyMode;
+        pub const setLayerReflow = batch_ops.setLayerReflow;
         pub const setLayerMouseSelect = batch_ops.setLayerMouseSelect;
         pub const setLayerSelectionFlow = batch_ops.setLayerSelectionFlow;
         pub const setLayerMouseReport = batch_ops.setLayerMouseReport;

@@ -6125,6 +6125,64 @@ pub fn writeTextRejectsUnknownLineJoinTest(io: std.Io, alloc: std.mem.Allocator)
     try testz.expectError(d.handle(alloc, msg), dispatch.DispatchError.InvalidLineJoin);
 }
 
+/// `wrap` is VT autowrap's own mark, not a `write_text` name.
+pub fn writeTextRejectsWrapLineJoinTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 12, 2, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+
+    const msg =
+        \\{"jsonrpc":"2.0","method":"write_text","params":{"text":"hi","line_join":"wrap"}}
+    ;
+    try testz.expectError(d.handle(alloc, msg), dispatch.DispatchError.InvalidLineJoin);
+}
+
+/// `reflow` round-trips `enabled` and the floor row; a set without `row`
+/// clears the floor.
+pub fn reflowPropertyRoundTripsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 20, 6, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+    try testz.expectFalse(ctx.root.reflow);
+
+    try notifyThrough(alloc, &d,
+        \\{"jsonrpc":"2.0","method":"set_property","params":{"property":"reflow","enabled":true,"row":4}}
+    );
+    try testz.expectTrue(ctx.root.reflow);
+    try testz.expectEqual(ctx.root.reflow_floor.?, 4);
+
+    const get_msg =
+        \\{"jsonrpc":"2.0","id":9,"method":"get_property","params":{"property":"reflow"}}
+    ;
+    const Response = struct { id: i64, result: struct { enabled: bool, row: ?usize = null } };
+    {
+        const get_decoded = try roundTripThroughWire(alloc, get_msg);
+        defer alloc.free(get_decoded);
+        const body = (try d.handle(alloc, get_decoded)).response.?;
+        defer alloc.free(body);
+        const parsed = try std.json.parseFromSlice(Response, alloc, body, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try testz.expectTrue(parsed.value.result.enabled);
+        try testz.expectEqual(parsed.value.result.row.?, 4);
+    }
+
+    try notifyThrough(alloc, &d,
+        \\{"jsonrpc":"2.0","method":"set_property","params":{"property":"reflow","enabled":true}}
+    );
+    try testz.expectEqual(ctx.root.reflow_floor, null);
+    {
+        const get_decoded = try roundTripThroughWire(alloc, get_msg);
+        defer alloc.free(get_decoded);
+        const body = (try d.handle(alloc, get_decoded)).response.?;
+        defer alloc.free(body);
+        const parsed = try std.json.parseFromSlice(Response, alloc, body, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try testz.expectEqual(parsed.value.result.row, null);
+    }
+}
+
 /// `write_text`'s `strikethrough` reaches the cells, and a span inherits
 /// the message's unless it says otherwise.
 pub fn writeTextStrikethroughPerSpanTest(io: std.Io, alloc: std.mem.Allocator) !void {

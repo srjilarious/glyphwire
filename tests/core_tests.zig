@@ -558,6 +558,187 @@ pub fn layerResizeMovesCursorWithBottomAnchoredContentTest(io: std.Io, alloc: st
     try testz.expectEqualStr("d", layer.cell(layer.cursor.row, 0).grapheme());
 }
 
+/// Reads viewport row `row` of `layer` as text: every cell's grapheme,
+/// a blank cell as a space, trailing spaces trimmed.
+fn rowText(buf: []u8, layer: *glyphwire.Layer, row: usize) []const u8 {
+    var n: usize = 0;
+    for (0..layer.width) |col| {
+        const g = layer.cell(row, col).grapheme();
+        const piece = if (g.len == 0) " " else g;
+        @memcpy(buf[n..][0..piece.len], piece);
+        n += piece.len;
+    }
+    return std.mem.trimEnd(u8, buf[0..n], " ");
+}
+
+/// With `reflow` on, a width change rewraps instead of clipping: a line
+/// VT autowrap split is rejoined and laid out again, so narrowing loses
+/// nothing and widening puts it back on one row.
+pub fn layerReflowShrinkWrapsAndGrowRejoinsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var buf: [64]u8 = undefined;
+    var layer = try glyphwire.Layer.init(alloc, 6, 4, 0);
+    defer layer.deinit();
+    layer.setProperty(.{ .reflow = .{ .enabled = true } });
+    try layer.writeText("abcdefgh\nxy", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqualStr("abcdef", rowText(&buf, &layer, 0));
+    try testz.expectEqualStr("gh", rowText(&buf, &layer, 1));
+
+    try layer.resize(4, 4);
+    try testz.expectEqualStr("abcd", rowText(&buf, &layer, 0));
+    try testz.expectEqualStr("efgh", rowText(&buf, &layer, 1));
+    try testz.expectEqualStr("xy", rowText(&buf, &layer, 2));
+
+    // One more row than there was: it grows into the blank row below
+    // rather than pushing anything off the top.
+    try layer.resize(3, 4);
+    try testz.expectEqualStr("abc", rowText(&buf, &layer, 0));
+    try testz.expectEqualStr("def", rowText(&buf, &layer, 1));
+    try testz.expectEqualStr("gh", rowText(&buf, &layer, 2));
+    try testz.expectEqualStr("xy", rowText(&buf, &layer, 3));
+    try testz.expectEqual(layer.cursor.row, 3);
+    try testz.expectEqual(layer.cursor.col, 2);
+
+    try layer.resize(8, 4);
+    try testz.expectEqualStr("abcdefgh", rowText(&buf, &layer, 0));
+    try testz.expectEqualStr("xy", rowText(&buf, &layer, 1));
+    try testz.expectEqual(layer.cursor.row, 1);
+    try testz.expectEqual(layer.cursor.col, 2);
+    // Nothing on that row is a wrap any more.
+    try testz.expectEqual(layer.cell(0, 7).line_join, .newline);
+}
+
+/// The cursor rides its cell through a rewrap, so the next write lands
+/// right after the text it followed -- here from the pending-wrap spot
+/// past a full row.
+pub fn layerReflowCarriesTheCursorTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var buf: [64]u8 = undefined;
+    var layer = try glyphwire.Layer.init(alloc, 4, 4, 0);
+    defer layer.deinit();
+    layer.setProperty(.{ .reflow = .{ .enabled = true } });
+    try layer.writeText("abcdefgh", glyphwire.default_style.fg, glyphwire.default_style.bg);
+
+    try layer.resize(3, 4);
+    try testz.expectEqual(layer.cursor.row, 2);
+    try testz.expectEqual(layer.cursor.col, 2);
+    try layer.writeText("i", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqualStr("ghi", rowText(&buf, &layer, 2));
+}
+
+/// A cursor in the pending-wrap spot that lands exactly at the end of a
+/// new row stays pending there rather than opening a blank row below it.
+pub fn layerReflowKeepsAPendingWrapCursorPendingTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var buf: [64]u8 = undefined;
+    var layer = try glyphwire.Layer.init(alloc, 8, 4, 0);
+    defer layer.deinit();
+    layer.setProperty(.{ .reflow = .{ .enabled = true } });
+    try layer.writeText("abcdefgh", glyphwire.default_style.fg, glyphwire.default_style.bg);
+
+    try layer.resize(4, 4);
+    try testz.expectEqual(layer.cursor.row, 1);
+    try testz.expectEqual(layer.cursor.col, 4);
+    try layer.writeText("i", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqualStr("efgh", rowText(&buf, &layer, 1));
+    try testz.expectEqualStr("i", rowText(&buf, &layer, 2));
+}
+
+/// Widening shrinks the content; with history to spare, the bottom stays
+/// put and history comes back down rather than leaving blank rows.
+pub fn layerReflowWidenPullsHistoryDownTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var buf: [64]u8 = undefined;
+    var layer = try glyphwire.Layer.init(alloc, 4, 2, 10);
+    defer layer.deinit();
+    layer.setProperty(.{ .reflow = .{ .enabled = true } });
+    try layer.writeText("abcdefgh\nij", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqual(layer.history_len, 1);
+
+    try layer.resize(8, 2);
+    try testz.expectEqual(layer.history_len, 0);
+    try testz.expectEqualStr("abcdefgh", rowText(&buf, &layer, 0));
+    try testz.expectEqualStr("ij", rowText(&buf, &layer, 1));
+}
+
+/// A wide character that would straddle the new edge moves to the next
+/// row whole, leaving a blank, the way autowrap places it.
+pub fn layerReflowMovesAStraddlingWideGlyphWholeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var layer = try glyphwire.Layer.init(alloc, 6, 4, 0);
+    defer layer.deinit();
+    layer.setProperty(.{ .reflow = .{ .enabled = true } });
+    try layer.writeText("ab日本", glyphwire.default_style.fg, glyphwire.default_style.bg);
+
+    try layer.resize(5, 4);
+    try testz.expectEqualStr("日", layer.cell(0, 2).grapheme());
+    try testz.expectEqual(layer.cell(0, 4).grapheme().len, 0);
+    try testz.expectEqualStr("本", layer.cell(1, 0).grapheme());
+    try testz.expectEqual(layer.cell(1, 1).wide, .wide_spacer);
+}
+
+/// The floor and every row below it are clipped, not rewrapped, and keep
+/// one row each; the floor itself is re-pinned to where its row went.
+pub fn layerReflowLeavesTheFloorUnwrappedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var buf: [64]u8 = undefined;
+    var layer = try glyphwire.Layer.init(alloc, 6, 5, 0);
+    defer layer.deinit();
+    try layer.writeText("abcdefgh\n$ cmd", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    layer.setProperty(.{ .reflow = .{ .enabled = true, .floor = 2 } });
+
+    try layer.resize(3, 5);
+    try testz.expectEqualStr("abc", rowText(&buf, &layer, 0));
+    try testz.expectEqualStr("def", rowText(&buf, &layer, 1));
+    try testz.expectEqualStr("gh", rowText(&buf, &layer, 2));
+    try testz.expectEqualStr("$ c", rowText(&buf, &layer, 3));
+    try testz.expectEqual(layer.getProperty(.reflow).reflow.floor.?, 3);
+    try testz.expectEqual(layer.cursor.row, 3);
+}
+
+/// The floor is pinned to its content as output scrolls, like a table.
+pub fn layerReflowFloorFollowsScrollingTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var layer = try glyphwire.Layer.init(alloc, 6, 3, 4);
+    defer layer.deinit();
+    layer.setProperty(.{ .reflow = .{ .enabled = true, .floor = 2 } });
+    layer.scrollOne();
+    try testz.expectEqual(layer.getProperty(.reflow).reflow.floor.?, 1);
+    layer.scrollOne();
+    layer.scrollOne();
+    // Off the top: reported as none, though still pinned.
+    try testz.expectEqual(layer.getProperty(.reflow).reflow.floor, null);
+    try testz.expectEqual(layer.reflow_floor.?, -1);
+}
+
+/// Off (the default), a width change still clips, wrap marks or not.
+pub fn layerWithoutReflowStillClipsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var buf: [64]u8 = undefined;
+    var layer = try glyphwire.Layer.init(alloc, 6, 4, 0);
+    defer layer.deinit();
+    try layer.writeText("abcdefgh", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try layer.resize(3, 4);
+    try testz.expectEqualStr("abc", rowText(&buf, &layer, 0));
+    try testz.expectEqualStr("gh", rowText(&buf, &layer, 1));
+}
+
+/// VT autowrap marks the row it leaves, and a selection copies the
+/// wrapped line as one -- keeping a space that landed at column 0, which
+/// a client's word-wrap indentation would have dropped.
+pub fn selectionJoinsAutowrappedRowsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var layer = try glyphwire.Layer.init(alloc, 4, 3, 0);
+    defer layer.deinit();
+    try layer.writeText("ab c de", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqual(layer.cell(0, 3).line_join, .wrap);
+
+    layer.sel.set(.{ .above = 0, .col = 0 }, .{ .above = -1, .col = 3 });
+    const text = (try layer.sel.text(alloc)).?;
+    defer alloc.free(text);
+    try testz.expectEqualStr("ab c de", text);
+}
+
 pub fn shiftRowByHeightDeltaClampsToTheNewViewportTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     _ = alloc;

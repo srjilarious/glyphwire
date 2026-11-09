@@ -213,6 +213,7 @@ pub const DragPayload = core.DragPayload;
 pub const DragError = core.DragError;
 pub const Shadow = core.Shadow;
 pub const ResizeEdge = core.ResizeEdge;
+pub const Reflow = core.Reflow;
 pub const NinePatchHandle = core.NinePatchHandle;
 pub const NinePatchError = core.NinePatchError;
 pub const NinePatchParseError = core.NinePatchParseError;

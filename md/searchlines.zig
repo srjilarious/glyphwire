@@ -132,7 +132,7 @@ pub const Lines = struct {
                 try c.parts.append(alloc, .{ .key = .{ .op = op_i }, .line = 0, .start = start, .len = c.text.items.len - start, .row = t.row, .col = t.col });
                 switch (t.join) {
                     .space => try c.text.append(alloc, ' '),
-                    .direct, .newline => {},
+                    .direct, .wrap, .newline => {},
                 }
                 if (t.join == .newline) {
                     try pending.append(alloc, c.*);

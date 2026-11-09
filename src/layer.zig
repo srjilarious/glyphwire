@@ -10,6 +10,7 @@ const std = @import("std");
 const core = @import("core.zig");
 /// The VT escape machine `Layer.writeRuns` feeds: its state is `Layer.vt`.
 const vt = @import("vt.zig");
+const reflow = @import("reflow.zig");
 
 const Background = core.Background;
 const Cell = core.Cell;
@@ -215,6 +216,17 @@ pub const Layer = struct {
     mouse_report: bool = false,
     /// The edge the host lets the user drag. See `ResizeEdge`.
     resize_edge: ResizeEdge = .none,
+    /// Whether a width change rewraps this layer's text rather than
+    /// clipping each row (`PropertyName.reflow`). Off by default: only a
+    /// layer carrying terminal output wants it, and a client that redraws
+    /// its own UI on a resize would only see its old frame rewrapped
+    /// first. glyphwire-shell and gmux turn it on for theirs. See
+    /// `resize` for what it changes.
+    reflow: bool = false,
+    /// The reflow floor (`core.Reflow.floor`) as a signed live-viewport
+    /// row, pinned to its content exactly like `Table.top_live`: moved by
+    /// `scrollOne` / `unscrollOne` / `resize` / `reflowAt`. Null for none.
+    reflow_floor: ?i64 = null,
     /// See `PropertyName.revision`.
     revision: u64 = 0,
     /// Host-internal render-invalidation counter: bumped by `touchRender`
@@ -841,6 +853,7 @@ pub const Layer = struct {
             var it = self.outlines.valueIterator();
             while (it.next()) |o| o.top_live -= 1;
         }
+        if (self.reflow_floor) |*f| f.* -= 1;
         // If the view is currently scrolled back, follow the incoming row
         // so the content the user is looking at stays at the same screen
         // position while new output piles up below it -- terminal-style.
@@ -874,6 +887,7 @@ pub const Layer = struct {
             var it = self.outlines.valueIterator();
             while (it.next()) |o| o.top_live += 1;
         }
+        if (self.reflow_floor) |*f| f.* += 1;
         self.touchRender();
     }
 
@@ -1006,6 +1020,9 @@ pub const Layer = struct {
                 if (o.top_live - shift > at_row) o.top_live += delta;
             }
         }
+        if (self.reflow_floor) |*f| {
+            if (f.* - shift > at_row) f.* += delta;
+        }
 
         self.sel.range = null;
         self.touchRender();
@@ -1067,8 +1084,9 @@ pub const Layer = struct {
     ///   rows that overflow the new `height + scrollback_rows` capacity
     ///   are evicted, oldest first -- the same eviction `scrollOne` does.
     /// - **Width:** each row is clipped (shrink) or blank-padded on the
-    ///   right (grow). No reflow, matching `insertCells`/`deleteCells`'s
-    ///   row-scoped model.
+    ///   right (grow), matching `insertCells`/`deleteCells`'s row-scoped
+    ///   model -- unless the layer has `reflow` on, when the text is
+    ///   rewrapped to the new width instead (`reflow.zig`).
     ///
     /// The cursor is clamped back into the new bounds. A no-op if the
     /// size is unchanged. Rebuilds the ring buffer from scratch; the only
@@ -1082,76 +1100,92 @@ pub const Layer = struct {
         // over untouched (their cells keep their tags through the reflow).
         self.sel.range = null;
 
-        const old_cap = self.capacity();
-        // Meaningful rows in oldest -> newest logical order: `history_len`
-        // history rows followed by `height` viewport rows. `oldest_phys`
-        // is the physical index of the first (oldest) one; logical row
-        // `l` is physical `(oldest_phys + l) % old_cap`.
-        const meaningful = self.history_len + self.height;
-        const oldest_phys = (self.viewport_start + old_cap - self.history_len) % old_cap;
+        // A `reflow` layer rewraps its text on a width change rather than
+        // clipping it; see `reflow.zig`. A height-only change has nothing
+        // to rewrap and takes the plain path below, which is the same
+        // bottom-anchored move.
+        const reflowed = self.reflow and new_width != self.width;
+        if (reflowed) {
+            try reflow.rewrap(self, new_width, new_height);
+        } else {
+            const old_cap = self.capacity();
+            // Meaningful rows in oldest -> newest logical order: `history_len`
+            // history rows followed by `height` viewport rows. `oldest_phys`
+            // is the physical index of the first (oldest) one; logical row
+            // `l` is physical `(oldest_phys + l) % old_cap`.
+            const meaningful = self.history_len + self.height;
+            const oldest_phys = (self.viewport_start + old_cap - self.history_len) % old_cap;
 
-        const new_cap = new_height + self.scrollback_rows;
-        const new_buf = try self.alloc.alloc(Cell, new_width * new_cap);
-        for (new_buf) |*c| c.* = .{};
+            const new_cap = new_height + self.scrollback_rows;
+            const new_buf = try self.alloc.alloc(Cell, new_width * new_cap);
+            for (new_buf) |*c| c.* = .{};
 
-        // Keep the newest `keep` logical rows; anything older overflows
-        // the new capacity and is dropped. The new buffer is laid out
-        // un-wrapped -- history in physical rows [0, scrollback_rows),
-        // viewport in [scrollback_rows, scrollback_rows + new_height) --
-        // so the new `viewport_start` is just `scrollback_rows`.
-        const keep = @min(meaningful, new_cap);
-        const copy_w = @min(self.width, new_width);
-        var kept: usize = 0;
-        while (kept < keep) : (kept += 1) {
-            const l = meaningful - keep + kept; // logical row, oldest kept first
-            const src_phys = (oldest_phys + l) % old_cap;
-            // Newest kept row (l == meaningful-1) lands on the last
-            // viewport row; earlier rows fill upward from there.
-            const dst_phys = self.scrollback_rows + new_height - keep + kept;
-            const src_row = self.buf[src_phys * self.width ..][0..copy_w];
-            const dst_row = new_buf[dst_phys * new_width ..][0..copy_w];
-            @memcpy(dst_row, src_row);
+            // Keep the newest `keep` logical rows; anything older overflows
+            // the new capacity and is dropped. The new buffer is laid out
+            // un-wrapped -- history in physical rows [0, scrollback_rows),
+            // viewport in [scrollback_rows, scrollback_rows + new_height) --
+            // so the new `viewport_start` is just `scrollback_rows`.
+            const keep = @min(meaningful, new_cap);
+            const copy_w = @min(self.width, new_width);
+            var kept: usize = 0;
+            while (kept < keep) : (kept += 1) {
+                const l = meaningful - keep + kept; // logical row, oldest kept first
+                const src_phys = (oldest_phys + l) % old_cap;
+                // Newest kept row (l == meaningful-1) lands on the last
+                // viewport row; earlier rows fill upward from there.
+                const dst_phys = self.scrollback_rows + new_height - keep + kept;
+                const src_row = self.buf[src_phys * self.width ..][0..copy_w];
+                const dst_row = new_buf[dst_phys * new_width ..][0..copy_w];
+                @memcpy(dst_row, src_row);
+            }
+
+            self.alloc.free(self.buf);
+            self.buf = new_buf;
+            const old_height = self.height;
+            self.width = new_width;
+            self.height = new_height;
+            self.viewport_start = self.scrollback_rows;
+            self.history_len = if (keep > new_height) keep - new_height else 0;
+            if (self.view_scroll > self.history_len) self.view_scroll = self.history_len;
+
+            // The rebuild is bottom-anchored: the newest meaningful row stays
+            // on the last viewport row, so every retained row's distance from
+            // the bottom is unchanged and a table's or outline's pinned
+            // `top_live` (see `scrollOne`) shifts by exactly the height delta.
+            // Keeps a header or marker click resolving after a window resize,
+            // when the client that drew it (`glyphwire-ls -l`, `gw-grep`) has
+            // long since exited and nothing re-renders it.
+            const dh = @as(i64, @intCast(new_height)) - @as(i64, @intCast(old_height));
+            if (self.tables.count() > 0) {
+                var it = self.tables.valueIterator();
+                while (it.next()) |t| t.top_live += dh;
+            }
+            if (self.outlines.count() > 0) {
+                var it = self.outlines.valueIterator();
+                while (it.next()) |o| o.top_live += dh;
+            }
+            if (self.reflow_floor) |*f| f.* += dh;
+
+            // The cursor rides the content for exactly the same reason, and
+            // it's the one piece of this that a client can't recompute for
+            // itself: glyphwire-shell asks `get_cursor` where its next prompt
+            // goes after a foreground command, so a cursor left on its old row
+            // index while the rows around it moved puts that prompt on top of
+            // retained output. Only the *primary* cursor indexes the ring
+            // buffer -- the alt buffer is rebuilt blank below, so its cursor
+            // is merely clamped by the lines that follow.
+            const primary: *Cursor = if (self.vt.on_alt) &self.vt.stashed_cursor else &self.cursor;
+            primary.row = shiftRowByHeightDelta(primary.row, dh, new_height);
         }
 
-        self.alloc.free(self.buf);
-        self.buf = new_buf;
-        const old_height = self.height;
-        self.width = new_width;
-        self.height = new_height;
-        self.viewport_start = self.scrollback_rows;
-        self.history_len = if (keep > new_height) keep - new_height else 0;
-        if (self.view_scroll > self.history_len) self.view_scroll = self.history_len;
-
-        // The rebuild is bottom-anchored: the newest meaningful row stays
-        // on the last viewport row, so every retained row's distance from
-        // the bottom is unchanged and a table's or outline's pinned
-        // `top_live` (see `scrollOne`) shifts by exactly the height delta.
-        // Keeps a header or marker click resolving after a window resize,
-        // when the client that drew it (`glyphwire-ls -l`, `gw-grep`) has
-        // long since exited and nothing re-renders it.
-        const dh = @as(i64, @intCast(new_height)) - @as(i64, @intCast(old_height));
-        if (self.tables.count() > 0) {
-            var it = self.tables.valueIterator();
-            while (it.next()) |t| t.top_live += dh;
-        }
-        if (self.outlines.count() > 0) {
-            var it = self.outlines.valueIterator();
-            while (it.next()) |o| o.top_live += dh;
-        }
-
-        // The cursor rides the content for exactly the same reason, and
-        // it's the one piece of this that a client can't recompute for
-        // itself: glyphwire-shell asks `get_cursor` where its next prompt
-        // goes after a foreground command, so a cursor left on its old row
-        // index while the rows around it moved puts that prompt on top of
-        // retained output. Only the *primary* cursor indexes the ring
-        // buffer -- the alt buffer is rebuilt blank below, so its cursor
-        // is merely clamped by the lines that follow.
-        const primary: *Cursor = if (self.vt.on_alt) &self.vt.stashed_cursor else &self.cursor;
-        primary.row = shiftRowByHeightDelta(primary.row, dh, new_height);
-
+        // A rewrapped primary cursor may sit in the pending-wrap spot,
+        // `new_width`, just past a row it filled (see `reflow.zig`); every
+        // other cursor is clamped onto the last column.
+        const primary_max_col = if (reflowed) new_width else new_width - 1;
+        const cursor_max_col = if (self.vt.on_alt) new_width - 1 else primary_max_col;
+        const stashed_max_col = if (self.vt.on_alt) primary_max_col else new_width - 1;
         if (self.cursor.row >= new_height) self.cursor.row = new_height - 1;
-        if (self.cursor.col >= new_width) self.cursor.col = new_width - 1;
+        if (self.cursor.col > cursor_max_col) self.cursor.col = cursor_max_col;
 
         // B1 screen model: the alt buffer is a flat width*height grid, so
         // a size change means a fresh (blank) one -- a full-screen program
@@ -1175,7 +1209,7 @@ pub const Layer = struct {
             self.vt.tab_stops = fresh;
         }
         if (self.vt.stashed_cursor.row >= new_height) self.vt.stashed_cursor.row = new_height - 1;
-        if (self.vt.stashed_cursor.col >= new_width) self.vt.stashed_cursor.col = new_width - 1;
+        if (self.vt.stashed_cursor.col > stashed_max_col) self.vt.stashed_cursor.col = stashed_max_col;
         // A smaller content grid can leave the viewport parked past the
         // end of it (see `maxScroll`).
         _ = self.setScrollOffset(self.effectiveScrollOffset());
@@ -1677,6 +1711,11 @@ pub const Layer = struct {
     pub fn putAtCursor(self: *Layer, bytes: []const u8, w: u2, fg: Color, bg: ?Background, metadata_id: ?MetadataHandle, scale: TextScale, deco: Decoration) void {
         if (self.cursor.col + w > self.width) {
             if (self.vt.autowrap) {
+                // Mark the row we're leaving as soft-wrapped, on its last
+                // column whatever is there (a wide glyph that didn't fit
+                // leaves it blank). See `LineJoin.wrap`: selection and
+                // `reflow` both read it.
+                if (self.cursor.row < self.height) self.cell(self.cursor.row, self.width - 1).line_join = .wrap;
                 self.cursor.col = 0;
                 self.lineFeed();
             } else {
@@ -2189,6 +2228,13 @@ pub const Layer = struct {
             .shadow => .{ .shadow = self.shadow },
             .selection_flow => .{ .selection_flow = self.sel.flow },
             .resize_edge => .{ .resize_edge = self.resize_edge },
+            .reflow => .{ .reflow = .{
+                .enabled = self.reflow,
+                .floor = if (self.reflow_floor) |f|
+                    (if (f >= 0 and f < @as(i64, @intCast(self.height))) @as(usize, @intCast(f)) else null)
+                else
+                    null,
+            } },
         };
     }
 
@@ -2242,6 +2288,10 @@ pub const Layer = struct {
             .shadow => |v| self.shadow = if (v) |sh| sh.clamped() else null,
             .selection_flow => |v| self.sel.flow = .{ .mode = v.mode, .column_cols = @max(v.column_cols, 1), .origin_col = v.origin_col },
             .resize_edge => |v| self.resize_edge = v,
+            .reflow => |v| {
+                self.reflow = v.enabled;
+                self.reflow_floor = if (v.floor) |f| @intCast(@min(f, self.height - 1)) else null;
+            },
         }
         // `.position` moves where the layer composites; `.cursor` can scroll
         // the ring buffer via `resolveRow` (bumped in `scrollOne`) and the

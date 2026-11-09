@@ -579,7 +579,15 @@ pub const TextScale = enum { x1, x1_5, x2, x3 };
 /// had to split mid-way, `direct`, so a copied paragraph comes out as one
 /// line again rather than as the window's line breaks. The row below's
 /// leading blanks are then indentation, not text, and are dropped.
-pub const LineJoin = enum(u2) { newline, space, direct };
+///
+/// `wrap` is the terminal's own soft wrap, never a client's: VT autowrap
+/// (`Layer.putAtCursor`) sets it on the **last column's** cell of the row
+/// it wraps off, blank or not, rather than on the last glyph. A selection
+/// joins such a row to the next with nothing and keeps the next row's
+/// leading blanks (they're text that happened to land at column 0), and a
+/// `reflow` layer (`Layer.reflow`) rejoins the rows into one logical line
+/// on a width change. Not a `write_text` name: the wire rejects it.
+pub const LineJoin = enum(u2) { newline, space, direct, wrap };
 
 /// Cells a `scale` glyph advances per display column: its size rounded up
 /// to whole cells, so 1.5x and 2x both step two and 3x steps three.
@@ -929,6 +937,24 @@ pub const PropertyName = enum {
     /// resize it (`{edge: "top" | "bottom" | "left" | "right" | "none"}`,
     /// default `none`). See `ResizeEdge`.
     resize_edge,
+    /// Whether a width change rewraps this layer's text instead of
+    /// clipping it (`{enabled: bool, row?}`, default off), and the
+    /// optional **floor** row from which down nothing is rewrapped. See
+    /// `Reflow` and `Layer.reflow`.
+    reflow,
+};
+
+/// `PropertyName.reflow`'s value. `enabled` turns reflow on (see
+/// `Layer.reflow` for what a width change then does). `floor` is a
+/// viewport row: it and every row below it are left as they are --
+/// clipped or padded, never rewrapped -- and keep one row each, so a
+/// client that redraws that region itself (glyphwire-shell's prompt) can
+/// read the floor back after a resize to learn where its rows went.
+/// Pinned to its content like a table (`Layer.reflow_floor`); null for
+/// none, and reported null once it has scrolled off the top.
+pub const Reflow = struct {
+    enabled: bool = false,
+    floor: ?usize = null,
 };
 
 /// A floating layer's draggable edge (`PropertyName.resize_edge`).
@@ -1033,6 +1059,7 @@ pub const PropertyValue = union(PropertyName) {
     shadow: ?Shadow,
     selection_flow: SelectionFlow,
     resize_edge: ResizeEdge,
+    reflow: Reflow,
 };
 
 /// See `PropertyName.scroll_mode`.

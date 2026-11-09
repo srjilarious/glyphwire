@@ -340,7 +340,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.21.0";
+pub const protocol_version = "0.22.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -670,7 +670,7 @@ pub const PropertyParams = struct {
     /// Omitted: false.
     vertical: ?bool = null,
     horizontal: ?bool = null,
-    /// `"pty_mode"`'s, `"mouse_select"`'s and `"mouse_report"`'s bool -- kept off `visible`
+    /// `"pty_mode"`'s, `"mouse_select"`'s, `"mouse_report"`'s and `"reflow"`'s bool -- kept off `visible`
     /// so a client setting one property doesn't have to think about the
     /// other's default. Omitted: false.
     enabled: ?bool = null,
@@ -749,6 +749,10 @@ pub const BackgroundResult = struct { color: ?Color };
 pub const ShadowResult = struct { shadow: ?ShadowWire };
 
 pub const ResizeEdgeResult = struct { edge: []const u8 };
+
+/// `get_property(layer, "reflow")`: `row` is the floor, null for none
+/// (or one scrolled off the top). See `core.Reflow`.
+pub const ReflowResult = struct { enabled: bool, row: ?usize = null };
 
 pub const ScrollOffsetResult = struct { row: usize, col: usize, max_row: usize, max_col: usize };
 

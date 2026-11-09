@@ -1153,6 +1153,60 @@ pub fn tableTopLiveFollowsResizeTest(io: std.Io, alloc: std.mem.Allocator) !void
     }
 }
 
+/// On a `reflow` layer a width change rewraps the text around a table but
+/// never the table's own rows, and re-pins its `top_live` by however many
+/// rows the text above it gained -- so a re-sort still repaints in place.
+pub fn tableRowsAreNotRewrappedByReflowTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 8, 20);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-table-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+
+    const thread = try std.Thread.spawn(.{}, serveOne, .{ &srv, alloc });
+    defer thread.join();
+
+    var client = try glyphwire.Client.connect(io, alloc, socket_path);
+    defer client.deinit();
+
+    try client.setLayerReflow(glyphwire.root_layer_handle, true, null);
+    // 30 characters: autowrapped onto rows 0-1. The table goes on row 2.
+    try client.writeText("abcdefghijklmnopqrstuvwxyz0123", .{});
+    const table = try client.createTable(null, 2, 0, &.{
+        .{ .name = "Name", .width = 6, .sortable = true },
+    }, .{ .borders = false, .header_separator = false });
+    try client.tableSetRows(table, &.{
+        &.{.{ .display = "c" }},
+        &.{.{ .display = "a" }},
+        &.{.{ .display = "b" }},
+    });
+    {
+        var s = try client.getCells(.{});
+        s.deinit();
+    }
+
+    // 20 -> 10 wide: the text takes three rows now, so the header moves
+    // from row 2 to row 3.
+    try srv.reportResize(alloc, 10, 8);
+
+    try client.tableSetSort(table, 0, .ascending);
+    {
+        var snap = try client.getCells(.{});
+        defer snap.deinit();
+        try testz.expectEqualStr("a", snap.cellAt(0, 0).grapheme);
+        try testz.expectEqualStr("k", snap.cellAt(1, 0).grapheme);
+        try testz.expectEqualStr("u", snap.cellAt(2, 0).grapheme);
+        try testz.expectEqualStr("N", snap.cellAt(3, 0).grapheme);
+        try testz.expectEqualStr("\u{25B4}", snap.cellAt(3, 5).grapheme);
+        try testz.expectEqualStr("a", snap.cellAt(4, 0).grapheme);
+        try testz.expectEqualStr("c", snap.cellAt(6, 0).grapheme);
+    }
+}
+
 /// A `case_insensitive` text column folds ASCII case when sorted, so
 /// mixed-case values interleave the natural way instead of every capital
 /// clumping ahead of every lowercase. Case-folded ties (`"Bat"` vs

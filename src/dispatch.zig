@@ -1579,10 +1579,14 @@ pub const Dispatcher = struct {
             .selectable = p.selectable orelse true,
             .masked = p.masked orelse false,
             .copy_text = p.copy_text,
-            .line_join = if (p.line_join) |name|
-                std.meta.stringToEnum(core.LineJoin, name) orelse return DispatchError.InvalidLineJoin
-            else
-                .newline,
+            .line_join = if (p.line_join) |name| blk: {
+                const j = std.meta.stringToEnum(core.LineJoin, name) orelse return DispatchError.InvalidLineJoin;
+                // `wrap` is VT autowrap's internal mark (see `core.LineJoin`),
+                // placed on the last column rather than the last glyph; a
+                // client asking for it would get neither meaning right.
+                if (j == .wrap) return DispatchError.InvalidLineJoin;
+                break :blk j;
+            } else .newline,
         });
 
         // An OSC 52 clipboard write the text carried: onto the session
@@ -1700,6 +1704,8 @@ pub const Dispatcher = struct {
         else if (std.mem.eql(u8, p.property, "resize_edge"))
             .{ .resize_edge = std.meta.stringToEnum(core.ResizeEdge, p.edge orelse "none") orelse
                 return DispatchError.InvalidResizeEdge }
+        else if (std.mem.eql(u8, p.property, "reflow"))
+            .{ .reflow = .{ .enabled = enabled, .floor = p.row } }
         else
             return DispatchError.UnknownProperty;
 
@@ -1833,6 +1839,9 @@ pub const Dispatcher = struct {
         } else if (std.mem.eql(u8, p.property, "resize_edge")) {
             const e = layer.getProperty(.resize_edge).resize_edge;
             return try self.respond(alloc, id, protocol.ResizeEdgeResult{ .edge = @tagName(e) });
+        } else if (std.mem.eql(u8, p.property, "reflow")) {
+            const r = layer.getProperty(.reflow).reflow;
+            return try self.respond(alloc, id, protocol.ReflowResult{ .enabled = r.enabled, .row = r.floor });
         }
         return DispatchError.UnknownProperty;
     }

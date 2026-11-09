@@ -786,7 +786,7 @@ pub const Context = struct {
                 if (layer.scroll_mode != .client) return PropertyError.WrongScrollMode;
                 layer.setProperty(value);
             },
-            .cursor, .position, .viewport, .scroll_offset, .scrollbars, .scroll_mode, .background, .pty_mode, .mouse_select, .mouse_report, .shadow, .selection_flow, .resize_edge => layer.setProperty(value),
+            .cursor, .position, .viewport, .scroll_offset, .scrollbars, .scroll_mode, .background, .pty_mode, .mouse_select, .mouse_report, .shadow, .selection_flow, .resize_edge, .reflow => layer.setProperty(value),
         }
     }
 
