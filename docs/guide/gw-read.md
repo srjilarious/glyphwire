@@ -8,7 +8,7 @@ it shows a speech bubble's text you can click word by word for a
 dictionary entry, asks an AI to translate a bubble, and makes Anki cards
 from what you look up.
 
-This page covers `gw-read` 0.13.0.
+This page covers `gw-read` 0.14.0.
 
 ![gw-read with a word highlighted in a speech bubble and its dictionary entry](../images/gw-read.png)
 
@@ -64,7 +64,15 @@ text bubble is and what it says.
 - **`a`** asks an AI to translate the open bubble (off until configured).
 - **`c`** makes an Anki card from what is showing: pick a crop of the page
   for context (drag to move, drag an edge to resize, Enter to keep it,
-  Escape for no image), check the preview, and Enter sends it.
+  Escape for no image), check the preview, and Enter sends it. **`e`** on
+  the preview opens the card editor: drag over the bubble's text, or click
+  its first and then its last character, to set what the card is about
+  (a phrase like 名の売れた, not just the word 売れた the lookup found).
+  The selection is looked up whole in the dictionary; when it isn't
+  there, Ctrl+G asks the AI for its reading and meaning in context. Tab
+  moves between the word, reading, meaning (senses split by ` / `) and AI
+  notes fields, Enter applies and Escape goes back. Ctrl+X drops the span,
+  making a sentence card.
 
 ## Study mode
 

@@ -107,7 +107,7 @@ what its config file can change.
 | **`gmux`** | 0.14.0 | Multiplexer as a window manager: it never touches a program's I/O, it only asks the server for panes. A command palette (`Ctrl-B P`) and a drag-to-rearrange layout mode (`Ctrl-B m`) draw on a pane of its own raised over the window. |
 | **`salacommander`** | 0.19.0 | Two-pane file manager: icons, tabs, sudo operations, trash, permission editing, drag and drop within and out of the window. |
 | **`gwmd`** | 0.15.0 | Markdown reader: scaled headings, GFM tables as native tables, inline images, links, selection that copies paragraphs whole, find with fuzzy matching. |
-| **`gw-read`** | 0.13.0 | Comic and manga reader: zoom and pan, Mokuro OCR overlays, dictionary lookup, AI bubble translation, Anki mining, study-mode quizzes. |
+| **`gw-read`** | 0.14.0 | Comic and manga reader: zoom and pan, Mokuro OCR overlays, dictionary lookup, AI bubble translation, Anki mining, study-mode quizzes. |
 | **`gw-ls`** | 0.10.0 | `ls` as an icon grid, or a long listing in a table that stays sortable after it exits. |
 | **`gw-grep`** | 0.10.0 | ripgrep hits as a collapsible, highlighted outline in the scrollback. |
 | **`gw-hist`** | 0.9.0 | Fuzzy history and frecent-directory search for `gw-shell`. |

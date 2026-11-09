@@ -98,8 +98,8 @@
         // archives, mokuro, Yomitan dictionaries (with SQLite compiled
         // in), the Anki crop and note, the AI prompt and reply.
         .gw_yomi = .{
-            .url = "git+https://github.com/srjilarious/gw-yomi?ref=main#5ce438820f3777d6d2a379064724a3072ebbd5b2",
-            .hash = "gw_yomi-0.2.0-Z0hhalESBgBjAOYPPB9jBQpxQAsF8bbf1QB2kzqrbpYq",
+            .url = "git+https://github.com/srjilarious/gw-yomi?ref=main#bc33e3ab880f2cf04f134c8cc427f153bac89b51",
+            .hash = "gw_yomi-0.4.0-Z0hhaj37BgB14zNsJEUQSqubECQQp9LaXQiZF--m7kje",
         },
     },
     .paths = .{

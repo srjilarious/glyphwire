@@ -61,6 +61,7 @@ const study_mod = @import("study.zig");
 const learn = @import("gw_yomi").learn;
 const quiz_mod = @import("gw_yomi").quiz;
 const chat_mod = @import("gw_yomi").chat;
+const define_mod = @import("gw_yomi").define;
 const LineEdit = @import("applib").LineEdit;
 const zoom = @import("glyphwire").zoom;
 
@@ -313,7 +314,8 @@ const Chat = struct {
 };
 
 /// An Anki card being made (`c`, see anki.zig): the captured note, then
-/// three steps -- pick the image, look over the preview, send.
+/// three steps -- pick the image, look over the preview, send -- with
+/// `e` on the preview opening the editor (`CardEdit`) in between.
 const Card = struct {
     note: anki.Note,
     phase: union(enum) {
@@ -324,6 +326,8 @@ const Card = struct {
         crop: struct { drag: ?CropDrag = null },
         /// The read-only field list in the side slot, waiting for Enter.
         preview,
+        /// Changing the note's span and inputs (`e` on the preview).
+        edit: CardEdit,
         /// `addNote` is out.
         sending: Pending,
         /// Owned: why the note wasn't added. Enter retries.
@@ -338,6 +342,40 @@ const Card = struct {
 
     const Pending = struct { job: *anki.Job, future: std.Io.Future(void) };
     const CropDrag = struct { cell: glyphwire.CellPos, start: crop.Rect, handle: crop.Handle };
+};
+
+/// The card editor: the span of the bubble the card is about and the
+/// inputs its fields are rendered from, each a text field. A drag over the
+/// bubble's dialog, or a click on its first and then its last character,
+/// sets the span; the selection is looked up whole in the dictionary, and
+/// Ctrl+G asks the AI for a reading and meaning when the dictionary hasn't
+/// got it (a set phrase like 名の売れた, past the longest match 売れた).
+/// Enter re-creates the note from the fields; Escape leaves them.
+const CardEdit = struct {
+    /// Byte span in the bubble's joined text; `start == end` is a
+    /// sentence card.
+    start: usize,
+    end: usize,
+    /// A click set `start`; the next click sets the end.
+    picking_end: bool = false,
+    fields: [field_count]LineEdit,
+    focus: usize = 0,
+    status: Status = .none,
+    /// Owned: why the AI gave no definition, shown with `.failed`.
+    failure: ?[]u8 = null,
+    /// The AI definition that's out.
+    request: ?struct { job: *ai.Job, future: std.Io.Future(void), key: ai_cache.Key, text: []u8 } = null,
+
+    const field_count = 4;
+    const word = 0;
+    const reading = 1;
+    const meaning = 2;
+    const notes = 3;
+    const labels = [field_count][]const u8{ "Word", "Reading", "Meaning", "AI notes" };
+    /// How the meaning field joins and splits senses: one field, many senses.
+    const sense_sep = " / ";
+
+    const Status = enum { none, dictionary, missing, asking, ai, failed };
 };
 
 pub const Ui = struct {
@@ -2549,6 +2587,7 @@ pub const Ui = struct {
         "  a                    AI translation of the bubble",
         "  i                    ask a follow-up about it",
         "  c                    Anki card from the lookup / AI",
+        "  e (on the card)      edit its span and fields",
         "  page_up / page_down  scroll a long lookup / answer",
         "  escape               close the dialog",
         "",
@@ -2758,6 +2797,9 @@ pub const Ui = struct {
             return;
         }
 
+        // The card editor's fields, likewise: see `editKey`.
+        if (self.cardEdit()) |ed| return self.editKey(ed, k);
+
         // `gg` -- the second `g` arrives as its own keystroke, so the
         // first one only arms the prefix.
         if (self.pending == .goto_prefix) {
@@ -2855,7 +2897,7 @@ pub const Ui = struct {
             .choose3 => self.chooseQuiz(2),
             .choose4 => self.chooseQuiz(3),
 
-            .accept, .cancel, .recrop, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown, .cropGrow, .cropShrink, .scrollPanelDown, .scrollPanelUp => switch (scope) {
+            .accept, .cancel, .recrop, .editCard, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown, .cropGrow, .cropShrink, .scrollPanelDown, .scrollPanelUp => switch (scope) {
                 .card => try self.performCard(action),
                 .confirm => if (action == .accept) self.confirmAi() else if (action == .cancel) self.clearAi(),
                 .busy => if (action == .cancel) {
@@ -2968,6 +3010,10 @@ pub const Ui = struct {
 
         if (self.chatInput()) |field| {
             if (try field.insert(self.alloc, text)) self.side_dirty = true;
+            return;
+        }
+        if (self.cardEdit()) |ed| {
+            if (try ed.fields[ed.focus].insert(self.alloc, text)) self.side_dirty = true;
             return;
         }
 
@@ -3094,7 +3140,7 @@ pub const Ui = struct {
         // A card owns the button: the crop box takes the drag, and in the
         // preview a click on the page must not turn it or close the
         // dialog the card came from.
-        if (self.card != null) return self.handleCropButton(ev);
+        if (self.card) |cd| if (cd.phase != .edit) return self.handleCropButton(ev);
 
         if (ev.pressed) {
             // A press inside the open dialog selects its text rather than
@@ -3113,6 +3159,8 @@ pub const Ui = struct {
             // would pan, turn the page, or close the dialog the panel
             // belongs to.
             if (self.onSidePanel(ev.cell)) return;
+            // Editing a card: only the dialog's text means anything.
+            if (self.card != null) return;
             self.drag = .{
                 .cell = ev.cell,
                 .pan_row = self.pan.row,
@@ -3124,6 +3172,7 @@ pub const Ui = struct {
 
         if (self.text_drag) |td| {
             self.text_drag = null;
+            if (self.cardEdit()) |ed| return self.editSpanFromDialog(ed, td.anchor, td.active, td.moved);
             if (td.moved) {
                 // A real selection: look up exactly what was dragged over
                 // rather than guessing a word boundary, and leave the
@@ -3297,19 +3346,10 @@ pub const Ui = struct {
     fn lookupSelection(self: *Ui, a: glyphwire.SelectionPoint, b: glyphwire.SelectionPoint) void {
         const d = &(self.dict orelse return);
         const o = &(self.ocr orelse return);
-        if (o.text.rows.len == 0) return self.clearLookup();
-
-        const pa = clampToText(o, a);
-        const pb = clampToText(o, b);
-        const a_first = pa.row_idx < pb.row_idx or (pa.row_idx == pb.row_idx and pa.byte_off <= pb.byte_off);
-        const first = if (a_first) pa else pb;
-        const second = if (a_first) pb else pa;
-
+        const range = selectionBytes(o, a, b) orelse return self.clearLookup();
+        const abs_start = range.start;
+        const abs_end = range.end;
         const joined = o.text.joined;
-        const row_second = o.text.rows[second.row_idx];
-        const abs_start = mokuro.rowOffset(joined, o.text.rows[first.row_idx]) + first.byte_off;
-        const abs_end = mokuro.rowOffset(joined, row_second) + mokuro.charEnd(row_second, second.byte_off);
-        if (abs_end <= abs_start) return self.clearLookup();
 
         const m = dict_mod.lookup(
             self.alloc,
@@ -3319,6 +3359,36 @@ pub const Ui = struct {
             joined[abs_start..abs_end],
         ) catch null;
         self.setLookupFromMatch(m, abs_start);
+    }
+
+    /// The byte range of the bubble's joined text a drag from `a` to `b`
+    /// (either order) covers, the character under the later point
+    /// included; null for no text or an empty range. See `lookupSelection`.
+    fn selectionBytes(o: *const Ocr, a: glyphwire.SelectionPoint, b: glyphwire.SelectionPoint) ?struct { start: usize, end: usize } {
+        if (o.text.rows.len == 0) return null;
+        const pa = clampToText(o, a);
+        const pb = clampToText(o, b);
+        const a_first = pa.row_idx < pb.row_idx or (pa.row_idx == pb.row_idx and pa.byte_off <= pb.byte_off);
+        const first = if (a_first) pa else pb;
+        const second = if (a_first) pb else pa;
+
+        const joined = o.text.joined;
+        const row_second = o.text.rows[second.row_idx];
+        const start = mokuro.rowOffset(joined, o.text.rows[first.row_idx]) + first.byte_off;
+        const end = mokuro.rowOffset(joined, row_second) + mokuro.charEnd(row_second, second.byte_off);
+        if (end <= start) return null;
+        return .{ .start = start, .end = end };
+    }
+
+    /// The byte range of the one character under dialog point `p`, or
+    /// null off the text. See `wordLookupAt`.
+    fn charBytes(o: *const Ocr, p: glyphwire.SelectionPoint) ?struct { start: usize, end: usize } {
+        const pos = dialogTextPos(o, p) orelse return null;
+        const row = o.text.rows[pos.row_idx];
+        const byte_off = textByte(o, row, pos.col);
+        if (byte_off >= row.len) return null;
+        const row_start = mokuro.rowOffset(o.text.joined, row);
+        return .{ .start = row_start + byte_off, .end = row_start + mokuro.charEnd(row, byte_off) };
     }
 
     /// Clamps dialog-local point `p` to the nearest text cell: rows above
@@ -4091,6 +4161,7 @@ pub const Ui = struct {
     /// notice it finish.
     fn cardBusy(self: *const Ui) bool {
         const cd = self.card orelse return false;
+        if (cd.phase == .edit and cd.phase.edit.request != null) return true;
         return cd.probe != null or cd.phase == .sending;
     }
 
@@ -4274,6 +4345,351 @@ pub const Ui = struct {
         self.leaveCrop();
     }
 
+    // -- card editor -------------------------------------------------------
+
+    /// The editor, while the card is in it.
+    fn cardEdit(self: *Ui) ?*CardEdit {
+        if (self.card) |*cd| switch (cd.phase) {
+            .edit => |*ed| return ed,
+            else => {},
+        };
+        return null;
+    }
+
+    /// `e` on the preview: the editor, its fields filled from the note.
+    fn startEdit(self: *Ui) void {
+        const cd = &(self.card orelse return);
+        const alloc = self.alloc;
+        const n = &cd.note;
+        const meaning = std.mem.join(alloc, CardEdit.sense_sep, n.glossary) catch return;
+        defer alloc.free(meaning);
+
+        var fields: [CardEdit.field_count]LineEdit = .{ .empty, .empty, .empty, .empty };
+        const values = [CardEdit.field_count][]const u8{ if (n.kind == .word) n.term else "", n.reading, meaning, n.ai };
+        for (&fields, values) |*f, v| f.setText(alloc, v) catch {};
+        const start = n.cloze_before.len;
+        cd.phase = .{ .edit = .{ .start = start, .end = start + n.cloze_inside.len, .fields = fields } };
+        self.cardMessage("editing the card: drag over the bubble, or click its first and last character, to set what it's about", .{});
+        self.side_dirty = true;
+        self.side_reset_scroll = true;
+    }
+
+    /// Frees the editor, cancelling an AI definition that's out.
+    fn dropEdit(self: *Ui, ed: *CardEdit) void {
+        if (ed.request) |req| {
+            var future = req.future;
+            future.cancel(self.client.io);
+            req.job.destroy();
+            self.alloc.free(req.text);
+            ed.request = null;
+        }
+        if (ed.failure) |f| self.alloc.free(f);
+        ed.failure = null;
+        for (&ed.fields) |*f| f.deinit(self.alloc);
+    }
+
+    /// Escape: cancels the AI definition if one is out, else leaves the
+    /// editor with the note as it was.
+    fn leaveEdit(self: *Ui) void {
+        const cd = &(self.card orelse return);
+        const ed = &cd.phase.edit;
+        if (ed.request) |req| {
+            var future = req.future;
+            future.cancel(self.client.io);
+            req.job.destroy();
+            self.alloc.free(req.text);
+            ed.request = null;
+            ed.status = .missing;
+            self.side_dirty = true;
+            return;
+        }
+        self.dropEdit(ed);
+        cd.phase = .preview;
+        self.side_dirty = true;
+        self.side_reset_scroll = true;
+        self.cardMessage("edit discarded", .{});
+    }
+
+    /// A key while editing. The focused field takes its editing keys;
+    /// around them: Tab / Shift+Tab / Up / Down move between fields,
+    /// Enter applies, Escape leaves, Ctrl+G asks the AI to define the
+    /// selection, Ctrl+X drops the span (a sentence card). PgUp/PgDn
+    /// still scroll the panel through the card's bindings.
+    fn editKey(self: *Ui, ed: *CardEdit, k: glyphwire.KeyEvent) !void {
+        const key = k.key;
+        if (k.mods.ctrl and key == .g) return self.askDefine(ed);
+        if (k.mods.ctrl and key == .x) return self.setEditSpan(ed, 0, 0);
+        if (key == .tab or key == .up or key == .down) {
+            const back = key == .up or (key == .tab and k.mods.shift);
+            const n = CardEdit.field_count;
+            ed.focus = if (back) (ed.focus + n - 1) % n else (ed.focus + 1) % n;
+            self.side_dirty = true;
+            return;
+        }
+        switch (ed.fields[ed.focus].handleKey(key, k.mods)) {
+            .submit => return self.applyEdit(),
+            .cancel => return self.leaveEdit(),
+            .moved, .edited => self.side_dirty = true,
+            .ignored => {
+                const action = self.keymaps.lookup(.card, key, k.mods) orelse return;
+                return self.performCard(action);
+            },
+        }
+    }
+
+    /// A finished press in the dialog while editing: a drag sets the span
+    /// to what it covered; a click sets its first character, and the next
+    /// click its last (either order).
+    fn editSpanFromDialog(self: *Ui, ed: *CardEdit, anchor: glyphwire.SelectionPoint, active: glyphwire.SelectionPoint, moved: bool) void {
+        const o = &(self.ocr orelse return);
+        const cd = &(self.card orelse return);
+        if (!std.mem.eql(u8, o.text.joined, cd.note.sentence)) {
+            return self.cardMessage("the dialog shows another bubble than the card's", .{});
+        }
+        if (moved) {
+            const r = selectionBytes(o, anchor, active) orelse return;
+            return self.setEditSpan(ed, r.start, r.end);
+        }
+        self.client.clearSelection(self.dialog_layer) catch {};
+        const at = charBytes(o, anchor) orelse return;
+        if (!ed.picking_end) {
+            ed.picking_end = true;
+            ed.start = at.start;
+            ed.end = at.end;
+            ed.status = .none;
+            self.side_dirty = true;
+            return self.cardMessage("now click the last character", .{});
+        }
+        self.setEditSpan(ed, @min(ed.start, at.start), @max(ed.end, at.end));
+    }
+
+    /// Sets the span and looks the selection up whole in the dictionary:
+    /// a match fills the word, reading and meaning; none leaves the word
+    /// as the selection and the rest as it was, for Ctrl+G or typing.
+    fn setEditSpan(self: *Ui, ed: *CardEdit, start: usize, end: usize) void {
+        const cd = &(self.card orelse return);
+        const alloc = self.alloc;
+        ed.start = start;
+        ed.end = end;
+        ed.picking_end = false;
+        self.side_dirty = true;
+        if (end <= start) {
+            ed.status = .none;
+            return self.cardMessage("no span: this will be a sentence card", .{});
+        }
+        const text = cd.note.sentence[start..end];
+        if (self.dict) |*d| {
+            const freq: ?*dict_mod.Dict = if (self.freq) |*f| f else null;
+            if (dict_mod.lookup(alloc, d, freq, self.conf.frequency_order, text) catch null) |m| {
+                defer m.deinit(alloc);
+                // Only a match of the whole selection: anything shorter
+                // is what the reader is reaching past.
+                for (m.hits) |hit| if (hit.source_len == text.len) {
+                    const meaning = std.mem.join(alloc, CardEdit.sense_sep, hit.entry.glossary) catch return;
+                    defer alloc.free(meaning);
+                    ed.fields[CardEdit.word].setText(alloc, hit.entry.term) catch {};
+                    ed.fields[CardEdit.reading].setText(alloc, hit.entry.reading) catch {};
+                    ed.fields[CardEdit.meaning].setText(alloc, meaning) catch {};
+                    ed.status = .dictionary;
+                    return;
+                };
+            }
+        }
+        ed.fields[CardEdit.word].setText(alloc, text) catch {};
+        ed.status = .missing;
+        self.cardMessage("not in the dictionary -- ctrl+g asks the AI", .{});
+    }
+
+    /// Ctrl+G: asks the AI for the selection's reading and meaning in its
+    /// bubble (gw-yomi's `define`), from the AI cache when it has been
+    /// asked before.
+    fn askDefine(self: *Ui, ed: *CardEdit) void {
+        const cd = &(self.card orelse return);
+        const alloc = self.alloc;
+        if (ed.request != null) return;
+        if (ed.end <= ed.start) return self.cardMessage("select what the card is about first", .{});
+        if (!self.conf.ai_lookup) return self.cardMessage("AI lookup is off -- set ai_lookup = true in read.conf.lua", .{});
+        const provider = self.conf.ai_provider;
+        if (provider.needsKey() and self.ai_api_key == null) return self.cardMessage("no API key: ${s} is not set", .{self.conf.aiApiKeyEnv()});
+
+        const text = cd.note.sentence[ed.start..ed.end];
+        const prompt = define_mod.buildPrompt(alloc, .{ .text = text, .sentence = cd.note.sentence, .level = self.conf.learn_level }) catch return;
+        defer prompt.deinit(alloc);
+        const key = ai_cache.key(provider, self.conf.aiModel(), prompt);
+        if (self.cacheGet(key)) |cached| {
+            defer alloc.free(cached);
+            _ = self.takeDefinition(ed, text, cached);
+            return;
+        }
+
+        const io = self.client.io;
+        const job = ai.Job.create(alloc, io, .{
+            .provider = provider,
+            .endpoint = self.conf.aiEndpoint(),
+            .model = self.conf.aiModel(),
+            .api_key = if (provider.needsKey()) self.ai_api_key else null,
+            .prompt = prompt,
+        }) catch return self.cardMessage("out of memory building the request", .{});
+        const owned = alloc.dupe(u8, text) catch {
+            job.destroy();
+            return;
+        };
+        const future = io.concurrent(ai.Job.run, .{job}) catch |err| {
+            job.destroy();
+            alloc.free(owned);
+            return self.cardMessage("couldn't start the request ({t})", .{err});
+        };
+        ed.request = .{ .job = job, .future = future, .key = key, .text = owned };
+        ed.status = .asking;
+        self.side_dirty = true;
+    }
+
+    /// Once a tick while editing: collects the AI definition.
+    fn pollDefine(self: *Ui, ed: *CardEdit) void {
+        const req = ed.request orelse return;
+        if (!req.job.done.load(.acquire)) return;
+        const io = self.client.io;
+        var future = req.future;
+        future.await(io);
+        const result = req.job.takeResult();
+        req.job.destroy();
+        ed.request = null;
+        defer self.alloc.free(req.text);
+        self.side_dirty = true;
+
+        const answer = result orelse {
+            ed.status = .failed;
+            ed.failure = self.alloc.dupe(u8, "the request produced no result") catch null;
+            return;
+        };
+        switch (answer) {
+            .failure => |msg| {
+                ed.status = .failed;
+                if (ed.failure) |f| self.alloc.free(f);
+                ed.failure = msg;
+            },
+            .text => |raw| {
+                defer self.alloc.free(raw);
+                if (self.takeDefinition(ed, req.text, raw)) {
+                    if (self.aiCache()) |cch| cch.put(req.key, raw, .{
+                        .title = ai.bookTitle(self.book.path),
+                        .page = self.page + 1,
+                        .block = 0,
+                        .highlight = req.text,
+                        .provider = self.conf.ai_provider,
+                        .model = self.conf.aiModel(),
+                    }) catch |err| std.log.warn("gw-read: couldn't cache the definition ({t})", .{err});
+                }
+            },
+        }
+    }
+
+    /// An AI definition into the fields. False (and the editor says why)
+    /// when it doesn't parse.
+    fn takeDefinition(self: *Ui, ed: *CardEdit, text: []const u8, raw: []const u8) bool {
+        const alloc = self.alloc;
+        var d = define_mod.parse(alloc, raw) catch {
+            ed.status = .failed;
+            if (ed.failure) |f| alloc.free(f);
+            ed.failure = std.fmt.allocPrint(alloc, "couldn't read the AI's definition: {s}", .{raw[0..@min(raw.len, 200)]}) catch null;
+            self.side_dirty = true;
+            return false;
+        };
+        defer d.deinit();
+        ed.fields[CardEdit.word].setText(alloc, if (d.form.len > 0) d.form else text) catch {};
+        ed.fields[CardEdit.reading].setText(alloc, d.reading) catch {};
+        ed.fields[CardEdit.meaning].setText(alloc, d.meaning) catch {};
+        ed.status = .ai;
+        self.side_dirty = true;
+        return true;
+    }
+
+    /// Enter: the note made again from the fields, keeping its image, and
+    /// back to the preview. The audio probe restarts for the new word.
+    fn applyEdit(self: *Ui) void {
+        const cd = &(self.card orelse return);
+        const ed = &cd.phase.edit;
+        const alloc = self.alloc;
+        const old = &cd.note;
+        const spanned = ed.end > ed.start;
+
+        var senses: std.ArrayList([]const u8) = .empty;
+        defer senses.deinit(alloc);
+        var it = std.mem.splitSequence(u8, ed.fields[CardEdit.meaning].text(), CardEdit.sense_sep);
+        while (it.next()) |part| {
+            const t = std.mem.trim(u8, part, " \t");
+            if (t.len > 0) senses.append(alloc, t) catch return;
+        }
+        const word = std.mem.trim(u8, ed.fields[CardEdit.word].text(), " \t");
+        var note = anki.Note.create(alloc, .{
+            .kind = if (spanned) .word else .sentence,
+            .term = if (!spanned) old.sentence else if (word.len > 0) word else old.sentence[ed.start..ed.end],
+            .reading = if (spanned) std.mem.trim(u8, ed.fields[CardEdit.reading].text(), " \t") else "",
+            .sentence = old.sentence,
+            .span_start = if (spanned) ed.start else 0,
+            .span_end = if (spanned) ed.end else 0,
+            .glossary = senses.items,
+            .ai = ed.fields[CardEdit.notes].text(),
+            .book = old.book,
+            .page = old.page,
+            .audio_template = if (spanned) self.conf.anki_audio_url else "",
+        }) catch return self.cardMessage("couldn't apply the edit (out of memory)", .{});
+        note.image = old.image;
+        old.image = null;
+
+        if (cd.probe) |p| {
+            var future = p.future;
+            future.cancel(self.client.io);
+            p.job.destroy();
+            cd.probe = null;
+        }
+        self.dropEdit(ed);
+        old.deinit(alloc);
+        cd.note = note;
+        cd.phase = .preview;
+        self.startAudioProbe();
+        self.side_dirty = true;
+        self.side_reset_scroll = true;
+        self.cardMessage("card updated", .{});
+    }
+
+    /// The editor in the side panel: the bubble with the span in brackets,
+    /// what the lookup found, the fields with the focused one's caret, and
+    /// the keys.
+    fn appendEdit(self: *Ui, a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), ed: *const CardEdit, note: *const anki.Note, width: usize) !void {
+        _ = self;
+        const sentence = note.sentence;
+        const marked = if (ed.end > ed.start)
+            try std.fmt.allocPrint(a, "{s}\u{3010}{s}\u{3011}{s}", .{ sentence[0..ed.start], sentence[ed.start..ed.end], sentence[ed.end..] })
+        else
+            sentence;
+        try appendWrapped(a, lines, marked, width, fg_dialog);
+        const status: []const u8 = switch (ed.status) {
+            .none => if (ed.picking_end) "Now click the last character." else if (ed.end > ed.start) "" else "No span: a sentence card.",
+            .dictionary => "From the dictionary.",
+            .missing => "Not in the dictionary -- ctrl+g asks the AI.",
+            .asking => "Asking the AI...        Esc  cancel",
+            .ai => "From the AI. Check it before adding.",
+            .failed => ed.failure orelse "The AI gave no definition.",
+        };
+        if (status.len > 0) try appendWrapped(a, lines, status, width, if (ed.status == .failed) fg_warn else fg_dim);
+        try lines.append(a, .{ .text = "" });
+
+        for (ed.fields, CardEdit.labels, 0..) |field, label, i| {
+            const t = field.text();
+            const focused = i == ed.focus;
+            const line = if (focused)
+                try std.fmt.allocPrint(a, "> {s}: {s}\u{258f}{s}", .{ label, t[0..field.caret], t[field.caret..] })
+            else
+                try std.fmt.allocPrint(a, "  {s}: {s}", .{ label, if (t.len > 0) t else "-" });
+            try appendWrapped(a, lines, line, width, if (focused) fg_lookup_term else fg_dialog);
+        }
+        try lines.append(a, .{ .text = "" });
+        try appendWrapped(a, lines, "drag over the bubble, or click its first and last character, to set the span; senses are split by \" / \"", width, fg_dim);
+        try lines.append(a, .{ .text = "tab  field   enter  apply   esc  back", .fg = fg_dim });
+        try lines.append(a, .{ .text = "ctrl+g  ask AI   ctrl+x  no span", .fg = fg_dim });
+    }
+
     fn skipImage(self: *Ui) void {
         const cd = &(self.card orelse return);
         cd.note.setImage(self.alloc, null);
@@ -4297,6 +4713,7 @@ pub const Ui = struct {
                 p.job.destroy();
             },
             .failure => |msg| self.alloc.free(msg),
+            .edit => |*ed| self.dropEdit(ed),
             .crop, .preview => {},
         }
         cd.note.deinit(self.alloc);
@@ -4337,6 +4754,14 @@ pub const Ui = struct {
                     return self.cardMessage("card discarded", .{});
                 },
                 .recrop => return self.enterCrop(),
+                .editCard => return self.startEdit(),
+                .scrollPanelDown => self.scrollSide(.down),
+                .scrollPanelUp => self.scrollSide(.up),
+                else => {},
+            },
+            // The editor's keys go to its fields first (`handleKey`); what
+            // reaches here is only what they don't claim.
+            .edit => switch (action) {
                 .scrollPanelDown => self.scrollSide(.down),
                 .scrollPanelUp => self.scrollSide(.up),
                 else => {},
@@ -4359,6 +4784,11 @@ pub const Ui = struct {
                 .recrop => {
                     self.alloc.free(msg);
                     return self.enterCrop();
+                },
+                .editCard => {
+                    self.alloc.free(msg);
+                    cd.phase = .preview;
+                    return self.startEdit();
                 },
                 else => {},
             },
@@ -4566,6 +4996,7 @@ pub const Ui = struct {
     fn pollCard(self: *Ui) void {
         const cd = &(self.card orelse return);
         const io = self.client.io;
+        if (cd.phase == .edit) self.pollDefine(&cd.phase.edit);
 
         if (cd.probe) |p| if (p.job.done.load(.acquire)) {
             var future = p.future;
@@ -4642,6 +5073,11 @@ pub const Ui = struct {
         }), .fg = fg_dim });
         try lines.append(a, .{ .text = "" });
 
+        if (cd.phase == .edit) {
+            try self.appendEdit(a, &lines, &cd.phase.edit, &cd.note, inner_max);
+            return self.drawSidePanel(lines.items, inner_max, null);
+        }
+
         var label_w: usize = 0;
         for (self.conf.anki_fields) |f| label_w = @max(label_w, mokuro.displayWidth(f.field));
         for (self.conf.anki_fields) |f| {
@@ -4656,13 +5092,14 @@ pub const Ui = struct {
 
         switch (cd.phase) {
             .crop => {},
-            .preview => try lines.append(a, .{ .text = "Enter  add        r  re-crop        Esc  discard", .fg = fg_dim }),
+            .preview => try lines.append(a, .{ .text = "Enter  add     e  edit     r  re-crop     Esc  discard", .fg = fg_dim }),
+            .edit => {},
             .sending => try lines.append(a, .{ .text = "Sending to Anki...        Esc  stop waiting", .fg = fg_lookup_term }),
             .failure => |msg| {
                 try lines.append(a, .{ .text = "Couldn't add the card", .fg = fg_warn });
                 try appendWrapped(a, &lines, msg, inner_max, fg_dialog);
                 try lines.append(a, .{ .text = "" });
-                try lines.append(a, .{ .text = "Enter  retry        r  re-crop        Esc  discard", .fg = fg_dim });
+                try lines.append(a, .{ .text = "Enter  retry     e  edit     r  re-crop     Esc  discard", .fg = fg_dim });
             },
         }
 
@@ -4670,7 +5107,7 @@ pub const Ui = struct {
     }
 
     fn handleMouseMove(self: *Ui, ev: glyphwire.MouseMoveEvent) !void {
-        if (self.card != null) return self.handleCropMove(ev);
+        if (self.card) |cd| if (cd.phase != .edit) return self.handleCropMove(ev);
         if (self.text_drag) |*td| {
             // Clamped to the panel: dragging off its edge extends the
             // selection to the nearest cell inside rather than stopping.

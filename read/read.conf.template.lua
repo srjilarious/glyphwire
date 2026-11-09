@@ -387,7 +387,7 @@
 --     --   cycleLayout v, peek z (hold), toggleDialogHidden \,
 --     --   cycleDictScale s, cycleOcrScale shift+s, startCard c, startAi a,
 --     --   askFollowUp i, toggleStudy shift+l, markKnown shift+k, markUnknown shift+u
---     -- card: accept enter, cancel escape, recrop r, nudgeLeft left / h,
+--     -- card: accept enter, cancel escape, recrop r, editCard e, nudgeLeft left / h,
 --     --   nudgeRight right / l, nudgeUp up / k, nudgeDown down / j,
 --     --   cropGrow + / =, cropShrink -, scrollPanelDown page_down,
 --     --   scrollPanelUp page_up

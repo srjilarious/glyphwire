@@ -111,6 +111,8 @@ pub const Action = enum {
     cancel,
     /// Back to cropping from the card preview.
     recrop,
+    /// The card editor from the preview: the span and the fields.
+    editCard,
     nudgeLeft,
     nudgeRight,
     nudgeUp,
@@ -196,6 +198,7 @@ pub const card_defaults = [_]Default{
     .{ .chord = "kp_enter", .action = .accept },
     .{ .chord = "escape", .action = .cancel },
     .{ .chord = "r", .action = .recrop },
+    .{ .chord = "e", .action = .editCard },
     .{ .chord = "left", .action = .nudgeLeft },
     .{ .chord = "h", .action = .nudgeLeft },
     .{ .chord = "right", .action = .nudgeRight },
