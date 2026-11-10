@@ -291,6 +291,9 @@ then clamped into the new viewport — it is not merely clamped in place.
 So a client that reads `get_cursor` after a resize (glyphwire-shell, to
 decide where its next prompt goes) finds it on the row it was on before,
 not on whatever retained output has since slid under that row index.
+A **view scrolled back** into scrollback (`scroll`) stays on the row at
+its top the same way, through a height change or a `reflow` rewrap; a
+view at the live tail stays at the tail.
 
 ## Splits
 

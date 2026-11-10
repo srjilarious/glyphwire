@@ -661,6 +661,42 @@ pub fn layerReflowWidenPullsHistoryDownTest(io: std.Io, alloc: std.mem.Allocator
     try testz.expectEqualStr("ij", rowText(&buf, &layer, 1));
 }
 
+/// A view scrolled back into history stays on the row at its top when a
+/// rewrap below that row changes how many rows of history there are.
+pub fn layerReflowKeepsAScrolledBackViewOnItsRowTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var layer = try glyphwire.Layer.init(alloc, 4, 2, 20);
+    defer layer.deinit();
+    layer.setProperty(.{ .reflow = .{ .enabled = true } });
+    try layer.writeText("aa\nbb\ncc\ndd\nabcdefgh\nee\nff", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqual(layer.history_len, 6);
+    _ = layer.scrollView(4, null); // top of the view: "cc"
+
+    try layer.resize(8, 2);
+    try testz.expectEqual(layer.history_len, 5);
+    try testz.expectEqual(layer.view_scroll, 3);
+    try testz.expectEqualStr("c", layer.rowAtSigned(-@as(i64, @intCast(layer.view_scroll))).?[0].grapheme());
+}
+
+/// A height change keeps a scrolled-back view on the row at its top too,
+/// with or without reflow; a view at the live tail stays there.
+pub fn layerResizeKeepsAScrolledBackViewOnItsRowTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var layer = try glyphwire.Layer.init(alloc, 4, 2, 20);
+    defer layer.deinit();
+    try layer.writeText("aa\nbb\ncc\ndd\nee\nff", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqual(layer.history_len, 4);
+    _ = layer.scrollView(2, null); // top of the view: "cc"
+
+    try layer.resize(4, 3);
+    try testz.expectEqual(layer.view_scroll, 1);
+    try testz.expectEqualStr("c", layer.rowAtSigned(-1).?[0].grapheme());
+
+    _ = layer.scrollView(0, null);
+    try layer.resize(4, 2);
+    try testz.expectEqual(layer.view_scroll, 0);
+}
+
 /// A wide character that would straddle the new edge moves to the next
 /// row whole, leaving a blank, the way autowrap places it.
 pub fn layerReflowMovesAStraddlingWideGlyphWholeTest(io: std.Io, alloc: std.mem.Allocator) !void {

@@ -1146,7 +1146,14 @@ pub const Layer = struct {
             self.height = new_height;
             self.viewport_start = self.scrollback_rows;
             self.history_len = if (keep > new_height) keep - new_height else 0;
-            if (self.view_scroll > self.history_len) self.view_scroll = self.history_len;
+            // A view scrolled back stays on the row at its top, which the
+            // bottom-anchored rebuild moved by the height change (live row
+            // `-view_scroll` becomes `-view_scroll + dh`). At the tail it
+            // stays at the tail.
+            if (self.view_scroll > 0) {
+                const top = @as(i64, @intCast(new_height)) - @as(i64, @intCast(old_height)) - @as(i64, @intCast(self.view_scroll));
+                self.view_scroll = @intCast(std.math.clamp(-top, 0, @as(i64, @intCast(self.history_len))));
+            }
 
             // The rebuild is bottom-anchored: the newest meaningful row stays
             // on the last viewport row, so every retained row's distance from

@@ -2245,10 +2245,11 @@ pub const Prompt = struct {
         // below the new prompt is a rare, self-correcting cosmetic edge
         // case (the next redraw overwrites it), not worth chasing.
         self.completion_picker = null;
-        if (self.view_scroll != 0) {
-            const res = try self.client.scrollView(0, null, .{});
-            self.view_scroll = res.offset;
-        }
+        // Leave the host's scrollback view where it is: the server keeps a
+        // scrolled-back view on the rows it was showing through the
+        // resize, and redrawing the prompt below doesn't move it. Just
+        // pick up the offset it landed on.
+        self.syncScrollState() catch {};
 
         // The prompt's current top row. A width change rewrapped the
         // scrollback above it by however much the server found, so ask

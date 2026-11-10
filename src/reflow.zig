@@ -193,6 +193,15 @@ pub fn rewrap(layer: *Layer, new_width: usize, new_height: usize) !void {
         while (it.next()) |o| o.top_live = map.map(o.top_live + hist_i) - above;
     }
     if (layer.reflow_floor) |f| layer.reflow_floor = map.map(f + hist_i) - above;
+    // A view scrolled back into history stays on what it was showing: the
+    // row at its top (live row `-view_scroll`) is re-pinned like a table,
+    // so the rewrap doesn't jump the reader somewhere else. At the tail
+    // (0) it stays at the tail.
+    var new_view: i64 = 0;
+    if (layer.view_scroll > 0) {
+        const top_old = hist_i - @as(i64, @intCast(layer.view_scroll));
+        new_view = above - map.map(top_old);
+    }
 
     const c = cur_new orelse core.Cursor{ .row = 0, .col = 0 };
     const cur_live = @as(i64, @intCast(c.row)) - above;
@@ -205,7 +214,7 @@ pub fn rewrap(layer: *Layer, new_width: usize, new_height: usize) !void {
     layer.height = new_height;
     layer.viewport_start = layer.scrollback_rows;
     layer.history_len = @intCast(std.math.clamp(above, 0, sb));
-    if (layer.view_scroll > layer.history_len) layer.view_scroll = layer.history_len;
+    layer.view_scroll = @intCast(std.math.clamp(new_view, 0, @as(i64, @intCast(layer.history_len))));
 }
 
 /// Old logical row -> new logical row. Inside a soft line, the row its
