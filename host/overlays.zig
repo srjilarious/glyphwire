@@ -786,12 +786,12 @@ pub fn renderScrollbar(self: *Renderer, eng: *Engine) void {
         height = server.ctx.root.height;
         view_scroll = server.ctx.root.view_scroll;
         owned = scroll.rootOwned(&server.ctx.root);
-        enabled = server.ctx.window_scrollbar;
+        enabled = server.ctx.window_scrollbar and server.session.pane_tree.root == null;
     }
     // A pure-TUI context opts the bar out entirely -- see
-    // `core.Context.window_scrollbar`. Under a pane tree its gutter
-    // stays reserved and just isn't painted (see
-    // `geometry.rightGutterPx`).
+    // `core.Context.window_scrollbar`. Under a pane tree there is no
+    // window bar or gutter; each pane draws its own (see
+    // `geometry.rightGutterPx`, `scroll.rootBarShown`).
     if (!enabled) return;
     if (owned) {
         eng.renderer.drawFilledRect(

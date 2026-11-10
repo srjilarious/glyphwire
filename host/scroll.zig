@@ -32,13 +32,14 @@ pub fn rootOwned(root: *const glyphwire.Layer) bool {
 
 /// Whether a context's root layer gets its own `scrollbars` bar, drawn
 /// inside the context's rect like any layer's. Only when the window's
-/// bar isn't showing that root already (`Context.window_scrollbar` is
-/// off, as it is for every gmux pane), so the two never double up, and
-/// not while a full-screen program owns the screen (`rootOwned`), where
-/// the scrollback has nothing to say. The flags themselves are the
-/// client's to set: gw-shell turns the vertical one on for its surface.
-pub fn rootBarShown(ctx: *const glyphwire.Context) bool {
-    return !ctx.window_scrollbar and !rootOwned(&ctx.root);
+/// bar isn't showing that root already: under a pane tree (`pane_tree`),
+/// where there is no window bar, or in a context with
+/// `Context.window_scrollbar` off. So the two never double up. Not while
+/// a full-screen program owns the screen (`rootOwned`), where the
+/// scrollback has nothing to say. The flags themselves are the client's
+/// to set: gw-shell turns the vertical one on for its surface.
+pub fn rootBarShown(ctx: *const glyphwire.Context, pane_tree: bool) bool {
+    return (pane_tree or !ctx.window_scrollbar) and !rootOwned(&ctx.root);
 }
 
 /// Mouse-wheel and scrollbar interaction against the root layer's
@@ -127,7 +128,7 @@ pub const Scroll = struct {
             }
         }
         // Under every layer: the root's own bar (see `rootBarShown`).
-        if (rootBarShown(hit.ctx)) {
+        if (rootBarShown(hit.ctx, server.session.pane_tree.root != null)) {
             const root = &hit.ctx.root;
             const state = root.scrollbarState();
             if (!state.vertical and !state.horizontal) return null;
@@ -484,9 +485,9 @@ pub const Scroll = struct {
             history_len = server.ctx.root.history_len;
             height = server.ctx.root.height;
             view_scroll = server.ctx.root.view_scroll;
-            enabled = server.ctx.window_scrollbar;
+            enabled = server.ctx.window_scrollbar and server.session.pane_tree.root == null;
         }
-        // The bar isn't drawn for this context (`core.Context.window_scrollbar`),
+        // The bar isn't drawn for this context (or under a pane tree) (`core.Context.window_scrollbar`),
         // so a click in its gutter falls through to selection / the grid.
         if (!enabled) {
             self.scrollbar_drag = false;

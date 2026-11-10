@@ -935,12 +935,12 @@ pub fn rightGutterFollowsTheVisibleContextsBarTest(_: std.Io, _: std.mem.Allocat
     try testz.expectEqual(geometry.rightGutterPx(false, false), 0);
 }
 
-pub fn rightGutterStaysReservedUnderAPaneTreeTest(_: std.Io, _: std.mem.Allocator) !void {
-    // With panes, the focused context's bar flag must not move the grid:
-    // a context switch (or a focus move) in one pane reflowed every pane
-    // by a column and repainted every program in the window.
-    try testz.expectEqual(geometry.rightGutterPx(true, true), geometry.scrollbar_width_px);
-    try testz.expectEqual(geometry.rightGutterPx(false, true), geometry.scrollbar_width_px);
+pub fn rightGutterIsNeverReservedUnderAPaneTreeTest(_: std.Io, _: std.mem.Allocator) !void {
+    // With panes, the focused context's bar flag must not move the grid
+    // (a focus move would reflow every pane by a column), and a reserved
+    // gutter would only be a blank strip: each pane draws its own bar.
+    try testz.expectEqual(geometry.rightGutterPx(true, true), 0);
+    try testz.expectEqual(geometry.rightGutterPx(false, true), 0);
 }
 
 // ─── geometry.layerRect / cellRectPx ──────────────────────────────────

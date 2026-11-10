@@ -58,8 +58,8 @@ pub const WindowSizing = struct {
     /// column isn't lost under the bar or the padding. The initial window
     /// (see `main`) is opened that much wider than the grid for the same
     /// reason. The gutter follows the visible context's
-    /// `window_scrollbar` while one pane fills the window, and is always
-    /// reserved under a pane tree; see `geometry.rightGutterPx`.
+    /// `window_scrollbar` while one pane fills the window, and is zero
+    /// under a pane tree; see `geometry.rightGutterPx`.
     ///
     /// The new size is debounced: while the window is actively being
     /// dragged the grid stays put (the render clips or letterboxes the
@@ -99,9 +99,9 @@ pub const WindowSizing = struct {
 
     /// The right gutter for the context currently on screen. Zero for one
     /// that opts the window scrollbar out, whose columns are then the
-    /// grid's -- see `geometry.rightGutterPx` for what that costs. Always
-    /// reserved while a pane tree is installed, so a switch in one pane
-    /// never reflows the others.
+    /// grid's -- see `geometry.rightGutterPx` for what that costs. Zero
+    /// while a pane tree is installed, whatever has focus, so a switch in
+    /// one pane never reflows the others.
     ///
     /// Read under `ctx_mutex` and never cached: it changes whenever the
     /// visible context does, and the next `syncWindowSize` is what turns
