@@ -7038,3 +7038,23 @@ pub fn selectionFollowsARegionScrollTest(io: std.Io, alloc: std.mem.Allocator) !
     try layer.writeText("\x1b[S", fg, bg);
     try testz.expectTrue(layer.sel.range == null);
 }
+
+/// A context's root with `scrollbars` on reports its scrollback ring the
+/// way a gmux pane's bar needs it: thumb at the bottom while live, at the
+/// top when scrolled fully back.
+pub fn rootScrollbarsReportTheScrollbackRingTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 4, 2, 10);
+    defer ctx.deinit();
+    try ctx.setLayerProperty(null, .{ .scrollbars = .{ .vertical = true, .horizontal = false, .row = 0, .col = 0, .max_row = 0, .max_col = 0 } });
+    try ctx.root.writeText("a\nb\nc\nd", glyphwire.default_style.fg, glyphwire.default_style.bg);
+
+    var state = ctx.root.scrollbarState();
+    try testz.expectTrue(state.vertical);
+    try testz.expectEqual(state.max_row, 2);
+    try testz.expectEqual(state.row, 2);
+
+    _ = ctx.root.scrollView(2, null);
+    state = ctx.root.scrollbarState();
+    try testz.expectEqual(state.row, 0);
+}

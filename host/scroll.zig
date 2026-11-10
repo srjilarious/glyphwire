@@ -30,6 +30,17 @@ pub fn rootOwned(root: *const glyphwire.Layer) bool {
     return root.vt.on_alt or root.regionActive() or root.vt.app_cursor_keys;
 }
 
+/// Whether a context's root layer gets its own `scrollbars` bar, drawn
+/// inside the context's rect like any layer's. Only when the window's
+/// bar isn't showing that root already (`Context.window_scrollbar` is
+/// off, as it is for every gmux pane), so the two never double up, and
+/// not while a full-screen program owns the screen (`rootOwned`), where
+/// the scrollback has nothing to say. The flags themselves are the
+/// client's to set: gw-shell turns the vertical one on for its surface.
+pub fn rootBarShown(ctx: *const glyphwire.Context) bool {
+    return !ctx.window_scrollbar and !rootOwned(&ctx.root);
+}
+
 /// Mouse-wheel and scrollbar interaction against the root layer's
 /// scrollback view. Holds only the drag state the scrollbar thumb needs;
 /// the drawing lives in `render.zig`.
@@ -115,6 +126,22 @@ pub const Scroll = struct {
                 if (h.track.contains(px, py)) return .{ .context = hit.context, .layer = handle, .state = state, .bars = bars, .scrolls_viewport = scrolls_viewport };
             }
         }
+        // Under every layer: the root's own bar (see `rootBarShown`).
+        if (rootBarShown(hit.ctx)) {
+            const root = &hit.ctx.root;
+            const state = root.scrollbarState();
+            if (!state.vertical and !state.horizontal) return null;
+            const rect = geometry.layerRectIn(origin, root.pos, root.viewportCols(), root.viewportRows());
+            const bars = geometry.paneScrollbars(rect, state, root.viewportCols(), root.viewportRows());
+            const in_bar = if (bars.vertical) |v| v.track.contains(px, py) else false;
+            if (in_bar) return .{
+                .context = hit.context,
+                .layer = glyphwire.root_layer_handle,
+                .state = state,
+                .bars = bars,
+                .scrolls_viewport = root.scrollsAnywhere(),
+            };
+        }
         return null;
     }
 
@@ -128,7 +155,7 @@ pub const Scroll = struct {
         defer session_lock.unlock();
 
         const ctx = server.session.contextPtr(context) orelse return null;
-        const layer = ctx.layers.getPtr(handle) orelse return null;
+        const layer = ctx.layerPtr(handle) orelse return null;
         const state = layer.scrollbarState();
         const rect = geometry.layerRectIn(geometry.contextOrigin(ctx), layer.pos, layer.viewportCols(), layer.viewportRows());
         return .{
@@ -226,7 +253,7 @@ pub const Scroll = struct {
             const session_lock = server.lockSession();
             defer session_lock.unlock();
             const ctx = server.session.contextPtr(hit.context) orelse break :page 1;
-            const layer = ctx.layers.getPtr(hit.layer) orelse break :page 1;
+            const layer = ctx.layerPtr(hit.layer) orelse break :page 1;
             const n = if (vertical) layer.viewportRows() else layer.viewportCols();
             break :page @intCast(@max(n, 2) - 1);
         };
@@ -234,7 +261,7 @@ pub const Scroll = struct {
         if (vertical and !hit.scrolls_viewport) {
             // A ring's sense is the opposite of a viewport's: paging
             // *back* is a bigger scrollback offset.
-            server.reportLayerScrollIn(self.app.alloc, hit.context, hit.layer, null, -step) catch {};
+            self.scrollRing(hit.context, hit.layer, null, -step);
             return;
         }
         const delta: glyphwire.CellPos.Delta = if (vertical) .{ .row = step } else .{ .col = step };
@@ -248,7 +275,19 @@ pub const Scroll = struct {
     /// The scrollback counterpart of `movePane`, for a bar showing a
     /// terminal-style layer's ring.
     fn moveRing(self: *Scroll, context: glyphwire.ContextHandle, handle: glyphwire.LayerHandle, offset: usize) void {
-        self.app.server.reportLayerScrollIn(self.app.alloc, context, handle, offset, null) catch {};
+        self.scrollRing(context, handle, offset, null);
+    }
+
+    /// Moves a ring's view: a pane's root (its own bar, `rootBarShown`)
+    /// through the root path, which tells gw-shell with the root's `null`
+    /// layer the way the window's bar does, any other layer by handle.
+    fn scrollRing(self: *Scroll, context: glyphwire.ContextHandle, handle: glyphwire.LayerHandle, offset: ?usize, delta: ?i64) void {
+        const server = self.app.server;
+        if (handle == glyphwire.root_layer_handle) {
+            server.reportScrollIn(self.app.alloc, context, offset, delta) catch {};
+        } else {
+            server.reportLayerScrollIn(self.app.alloc, context, handle, offset, delta) catch {};
+        }
     }
 
     /// True while a full-screen program owns the root layer's display.

@@ -102,7 +102,7 @@ what its config file can change.
 
 | App | Version | What it is |
 |---|---|---|
-| **`gw-shell`** | 0.17.0 | The shell `glyphwire` spawns. Pipelines, Lua config, fish-style autosuggestions, fish and Lua completions, powerline prompt, Ctrl+R / Alt+C through `gw-hist`, `gwssh`. |
+| **`gw-shell`** | 0.17.1 | The shell `glyphwire` spawns. Pipelines, Lua config, fish-style autosuggestions, fish and Lua completions, powerline prompt, Ctrl+R / Alt+C through `gw-hist`, `gwssh`. |
 | **`zoe`** | 0.35.0 | Modal editor: vim grammar with VS Code keys alongside. Split editor groups, workspaces, tree-sitter highlighting, LSP (diagnostics, hover, goto, completion), find and replace, folding, Lua extensions, unsaved-change backups. Keys in [`docs/zoe-keys.md`](docs/zoe-keys.md). |
 | **`gmux`** | 0.14.0 | Multiplexer as a window manager: it never touches a program's I/O, it only asks the server for panes. A command palette (`Ctrl-B P`) and a drag-to-rearrange layout mode (`Ctrl-B m`) draw on a pane of its own raised over the window. |
 | **`salacommander`** | 0.19.0 | Two-pane file manager: icons, tabs, sudo operations, trash, permission editing, drag and drop within and out of the window. |

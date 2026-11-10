@@ -692,6 +692,13 @@ fn runPrompt(
         if (!seatedOn("--context", h)) return;
     }
 
+    // A draggable bar for the scrollback. On a screen of its own the
+    // window's bar already is one, but a gmux pane has none (its context
+    // has `window_scrollbar` off), so ask for the root's own: the host
+    // draws it only where the window's isn't showing this root. An
+    // `--embed` panel's bar is the host program's call, not ours.
+    if (prompt.layer == null) client.setLayerScrollbars(glyphwire.root_layer_handle, true, false) catch {};
+
     try seedPromptEnv(&prompt, io, alloc);
     // Unreachable before `exit` gave this loop a clean return path --
     // every previous exit was a hard kill, so this never ran and the leak

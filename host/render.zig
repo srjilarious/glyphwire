@@ -2104,6 +2104,11 @@ pub const Renderer = struct {
         // about to write into, so it has to sit above the caret too.
         if (focused) overlays.drawPreedit(self, eng, &ctx.root, origin.x, origin.y, root_view);
 
+        // A context without the window's bar (every gmux pane) draws the
+        // root's own `scrollbars` bar instead, before the layers so a
+        // popup over it covers it.
+        if (scroll.rootBarShown(ctx)) overlays.drawLayerScrollbars(eng, &ctx.root, origin);
+
         for (ctx.layer_order.items) |handle| {
             const layer = ctx.layers.getPtr(handle) orelse continue;
             if (!layer.visible) continue;
