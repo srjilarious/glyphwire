@@ -1421,7 +1421,6 @@ pub const ProfileSnapshot = @import("session.zig").ProfileSnapshot;
 pub const PaneHandle = @import("session.zig").PaneHandle;
 pub const root_pane_handle = @import("session.zig").root_pane_handle;
 pub const PaneError = @import("session.zig").PaneError;
-pub const PaneSplitHandle = @import("session.zig").PaneSplitHandle;
 pub const PaneSplitError = @import("session.zig").PaneSplitError;
 pub const PaneSplitChild = @import("session.zig").PaneSplitChild;
 pub const PaneSplit = @import("session.zig").PaneSplit;

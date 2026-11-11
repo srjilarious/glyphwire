@@ -24,7 +24,7 @@ fn expectChildRefSplit(ref: layout.ChildRef, want: u32) !void {
     }
 }
 
-/// What `set_pane_split_children` is sent: a pane child by its pane id, a
+/// What window-scope `set_split_children` is sent: a pane child by its pane id, a
 /// split child by its wire handle.
 pub fn childRefsReadsCurrentChildrenTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var tree = try layout.Tree.init(alloc, @enumFromInt(1));

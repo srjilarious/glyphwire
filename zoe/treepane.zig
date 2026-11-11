@@ -1142,7 +1142,7 @@ pub const Sidebar = struct {
 /// failed read, which keeps the last width known.
 pub fn syncTreeCols(self: *Ui) void {
     if (!self.side.visible) return;
-    var state = self.client.getSplit(self.pane_split) catch return;
+    var state = self.client.getSplit(self.pane_split, .{}) catch return;
     defer state.deinit();
     const children = state.value().children;
     if (children.len == 0) return;

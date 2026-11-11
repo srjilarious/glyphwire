@@ -37,7 +37,7 @@ const OutlineNodeInput = Client.OutlineNodeInput;
 const OutlineStyleInput = Client.OutlineStyleInput;
 const NinePatchUpdate = Client.NinePatchUpdate;
 const SplitChildInput = @import("client.zig").SplitChildInput;
-const PaneSplitChildInput = @import("client.zig").PaneSplitChildInput;
+const SplitOpts = Client.SplitOpts;
 
 /// The notification ops for `Self` (`Client` or `Client.Batch`), each
 /// calling `Self.notify` with the params `protocol.ParamsOf` types for its
@@ -390,26 +390,8 @@ pub fn Ops(comptime Self: type) type {
             try self.notify("focus_pane", .{ .pane = pane });
         }
 
-        pub fn destroyPaneSplit(self: *Self, split: core.PaneSplitHandle) !void {
-            try self.notify("destroy_pane_split", .{ .split = split });
-        }
 
-        pub fn setPaneSplitChildren(
-            self: *Self,
-            split: core.PaneSplitHandle,
-            children: []const PaneSplitChildInput,
-        ) !void {
-            try self.notify("set_pane_split_children", .{ .split = split, .children = children });
-        }
 
-        /// `replace_pane_split_child`: puts `child` in slot `index` of
-        /// `split`. Leave `child`'s `weight` and `fixed` unset (`.{ .pane = p }`
-        /// / `.{ .split = s }`) to keep the slot's current size -- what a
-        /// split or close of one pane wants, so the ratios the user dragged
-        /// elsewhere survive.
-        pub fn replacePaneSplitChild(self: *Self, split: core.PaneSplitHandle, index: usize, child: PaneSplitChildInput) !void {
-            try self.notify("replace_pane_split_child", .{ .split = split, .index = index, .child = child });
-        }
 
         /// `send_window_prefix`: delivers the registered prefix chord itself
         /// to the focused pane's program, once -- tmux's `send-prefix`.
@@ -417,9 +399,6 @@ pub fn Ops(comptime Self: type) type {
             try self.notify("send_window_prefix", .{});
         }
 
-        pub fn setRootPaneSplit(self: *Self, split: ?core.PaneSplitHandle) !void {
-            try self.notify("set_root_pane_split", .{ .split = split });
-        }
 
         /// `set_overlay_pane`: raises `pane` over the whole window, drawn
         /// on top of every other pane and hit first by the pointer; null
@@ -436,12 +415,6 @@ pub fn Ops(comptime Self: type) type {
             try self.notify("move_context", .{ .context = context, .pane = pane });
         }
 
-        /// `move_pane_divider`: drags the band after child `index` by `delta`
-        /// cells. Positive grows the child at `index` and shrinks its
-        /// neighbour.
-        pub fn movePaneDivider(self: *Self, split: core.PaneSplitHandle, index: usize, delta: i64) !void {
-            try self.notify("move_pane_divider", .{ .split = split, .index = index, .delta = delta });
-        }
 
         /// `stop_remote`: ends a session `startRemote` returned. Safe to send
         /// for one that has already ended -- the caller racing `remote_exit`
@@ -633,40 +606,43 @@ pub fn Ops(comptime Self: type) type {
         // -- Splits and stacking --
 
         /// `destroy_split(split)` -- a notification. Frees the container; its
-        /// children (layers and nested splits) survive.
-        pub fn destroySplit(self: *Self, split: core.SplitHandle) !void {
-            try self.notify("destroy_split", .{ .split = split });
+        /// children (layers or panes, and nested splits) survive.
+        pub fn destroySplit(self: *Self, split: core.SplitHandle, opts: SplitOpts) !void {
+            try self.notify("destroy_split", .{ .scope = @tagName(opts.scope), .split = split });
         }
 
         /// `set_split_children(split, children)` -- a notification. Replaces
-        /// the child list wholesale. Each entry names a layer *or* a nested
-        /// split, and is sized either by `weight` (a share of what's left) or
-        /// `fixed` (that many cells along the split's axis).
-        pub fn setSplitChildren(self: *Self, split: core.SplitHandle, children: []const SplitChildInput) !void {
-            try self.notify("set_split_children", .{ .split = split, .children = children });
+        /// the child list wholesale. Each entry names a leaf (a layer in
+        /// context scope, a pane in window scope) *or* a nested split, and
+        /// is sized either by `weight` (a share of what's left) or `fixed`
+        /// (that many cells along the split's axis).
+        pub fn setSplitChildren(self: *Self, split: core.SplitHandle, children: []const SplitChildInput, opts: SplitOpts) !void {
+            try self.notify("set_split_children", .{ .scope = @tagName(opts.scope), .split = split, .children = children });
         }
 
         /// `replace_split_child(split, index, child)` -- a notification.
         /// Puts `child` in slot `index`, keeping the slot's current size
         /// when `child` gives neither `weight` nor `fixed` (`.{ .layer = l }`
-        /// / `.{ .split = s }`). Re-sending the whole list with
-        /// `setSplitChildren` would reset what the user dragged it to.
-        pub fn replaceSplitChild(self: *Self, split: core.SplitHandle, index: usize, child: SplitChildInput) !void {
-            try self.notify("replace_split_child", .{ .split = split, .index = index, .child = child });
+        /// / `.{ .pane = p }` / `.{ .split = s }`). Re-sending the whole list
+        /// with `setSplitChildren` would reset what the user dragged it to.
+        pub fn replaceSplitChild(self: *Self, split: core.SplitHandle, index: usize, child: SplitChildInput, opts: SplitOpts) !void {
+            try self.notify("replace_split_child", .{ .scope = @tagName(opts.scope), .split = split, .index = index, .child = child });
         }
 
         /// `set_root_split(split?)` -- a notification. Which split fills the
-        /// window; null tears the layout down without destroying anything.
-        pub fn setRootSplit(self: *Self, split: ?core.SplitHandle) !void {
-            try self.notify("set_root_split", .{ .split = split });
+        /// context (or, in window scope, the window); null tears the layout
+        /// down without destroying anything.
+        pub fn setRootSplit(self: *Self, split: ?core.SplitHandle, opts: SplitOpts) !void {
+            try self.notify("set_root_split", .{ .scope = @tagName(opts.scope), .split = split });
         }
 
         /// `move_divider(split, index, delta)` -- a notification. Drags the
-        /// band after child `index` by `delta` cells. glyphwire-host sends
-        /// this for a mouse drag; a client sends it for a keyboard "grow this
-        /// pane" binding.
-        pub fn moveDivider(self: *Self, split: core.SplitHandle, index: usize, delta: i64) !void {
-            try self.notify("move_divider", .{ .split = split, .index = index, .delta = delta });
+        /// band after child `index` by `delta` cells; positive grows the
+        /// child at `index` and shrinks its neighbour. glyphwire-host sends
+        /// this for a mouse drag; a client sends it for a keyboard "grow
+        /// this pane" binding.
+        pub fn moveDivider(self: *Self, split: core.SplitHandle, index: usize, delta: i64, opts: SplitOpts) !void {
+            try self.notify("move_divider", .{ .scope = @tagName(opts.scope), .split = split, .index = index, .delta = delta });
         }
 
         /// `raise_layer(layer, above?)` -- a notification. Moves `layer` up

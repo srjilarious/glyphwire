@@ -99,11 +99,17 @@ pub const DispatchError = error{
     /// A `load_image` / `update_image` on a MessagePack connection had no
     /// `data`: the side-channel is JSON's, so the bytes must be inline.
     MissingImageData,
+    /// A split message named a split its tree doesn't have. Each scope
+    /// has its own tree, so a context split's handle is unknown in window
+    /// scope and the other way round.
     UnknownSplit,
     /// `create_split`'s `axis` wasn't `"row"` or `"column"`.
     InvalidSplitAxis,
-    /// A `set_split_children` entry named both a layer and a split, or
-    /// neither.
+    /// A split message's `scope` wasn't `"context"` or `"window"`.
+    InvalidSplitScope,
+    /// A `set_split_children` entry named no target or more than one, or
+    /// a leaf of the other scope's kind (a `pane` in context scope, a
+    /// `layer` in window scope).
     InvalidSplitChild,
     /// `replace_split_child` named a slot past the end of the split's
     /// child list.
@@ -134,7 +140,7 @@ pub const DispatchError = error{
     /// hits this.
     NoContextSession,
     /// `create_pane` / `destroy_pane` / `focus_pane` / `attach_pane` /
-    /// a pane-split op named a pane that doesn't exist, or one that isn't
+    /// a window-scope split op named a pane that doesn't exist, or one that isn't
     /// currently placed in the tree.
     UnknownPane,
     /// `destroy_pane` named the root pane, which has no lifecycle.
@@ -142,13 +148,6 @@ pub const DispatchError = error{
     /// `move_context` named a pane's base context, which lives and dies
     /// with its pane.
     BaseContextImmovable,
-    UnknownPaneSplit,
-    /// A `set_pane_split_children` entry named both a pane and a split,
-    /// or neither.
-    InvalidPaneSplitChild,
-    /// `replace_pane_split_child` named a slot past the end of the
-    /// split's child list.
-    PaneSplitChildOutOfRange,
     /// A pane-tree message arrived from a connection that doesn't hold the
     /// window-manager role. Claim it with `request_role` first; if another
     /// connection holds it, there is already a multiplexer in this window.
@@ -1178,28 +1177,21 @@ pub const Dispatcher = struct {
         .{ "create_pane", request(.manager, handleCreatePane) },
         .{ "destroy_pane", notification(.manager, handleDestroyPane) },
         .{ "focus_pane", notification(.manager, handleFocusPane) },
-        .{ "create_pane_split", request(.manager, handleCreatePaneSplit) },
-        .{ "destroy_pane_split", notification(.manager, handleDestroyPaneSplit) },
-        .{ "set_pane_split_children", notification(.manager, handleSetPaneSplitChildren) },
-        .{ "replace_pane_split_child", notification(.manager, handleReplacePaneSplitChild) },
-        .{ "get_pane_split", request(.manager, handleGetPaneSplit) },
-        .{ "set_root_pane_split", notification(.manager, handleSetRootPaneSplit) },
         .{ "set_overlay_pane", notification(.manager, handleSetOverlayPane) },
         .{ "move_context", notification(.manager, handleMoveContext) },
         .{ "join_pane", request(.manager, handleJoinPane) },
-        .{ "move_pane_divider", notification(.manager, handleMovePaneDivider) },
         .{ "spawn_in_pane", request(.manager, handleSpawnInPane) },
         .{ "start_remote", request(.context, handleStartRemote) },
         .{ "stop_remote", notification(.context, handleStopRemote) },
         .{ "set_window_prefix", notification(.manager, handleSetWindowPrefix) },
         .{ "send_window_prefix", notification(.manager, handleSendWindowPrefix) },
-        .{ "create_split", request(.context, handleCreateSplit) },
-        .{ "destroy_split", notification(.context, handleDestroySplit) },
-        .{ "set_split_children", notification(.context, handleSetSplitChildren) },
-        .{ "replace_split_child", notification(.context, handleReplaceSplitChild) },
-        .{ "get_split", request(.context, handleGetSplit) },
-        .{ "set_root_split", notification(.context, handleSetRootSplit) },
-        .{ "move_divider", notification(.context, handleMoveDivider) },
+        .{ "create_split", request(.open, handleCreateSplit) },
+        .{ "destroy_split", notification(.open, handleDestroySplit) },
+        .{ "set_split_children", notification(.open, handleSetSplitChildren) },
+        .{ "replace_split_child", notification(.open, handleReplaceSplitChild) },
+        .{ "get_split", request(.open, handleGetSplit) },
+        .{ "set_root_split", notification(.open, handleSetRootSplit) },
+        .{ "move_divider", notification(.open, handleMoveDivider) },
         .{ "raise_layer", notification(.context, handleRaiseLayer) },
         .{ "lower_layer", notification(.context, handleLowerLayer) },
         .{ "report_key", notification(.manager, handleReportKey) },
@@ -2279,7 +2271,7 @@ pub const Dispatcher = struct {
 
     /// `create_pane`: a pane and the base context it shows. The pane is
     /// not on screen yet -- the manager places it by editing the tree,
-    /// which is one `set_pane_split_children` away and keeps creation and
+    /// which is one window-scope `set_split_children` away and keeps creation and
     /// placement separately undoable.
     fn handleCreatePane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
@@ -2330,122 +2322,6 @@ pub const Dispatcher = struct {
         defer parsed.deinit();
         session.focusPane(parsed.value.pane) catch return DispatchError.UnknownPane;
         return try self.contextBroadcast(alloc);
-    }
-
-    fn handleCreatePaneSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.CreatePaneSplitParams, alloc, req.params);
-        defer parsed.deinit();
-        const axis = std.meta.stringToEnum(core.SplitAxis, parsed.value.axis) orelse
-            return DispatchError.InvalidSplitAxis;
-        const split_handle = try session.createPaneSplit(axis, parsed.value.resizable);
-        return self.reply(alloc, req, protocol.CreatePaneSplitResult{ .split = split_handle });
-    }
-
-    fn handleDestroyPaneSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.PaneSplitHandleParams, alloc, req.params);
-        defer parsed.deinit();
-        session.destroyPaneSplit(parsed.value.split) catch return DispatchError.UnknownPaneSplit;
-        return .{ .panes_changed = true };
-    }
-
-    /// A `set_pane_split_children` / `replace_pane_split_child` entry's
-    /// target: exactly one of `pane` / `split`, same contract as
-    /// `set_split_children`.
-    fn paneSplitChildTarget(c: protocol.PaneSplitChildParams) DispatchError!core.PaneSplitChild.Target {
-        if (c.pane) |h| {
-            if (c.split != null) return DispatchError.InvalidPaneSplitChild;
-            return .{ .pane = h };
-        }
-        if (c.split) |h| return .{ .split = h };
-        return DispatchError.InvalidPaneSplitChild;
-    }
-
-    /// An entry's declared size, or null when it gave neither `weight`
-    /// nor `fixed`.
-    fn paneSplitChildSize(c: protocol.PaneSplitChildParams) ?core.PaneSplitChild.Size {
-        if (c.fixed) |f| return .{ .fixed = f };
-        if (c.weight) |w| return .{ .weight = w };
-        return null;
-    }
-
-    fn handleSetPaneSplitChildren(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.SetPaneSplitChildrenParams, alloc, req.params);
-        defer parsed.deinit();
-        const p = parsed.value;
-
-        const children = try alloc.alloc(core.PaneSplitChild, p.children.len);
-        defer alloc.free(children);
-        for (p.children, 0..) |c, i| {
-            children[i] = .{
-                .target = try paneSplitChildTarget(c),
-                .size = paneSplitChildSize(c) orelse .{ .weight = 1 },
-            };
-        }
-
-        session.setPaneSplitChildren(p.split, children) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => DispatchError.UnknownPaneSplit,
-        };
-        return .{ .panes_changed = true };
-    }
-
-    /// `replace_pane_split_child`: swaps what sits in one slot, keeping
-    /// the slot's size unless the entry gives one.
-    fn handleReplacePaneSplitChild(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.ReplacePaneSplitChildParams, alloc, req.params);
-        defer parsed.deinit();
-        const p = parsed.value;
-        const target = try paneSplitChildTarget(p.child);
-        session.replacePaneSplitChild(p.split, p.index, target, paneSplitChildSize(p.child)) catch |err| return switch (err) {
-            error.PaneSplitChildOutOfRange => DispatchError.PaneSplitChildOutOfRange,
-            else => DispatchError.UnknownPaneSplit,
-        };
-        return .{ .panes_changed = true };
-    }
-
-    /// `get_pane_split`: the split as the session holds it now, with each
-    /// child's laid-out extent.
-    fn handleGetPaneSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.PaneSplitHandleParams, alloc, req.params);
-        defer parsed.deinit();
-        const split = session.pane_tree.node(parsed.value.split) orelse return DispatchError.UnknownPaneSplit;
-
-        const n = split.children.items.len;
-        const extents = try alloc.alloc(usize, n);
-        defer alloc.free(extents);
-        session.paneSplitExtents(split, extents);
-
-        const children = try alloc.alloc(protocol.PaneSplitChildInfo, n);
-        defer alloc.free(children);
-        for (split.children.items, children, extents) |c, *out, extent| {
-            out.* = .{ .extent = extent };
-            switch (c.target) {
-                .pane => |h| out.pane = h,
-                .split => |h| out.split = h,
-            }
-            switch (c.size) {
-                .weight => |w| out.weight = w,
-                .fixed => |f| out.fixed = f,
-            }
-        }
-        return self.reply(alloc, req, protocol.GetPaneSplitResult{
-            .axis = @tagName(split.axis),
-            .resizable = split.resizable,
-            .children = children,
-        });
-    }
-
-    fn handleSetRootPaneSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.SetRootPaneSplitParams, alloc, req.params);
-        defer parsed.deinit();
-        session.setRootPaneSplit(parsed.value.split) catch return DispatchError.UnknownPaneSplit;
-        return .{ .panes_changed = true };
     }
 
     /// `set_overlay_pane`: raises a pane over the whole window, or lowers
@@ -2506,15 +2382,6 @@ pub const Dispatcher = struct {
         result.response = try self.responseBody(alloc, req, protocol.JoinPaneResult{ .moved = moved.len });
         result.panes_changed = moved.len > 0;
         return result;
-    }
-
-    fn handleMovePaneDivider(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.MovePaneDividerParams, alloc, req.params);
-        defer parsed.deinit();
-        const p = parsed.value;
-        session.movePaneDivider(p.split, p.index, p.delta) catch return DispatchError.UnknownPaneSplit;
-        return .{ .panes_changed = true };
     }
 
     /// `spawn_in_pane`: starts a program seated in a pane, through the
@@ -2749,34 +2616,86 @@ pub const Dispatcher = struct {
         return .{ .broadcast = .{ .event = .layout, .body = body } };
     }
 
+    /// The tree a split message's `scope` names, after checking this
+    /// connection may edit it: its current context for `"context"` (the
+    /// default), the window manager's pane tree for `"window"`. The
+    /// catalog lists the split messages as `open` because which check
+    /// applies depends on this member.
+    fn splitScope(self: *Dispatcher, scope: ?[]const u8) !protocol.SplitScope {
+        const s = std.meta.stringToEnum(protocol.SplitScope, scope orelse "context") orelse
+            return DispatchError.InvalidSplitScope;
+        switch (s) {
+            .context => if (!self.attached()) return DispatchError.ContextAccessDenied,
+            .window => _ = try self.requireManager(),
+        }
+        return s;
+    }
+
+    /// What a split edit sends: a context's `layout` (through `relayout`)
+    /// or, for the pane tree, the `panes_changed` flag server.zig turns
+    /// into `pane_layout` and per-program `resize`s.
+    fn splitEdited(self: *Dispatcher, alloc: std.mem.Allocator, scope: protocol.SplitScope) !HandleResult {
+        return switch (scope) {
+            .context => try self.relayout(alloc),
+            .window => .{ .panes_changed = true },
+        };
+    }
+
+    /// `create_split`: an empty container in the `scope`'s tree.
     fn handleCreateSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const parsed = try codec.parseParams(protocol.CreateSplitParams, alloc, req.params);
         defer parsed.deinit();
-
-        const axis = std.meta.stringToEnum(core.SplitAxis, parsed.value.axis) orelse
+        const p = parsed.value;
+        const scope = try self.splitScope(p.scope);
+        const axis = std.meta.stringToEnum(core.SplitAxis, p.axis) orelse
             return DispatchError.InvalidSplitAxis;
-        const split_handle = try self.ctx.createSplit(axis);
-        // `createSplit` has no resizable param (keeps its many in-process
-        // and test call sites untouched) -- set it here, before the split
-        // has children or a layout.
-        if (self.ctx.split_tree.node(split_handle)) |s| s.resizable = parsed.value.resizable;
-        return self.reply(alloc, req, protocol.CreateSplitResult{ .handle = split_handle });
+        const split = switch (scope) {
+            .context => blk: {
+                const h = try self.ctx.createSplit(axis);
+                // `Context.createSplit` takes no resizable flag (keeps its
+                // in-process and test callers short); set it before the
+                // split has children or a layout.
+                if (self.ctx.split_tree.node(h)) |node| node.resizable = p.resizable;
+                break :blk h;
+            },
+            .window => try self.session.?.createPaneSplit(axis, p.resizable),
+        };
+        return self.reply(alloc, req, protocol.CreateSplitResult{ .split = split });
     }
 
     fn handleDestroySplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DestroySplitParams, alloc, req.params);
+        const parsed = try codec.parseParams(protocol.SplitHandleParams, alloc, req.params);
         defer parsed.deinit();
-        self.ctx.destroySplit(parsed.value.split) catch return DispatchError.UnknownSplit;
-        return try self.relayout(alloc);
+        const p = parsed.value;
+        const scope = try self.splitScope(p.scope);
+        switch (scope) {
+            .context => self.ctx.destroySplit(p.split) catch return DispatchError.UnknownSplit,
+            .window => self.session.?.destroyPaneSplit(p.split) catch return DispatchError.UnknownSplit,
+        }
+        return self.splitEdited(alloc, scope);
     }
 
-    /// A `set_split_children` / `replace_split_child` entry's target:
-    /// exactly one of `layer` / `split`. Naming both (or neither) is a
-    /// malformed child rather than something to guess at.
-    fn splitChildTarget(c: protocol.SplitChildParams) DispatchError!core.SplitChild.Target {
+    /// A context-scope `set_split_children` / `replace_split_child`
+    /// entry's target: exactly one of `layer` / `split`. A `pane`, two
+    /// targets or none is a malformed child rather than something to
+    /// guess at.
+    fn layerChildTarget(c: protocol.SplitChildParams) DispatchError!core.SplitChild.Target {
+        if (c.pane != null) return DispatchError.InvalidSplitChild;
         if (c.layer) |h| {
             if (c.split != null) return DispatchError.InvalidSplitChild;
             return .{ .layer = h };
+        }
+        if (c.split) |h| return .{ .split = h };
+        return DispatchError.InvalidSplitChild;
+    }
+
+    /// The window-scope twin of `layerChildTarget`: exactly one of
+    /// `pane` / `split`.
+    fn paneChildTarget(c: protocol.SplitChildParams) DispatchError!core.PaneSplitChild.Target {
+        if (c.layer != null) return DispatchError.InvalidSplitChild;
+        if (c.pane) |h| {
+            if (c.split != null) return DispatchError.InvalidSplitChild;
+            return .{ .pane = h };
         }
         if (c.split) |h| return .{ .split = h };
         return DispatchError.InvalidSplitChild;
@@ -2794,21 +2713,32 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.SetSplitChildrenParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
-
-        const children = try alloc.alloc(core.SplitChild, p.children.len);
-        defer alloc.free(children);
-        for (p.children, 0..) |c, i| {
-            children[i] = .{
-                .target = try splitChildTarget(c),
-                .size = splitChildSize(c) orelse .{ .weight = 1 },
-            };
+        const scope = try self.splitScope(p.scope);
+        switch (scope) {
+            .context => {
+                const children = try alloc.alloc(core.SplitChild, p.children.len);
+                defer alloc.free(children);
+                for (p.children, children) |c, *out| {
+                    out.* = .{ .target = try layerChildTarget(c), .size = splitChildSize(c) orelse .{ .weight = 1 } };
+                }
+                self.ctx.setSplitChildren(p.split, children) catch |err| return switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    else => DispatchError.UnknownSplit,
+                };
+            },
+            .window => {
+                const children = try alloc.alloc(core.PaneSplitChild, p.children.len);
+                defer alloc.free(children);
+                for (p.children, children) |c, *out| {
+                    out.* = .{ .target = try paneChildTarget(c), .size = splitChildSize(c) orelse .{ .weight = 1 } };
+                }
+                self.session.?.setPaneSplitChildren(p.split, children) catch |err| return switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    else => DispatchError.UnknownSplit,
+                };
+            },
         }
-
-        self.ctx.setSplitChildren(p.split, children) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => DispatchError.UnknownSplit,
-        };
-        return try self.relayout(alloc);
+        return self.splitEdited(alloc, scope);
     }
 
     /// `replace_split_child`: swaps what sits in one slot, keeping the
@@ -2817,33 +2747,64 @@ pub const Dispatcher = struct {
         const parsed = try codec.parseParams(protocol.ReplaceSplitChildParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
-        const target = try splitChildTarget(p.child);
-        self.ctx.replaceSplitChild(p.split, p.index, target, splitChildSize(p.child)) catch |err| return switch (err) {
-            error.SplitChildOutOfRange => DispatchError.SplitChildOutOfRange,
-            else => DispatchError.UnknownSplit,
-        };
-        return try self.relayout(alloc);
+        const scope = try self.splitScope(p.scope);
+        const size = splitChildSize(p.child);
+        switch (scope) {
+            .context => {
+                const target = try layerChildTarget(p.child);
+                self.ctx.replaceSplitChild(p.split, p.index, target, size) catch |err| return switch (err) {
+                    error.SplitChildOutOfRange => DispatchError.SplitChildOutOfRange,
+                    else => DispatchError.UnknownSplit,
+                };
+            },
+            .window => {
+                const target = try paneChildTarget(p.child);
+                self.session.?.replacePaneSplitChild(p.split, p.index, target, size) catch |err| return switch (err) {
+                    error.PaneSplitChildOutOfRange => DispatchError.SplitChildOutOfRange,
+                    else => DispatchError.UnknownSplit,
+                };
+            },
+        }
+        return self.splitEdited(alloc, scope);
     }
 
-    /// `get_split`: the split as the context holds it now, with each
-    /// child's laid-out extent.
+    /// `get_split`: the split as its tree holds it now, with each child's
+    /// laid-out extent.
     fn handleGetSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.GetSplitParams, alloc, req.params);
+        const parsed = try codec.parseParams(protocol.SplitHandleParams, alloc, req.params);
         defer parsed.deinit();
-        const split = self.ctx.split_tree.node(parsed.value.split) orelse return DispatchError.UnknownSplit;
+        const p = parsed.value;
+        switch (try self.splitScope(p.scope)) {
+            .context => {
+                const node = self.ctx.split_tree.node(p.split) orelse return DispatchError.UnknownSplit;
+                const extents = try alloc.alloc(usize, node.children.items.len);
+                defer alloc.free(extents);
+                self.ctx.splitExtents(node, extents);
+                return self.replySplit(alloc, req, node, extents);
+            },
+            .window => {
+                const session = self.session.?;
+                const node = session.pane_tree.node(p.split) orelse return DispatchError.UnknownSplit;
+                const extents = try alloc.alloc(usize, node.children.items.len);
+                defer alloc.free(extents);
+                session.paneSplitExtents(node, extents);
+                return self.replySplit(alloc, req, node, extents);
+            },
+        }
+    }
 
-        const n = split.children.items.len;
-        const extents = try alloc.alloc(usize, n);
-        defer alloc.free(extents);
-        self.ctx.splitExtents(split, extents);
-
-        const children = try alloc.alloc(protocol.SplitChildInfo, n);
+    /// `get_split`'s answer for `node` (a `core.Split` or a
+    /// `core.PaneSplit`), whose children took `extents` cells.
+    fn replySplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope, node: anytype, extents: []const usize) !HandleResult {
+        const children = try alloc.alloc(protocol.SplitChildInfo, extents.len);
         defer alloc.free(children);
-        for (split.children.items, children, extents) |c, *out, extent| {
+        for (node.children.items, children, extents) |c, *out, extent| {
             out.* = .{ .extent = extent };
             switch (c.target) {
-                .layer => |h| out.layer = h,
                 .split => |h| out.split = h,
+                // The leaf: `layer` in a context split, `pane` in a pane
+                // split, the same name as its `SplitChildInfo` field.
+                inline else => |h, leaf| @field(out, @tagName(leaf)) = h,
             }
             switch (c.size) {
                 .weight => |w| out.weight = w,
@@ -2851,8 +2812,8 @@ pub const Dispatcher = struct {
             }
         }
         return self.reply(alloc, req, protocol.GetSplitResult{
-            .axis = @tagName(split.axis),
-            .resizable = split.resizable,
+            .axis = @tagName(node.axis),
+            .resizable = node.resizable,
             .children = children,
         });
     }
@@ -2860,16 +2821,25 @@ pub const Dispatcher = struct {
     fn handleSetRootSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const parsed = try codec.parseParams(protocol.SetRootSplitParams, alloc, req.params);
         defer parsed.deinit();
-        self.ctx.setRootSplit(parsed.value.split) catch return DispatchError.UnknownSplit;
-        return try self.relayout(alloc);
+        const p = parsed.value;
+        const scope = try self.splitScope(p.scope);
+        switch (scope) {
+            .context => self.ctx.setRootSplit(p.split) catch return DispatchError.UnknownSplit,
+            .window => self.session.?.setRootPaneSplit(p.split) catch return DispatchError.UnknownSplit,
+        }
+        return self.splitEdited(alloc, scope);
     }
 
     fn handleMoveDivider(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const parsed = try codec.parseParams(protocol.MoveDividerParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
-        self.ctx.moveDivider(p.split, p.index, p.delta) catch return DispatchError.UnknownSplit;
-        return try self.relayout(alloc);
+        const scope = try self.splitScope(p.scope);
+        switch (scope) {
+            .context => self.ctx.moveDivider(p.split, p.index, p.delta) catch return DispatchError.UnknownSplit,
+            .window => self.session.?.movePaneDivider(p.split, p.index, p.delta) catch return DispatchError.UnknownSplit,
+        }
+        return self.splitEdited(alloc, scope);
     }
 
     /// `raise_layer`: restacks a layer toward the top of the compositing

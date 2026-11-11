@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.29.1",
+        .version = "0.30.0",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `listcursor` and
         // `keybind` come in on their own rather than through `applib`.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "glyphwire-server",
-        .version = "0.21.0",
+        .version = "0.22.0",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.35.0",
+        .version = "0.35.1",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,
@@ -199,7 +199,7 @@ const apps = [_]App{
     },
     .{
         .name = "gmux",
-        .version = "0.14.0",
+        .version = "0.14.1",
         .root = "gmux/main.zig",
         .imports = &.{ "glyphwire", "applib", "gmux_support" },
         .lua = true,
@@ -211,7 +211,7 @@ const apps = [_]App{
     // with `lua` (salacommander.conf.lua).
     .{
         .name = "salacommander",
-        .version = "0.19.0",
+        .version = "0.19.1",
         .root = "salacommander/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "dividerconf", "applib", "zargunaught", "salacommander_support" },
         .lua = true,

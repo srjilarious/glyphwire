@@ -19,7 +19,7 @@
 //! **The wire tree is edited minimally, not rebuilt.** A split's child
 //! weights are the user's (a mouse drag or a resize key moved them), so a
 //! structural edit sends the one fresh split's children and swaps exactly
-//! one slot in its parent with `replace_pane_split_child`, which keeps that
+//! one slot in its parent with window-scope `replace_split_child`, which keeps that
 //! slot's size. Splitting a pane halves that pane and leaves every other
 //! ratio alone; closing one hands its whole slot to its sibling -- see
 //! `splittree`'s module doc comment. Zoom is cheaper still: it never
@@ -58,6 +58,11 @@ const arrange = @import("arrange.zig");
 
 const Client = glyphwire.Client;
 const InputListener = glyphwire.InputListener;
+
+/// Every split gmux edits is in the window's pane tree, never in its own
+/// context's layer layout.
+const pane_tree: glyphwire.Client.SplitOpts = .{ .scope = .window };
+const new_pane_tree_split: glyphwire.Client.CreateSplitOpts = .{ .scope = .window };
 const PaneId = layout.PaneId;
 
 /// Cells to move a divider per resize keystroke.
@@ -103,18 +108,18 @@ pub const Ui = struct {
     /// Whichever split is *currently* the wire root -- the tree's own root
     /// split, the single-pane synthetic wrapper, or a zoom wrapper. Always
     /// valid once `init` returns.
-    current_root_wire: glyphwire.PaneSplitHandle = @enumFromInt(0),
+    current_root_wire: glyphwire.SplitHandle = @enumFromInt(0),
     /// The synthetic 1-child split installed while the tree has exactly one
-    /// pane (`set_root_pane_split` needs a real split even for one pane).
+    /// pane (window-scope `set_root_split` needs a real split even for one pane).
     /// Null once a second pane exists.
-    single_wrapper: ?glyphwire.PaneSplitHandle = null,
+    single_wrapper: ?glyphwire.SplitHandle = null,
     zoomed: ?struct {
         pane: PaneId,
-        wrapper: glyphwire.PaneSplitHandle,
+        wrapper: glyphwire.SplitHandle,
         /// What `current_root_wire` was before zooming, restored on unzoom.
         /// A tree edit made while zoomed (a hidden pane's program exiting)
         /// updates this instead of the wire root -- see `installRoot`.
-        restore_root: glyphwire.PaneSplitHandle,
+        restore_root: glyphwire.SplitHandle,
         /// The pane's rect before it filled the window. Put back into
         /// `bounds` on unzoom, so a focus move in the same command (an
         /// arrow) doesn't measure from the full-window rect before the
@@ -229,9 +234,9 @@ pub const Ui = struct {
         try self.bounds.put(first.pane, .{});
         self.focused = first.pane;
 
-        const wrapper = try client.createPaneSplit(.row, true);
-        try client.setPaneSplitChildren(wrapper, &.{glyphwire.PaneSplitChildInput.paneWeighted(first.pane, 1)});
-        try client.setRootPaneSplit(wrapper);
+        const wrapper = try client.createSplit(.row, new_pane_tree_split);
+        try client.setSplitChildren(wrapper, &.{glyphwire.SplitChildInput.paneWeighted(first.pane, 1)}, pane_tree);
+        try client.setRootSplit(wrapper, pane_tree);
         self.single_wrapper = wrapper;
         self.current_root_wire = wrapper;
 
@@ -251,7 +256,7 @@ pub const Ui = struct {
         var it = self.bounds.keyIterator();
         while (it.next()) |id| self.client.destroyPane(id.*) catch {};
         self.client.destroyPane(self.overlay) catch {};
-        self.client.setRootPaneSplit(null) catch {};
+        self.client.setRootSplit(null, pane_tree) catch {};
         self.client.setWindowPrefix(null, true, false, false) catch {};
 
         self.palette.deinit();
@@ -464,14 +469,14 @@ pub const Ui = struct {
         };
     }
 
-    fn childInput(ref: layout.ChildRef) glyphwire.PaneSplitChildInput {
+    fn childInput(ref: layout.ChildRef) glyphwire.SplitChildInput {
         return weightedInput(ref, 1);
     }
 
-    fn weightedInput(ref: layout.ChildRef, weight: f32) glyphwire.PaneSplitChildInput {
+    fn weightedInput(ref: layout.ChildRef, weight: f32) glyphwire.SplitChildInput {
         return switch (ref) {
-            .pane => |id| glyphwire.PaneSplitChildInput.paneWeighted(id, weight),
-            .split => |wire| glyphwire.PaneSplitChildInput.splitWeighted(wire, weight),
+            .pane => |id| glyphwire.SplitChildInput.paneWeighted(id, weight),
+            .split => |wire| glyphwire.SplitChildInput.splitWeighted(wire, weight),
         };
     }
 
@@ -479,7 +484,7 @@ pub const Ui = struct {
     /// only for a split just created, whose list has never been sent.
     fn pushChildren(self: *Ui, node: *const layout.Node) !void {
         const refs = layout.childRefs(node);
-        try self.client.setPaneSplitChildren(node.kind.split.handle, &.{ childInput(refs[0]), childInput(refs[1]) });
+        try self.client.setSplitChildren(node.kind.split.handle, &.{ childInput(refs[0]), childInput(refs[1]) }, pane_tree);
     }
 
     /// Re-points the slot `node` occupies in its parent split at whatever
@@ -487,11 +492,11 @@ pub const Ui = struct {
     /// whatever the user dragged it to (see the module doc comment).
     fn replaceInParent(self: *Ui, node: *const layout.Node) !void {
         const parent = node.parent.?;
-        const child: glyphwire.PaneSplitChildInput = switch (layout.childRef(node)) {
+        const child: glyphwire.SplitChildInput = switch (layout.childRef(node)) {
             .pane => |id| .{ .pane = id },
             .split => |wire| .{ .split = wire },
         };
-        try self.client.replacePaneSplitChild(parent.kind.split.handle, node.slot().?.index(), child);
+        try self.client.replaceSplitChild(parent.kind.split.handle, node.slot().?.index(), child, pane_tree);
     }
 
     fn splitFocused(self: *Ui, axis: layout.Axis) !void {
@@ -530,8 +535,8 @@ pub const Ui = struct {
         try self.bounds.put(made.pane, .{});
         errdefer _ = self.bounds.remove(made.pane);
 
-        const handle = try self.client.createPaneSplit(toWireAxis(axis), true);
-        errdefer self.client.destroyPaneSplit(handle) catch {};
+        const handle = try self.client.createSplit(toWireAxis(axis), new_pane_tree_split);
+        errdefer self.client.destroySplit(handle, pane_tree) catch {};
         const node = try self.tree.split(target, made.pane, axis, handle, .after);
         try self.pushChildren(node);
 
@@ -542,7 +547,7 @@ pub const Ui = struct {
             // real wire root, replacing the single-pane wrapper.
             try self.installRoot(handle);
             if (self.single_wrapper) |w| {
-                self.client.destroyPaneSplit(w) catch {};
+                self.client.destroySplit(w, pane_tree) catch {};
                 self.single_wrapper = null;
             }
         }
@@ -583,17 +588,17 @@ pub const Ui = struct {
         } else {
             switch (removal.replacement.kind) {
                 .leaf => |only_id| {
-                    const wrapper = try self.client.createPaneSplit(.row, true);
-                    try self.client.setPaneSplitChildren(wrapper, &.{
-                        glyphwire.PaneSplitChildInput.paneWeighted(only_id, 1),
-                    });
+                    const wrapper = try self.client.createSplit(.row, new_pane_tree_split);
+                    try self.client.setSplitChildren(wrapper, &.{
+                        glyphwire.SplitChildInput.paneWeighted(only_id, 1),
+                    }, pane_tree);
                     try self.installRoot(wrapper);
                     self.single_wrapper = wrapper;
                 },
                 .split => |s| try self.installRoot(s.handle),
             }
         }
-        self.client.destroyPaneSplit(removal.handle) catch {};
+        self.client.destroySplit(removal.handle, pane_tree) catch {};
 
         if (self.focused == id) self.setFocus(removal.focus);
 
@@ -609,9 +614,9 @@ pub const Ui = struct {
     fn zoomToggle(self: *Ui) !void {
         if (self.zoomed != null) return self.unzoom();
 
-        const wrapper = try self.client.createPaneSplit(.row, true);
-        try self.client.setPaneSplitChildren(wrapper, &.{glyphwire.PaneSplitChildInput.paneWeighted(self.focused, 1)});
-        try self.client.setRootPaneSplit(wrapper);
+        const wrapper = try self.client.createSplit(.row, new_pane_tree_split);
+        try self.client.setSplitChildren(wrapper, &.{glyphwire.SplitChildInput.paneWeighted(self.focused, 1)}, pane_tree);
+        try self.client.setRootSplit(wrapper, pane_tree);
         self.zoomed = .{
             .pane = self.focused,
             .wrapper = wrapper,
@@ -625,9 +630,9 @@ pub const Ui = struct {
     /// Puts the real tree back as the wire root. A no-op when not zoomed.
     fn unzoom(self: *Ui) !void {
         const z = self.zoomed orelse return;
-        try self.client.setRootPaneSplit(z.restore_root);
+        try self.client.setRootSplit(z.restore_root, pane_tree);
         self.current_root_wire = z.restore_root;
-        self.client.destroyPaneSplit(z.wrapper) catch {};
+        self.client.destroySplit(z.wrapper, pane_tree) catch {};
         self.zoomed = null;
         if (self.bounds.getPtr(z.pane)) |b| b.* = z.restore_bounds;
         // Focus has to be re-asserted: it fell back to the root pane
@@ -638,7 +643,7 @@ pub const Ui = struct {
     /// Moves every pane one slot along the layout (`dir` as in
     /// `splittree.rotate`), leaving the splits and their ratios alone:
     /// each leaf's slot is re-pointed at its new pane with
-    /// `replace_pane_split_child`, all in one batch so no frame shows a
+    /// window-scope `replace_split_child`, all in one batch so no frame shows a
     /// pane in two slots at once. Focus stays on the slot. While zoomed
     /// the zoom stays on and shows the pane that arrived in its slot.
     fn rotate(self: *Ui, dir: splittree.Side) !void {
@@ -670,11 +675,11 @@ pub const Ui = struct {
         defer batch.deinit();
         for (leaves.items) |node| {
             const parent = node.parent.?; // two or more leaves: none is the root
-            try batch.replacePaneSplitChild(parent.kind.split.handle, node.slot().?.index(), .{ .pane = node.kind.leaf });
+            try batch.replaceSplitChild(parent.kind.split.handle, node.slot().?.index(), .{ .pane = node.kind.leaf }, pane_tree);
         }
         const arrived = leaves.items[focus_slot].kind.leaf;
         if (self.zoomed) |*z| {
-            try batch.replacePaneSplitChild(z.wrapper, 0, .{ .pane = arrived });
+            try batch.replaceSplitChild(z.wrapper, 0, .{ .pane = arrived }, pane_tree);
             const full = self.bounds.get(z.pane) orelse Bounds{};
             for (leaves.items, rects) |node, r| try self.bounds.put(node.kind.leaf, r);
             try self.bounds.put(arrived, full);
@@ -691,12 +696,12 @@ pub const Ui = struct {
     /// Makes `handle` the root of the real tree. While zoomed the wire
     /// root is the zoom wrapper and must stay that way, so the new root is
     /// only recorded for `unzoom` to install.
-    fn installRoot(self: *Ui, handle: glyphwire.PaneSplitHandle) !void {
+    fn installRoot(self: *Ui, handle: glyphwire.SplitHandle) !void {
         if (self.zoomed) |*z| {
             z.restore_root = handle;
             return;
         }
-        try self.client.setRootPaneSplit(handle);
+        try self.client.setRootSplit(handle, pane_tree);
         self.current_root_wire = handle;
     }
 
@@ -712,7 +717,7 @@ pub const Ui = struct {
         if (parent.axis != axis) return; // this key doesn't apply here
         const grows_first = grow == (leaf.slot() == .first);
         const delta: i64 = if (grows_first) resize_step else -resize_step;
-        try self.client.movePaneDivider(parent.handle, 0, delta);
+        try self.client.moveDivider(parent.handle, 0, delta, pane_tree);
     }
 
     // ── Modes: the palette and layout mode ──────────────────────────────
@@ -1011,9 +1016,9 @@ pub const Ui = struct {
             },
             .window => |e| e.axis(),
         };
-        const handle = try self.client.createPaneSplit(toWireAxis(axis), true);
+        const handle = try self.client.createSplit(toWireAxis(axis), new_pane_tree_split);
         const moved = arrange.move(&self.tree, dragged, drop, handle) catch |err| {
-            self.client.destroyPaneSplit(handle) catch {};
+            self.client.destroySplit(handle, pane_tree) catch {};
             return err;
         };
 
@@ -1026,13 +1031,13 @@ pub const Ui = struct {
         for (splits.items) |n| {
             const w = arrange.childWeights(n, &moved.runs, &self.bounds, dragged);
             const refs = layout.childRefs(n);
-            try batch.setPaneSplitChildren(n.kind.split.handle, &.{ weightedInput(refs[0], w[0]), weightedInput(refs[1], w[1]) });
+            try batch.setSplitChildren(n.kind.split.handle, &.{ weightedInput(refs[0], w[0]), weightedInput(refs[1], w[1]) }, pane_tree);
         }
         // Layout mode unzoomed on the way in, so the wire root is the
         // tree's. Two or more panes, so the root is a split.
         const root = self.tree.root.kind.split.handle;
-        if (root != self.current_root_wire) try batch.setRootPaneSplit(root);
-        try batch.destroyPaneSplit(moved.removed_handle);
+        if (root != self.current_root_wire) try batch.setRootSplit(root, pane_tree);
+        try batch.destroySplit(moved.removed_handle, pane_tree);
         var res = try batch.send();
         res.deinit();
         self.current_root_wire = root;
@@ -1047,7 +1052,7 @@ pub const Ui = struct {
         defer batch.deinit();
         for (nodes) |node| {
             const parent = node.parent.?; // two or more leaves: none is the root
-            try batch.replacePaneSplitChild(parent.kind.split.handle, node.slot().?.index(), .{ .pane = node.kind.leaf });
+            try batch.replaceSplitChild(parent.kind.split.handle, node.slot().?.index(), .{ .pane = node.kind.leaf }, pane_tree);
         }
         var res = try batch.send();
         res.deinit();

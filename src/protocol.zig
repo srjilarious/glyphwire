@@ -340,7 +340,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.22.0";
+pub const protocol_version = "0.23.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -902,89 +902,6 @@ pub const CreatePaneResult = struct {
 /// `destroy_pane` / `focus_pane` -- both just name one pane.
 pub const PaneHandleParams = struct { pane: core.PaneHandle };
 
-/// `create_pane_split`: an empty window-level container.
-pub const CreatePaneSplitParams = struct {
-    axis: []const u8,
-    /// Whether the bands between this split's children can be dragged.
-    /// See `core.PaneSplit.resizable`.
-    resizable: bool = true,
-};
-
-pub const CreatePaneSplitResult = struct { split: core.PaneSplitHandle };
-
-pub const PaneSplitHandleParams = struct { split: core.PaneSplitHandle };
-
-/// One `set_pane_split_children` entry: exactly one of `pane` / `split`,
-/// and exactly one of `weight` / `fixed` (both omitted means weight 1).
-pub const PaneSplitChildParams = struct {
-    pane: ?core.PaneHandle = null,
-    split: ?core.PaneSplitHandle = null,
-    weight: ?f32 = null,
-    fixed: ?usize = null,
-
-    /// A pane taking a share of whatever the fixed siblings leave.
-    pub fn paneWeighted(handle: core.PaneHandle, weight: f32) PaneSplitChildParams {
-        return .{ .pane = handle, .weight = weight };
-    }
-
-    /// A pane with an exact extent along the split's axis -- a fixed-width
-    /// sidebar pane, a one-row status pane.
-    pub fn paneFixed(handle: core.PaneHandle, cells: usize) PaneSplitChildParams {
-        return .{ .pane = handle, .fixed = cells };
-    }
-
-    pub fn splitWeighted(handle: core.PaneSplitHandle, weight: f32) PaneSplitChildParams {
-        return .{ .split = handle, .weight = weight };
-    }
-
-    pub fn splitFixed(handle: core.PaneSplitHandle, cells: usize) PaneSplitChildParams {
-        return .{ .split = handle, .fixed = cells };
-    }
-};
-
-pub const SetPaneSplitChildrenParams = struct {
-    split: core.PaneSplitHandle,
-    children: []const PaneSplitChildParams,
-};
-
-/// `replace_pane_split_child`: puts `child` in slot `index` of `split`.
-/// `child` names exactly one of `pane` / `split`, as a
-/// `set_pane_split_children` entry does; its `weight` / `fixed` are both
-/// optional here, and omitting both keeps the slot's current size --
-/// which is the point (see `Session.replacePaneSplitChild`).
-pub const ReplacePaneSplitChildParams = struct {
-    split: core.PaneSplitHandle,
-    index: usize,
-    child: PaneSplitChildParams,
-};
-
-/// One child of a `get_pane_split` result: the target and size it was
-/// declared with (exactly one of `pane` / `split`, exactly one of
-/// `weight` / `fixed`), plus `extent`, the cells it took along the
-/// split's axis at the last layout (0 before the split was ever laid
-/// out).
-pub const PaneSplitChildInfo = struct {
-    pane: ?core.PaneHandle = null,
-    split: ?core.PaneSplitHandle = null,
-    weight: ?f32 = null,
-    fixed: ?usize = null,
-    extent: usize = 0,
-};
-
-/// `get_pane_split`'s result: everything `create_pane_split` and
-/// `set_pane_split_children` declared, as the split holds it now --
-/// including weights a `move_pane_divider` (a mouse drag) has changed
-/// since.
-pub const GetPaneSplitResult = struct {
-    axis: []const u8,
-    resizable: bool,
-    children: []const PaneSplitChildInfo,
-};
-
-/// `set_root_pane_split`: null tears the window layout down, leaving the
-/// root pane as the whole window again.
-pub const SetRootPaneSplitParams = struct { split: ?core.PaneSplitHandle = null };
-
 /// `set_overlay_pane`: the pane raised over the whole window, or null to
 /// lower it. See `core.Session.overlay_pane`.
 pub const SetOverlayPaneParams = struct { pane: ?core.PaneHandle = null };
@@ -1003,12 +920,6 @@ pub const JoinPaneParams = struct {
 
 /// `join_pane`'s result: how many contexts moved.
 pub const JoinPaneResult = struct { moved: usize };
-
-pub const MovePaneDividerParams = struct {
-    split: core.PaneSplitHandle,
-    index: usize,
-    delta: i64,
-};
 
 /// `spawn_in_pane`: starts a program seated in a pane. `argv[0]` is
 /// resolved through `PATH`. The child is handed `GLYPHWIRE_PANE` so it
@@ -1083,7 +994,20 @@ pub const LowerLayerParams = struct {
     below: ?core.LayerHandle = null,
 };
 
+/// Which split tree a split message edits. `context` (the default) is
+/// the issuing connection's current context's layout of its layers;
+/// `window` is the session's tiling of the window into panes, and needs
+/// the window-manager role. Split handles are allocated per tree, so the
+/// same number can name a split in each: every split message carries
+/// `scope`, not only `create_split`.
+pub const SplitScope = enum {
+    context,
+    window,
+};
+
 pub const CreateSplitParams = struct {
+    /// `"context"` (default) or `"window"`; see `SplitScope`.
+    scope: ?[]const u8 = null,
     /// `"row"` (children left to right) or `"column"` (top to bottom).
     axis: []const u8,
     /// Whether the user may drag this split's dividers (see
@@ -1093,18 +1017,24 @@ pub const CreateSplitParams = struct {
     resizable: bool = true,
 };
 
-pub const CreateSplitResult = struct { handle: core.SplitHandle };
+pub const CreateSplitResult = struct { split: core.SplitHandle };
 
-pub const DestroySplitParams = struct { split: core.SplitHandle };
+/// `destroy_split` / `get_split`: one split in one tree.
+pub const SplitHandleParams = struct {
+    scope: ?[]const u8 = null,
+    split: core.SplitHandle,
+};
 
-/// One entry of `set_split_children`. `layer` and `split` are the two
-/// possible targets and exactly one must be given; `weight` and `fixed`
-/// are the two possible sizes and at most one (defaulting to an equal
-/// weight). Four optional fields rather than a tagged shape because
-/// that's what JSON round-trips cleanly through `parseFromValue` without
-/// a custom parser -- the validation is here instead.
+/// One entry of `set_split_children`. The target is exactly one of
+/// `layer` (context scope), `pane` (window scope) or `split` (a nested
+/// split in the same tree); the size is at most one of `weight` and
+/// `fixed` (defaulting to an equal weight). Optional fields rather than a
+/// tagged shape because that's what JSON round-trips cleanly through
+/// `parseFromValue` without a custom parser -- the validation is in
+/// dispatch instead.
 pub const SplitChildParams = struct {
     layer: ?core.LayerHandle = null,
+    pane: ?core.PaneHandle = null,
     split: ?core.SplitHandle = null,
     weight: ?f32 = null,
     fixed: ?usize = null,
@@ -1120,6 +1050,17 @@ pub const SplitChildParams = struct {
         return .{ .layer = handle, .fixed = cells };
     }
 
+    /// A pane taking a share (window scope).
+    pub fn paneWeighted(handle: core.PaneHandle, weight: f32) SplitChildParams {
+        return .{ .pane = handle, .weight = weight };
+    }
+
+    /// A pane with an exact extent (window scope): a fixed-width sidebar
+    /// pane, a one-row status pane.
+    pub fn paneFixed(handle: core.PaneHandle, cells: usize) SplitChildParams {
+        return .{ .pane = handle, .fixed = cells };
+    }
+
     /// A nested split taking a share.
     pub fn splitWeighted(handle: core.SplitHandle, weight: f32) SplitChildParams {
         return .{ .split = handle, .weight = weight };
@@ -1132,29 +1073,37 @@ pub const SplitChildParams = struct {
 };
 
 pub const SetSplitChildrenParams = struct {
+    scope: ?[]const u8 = null,
     split: core.SplitHandle,
     children: []const SplitChildParams,
 };
 
-pub const SetRootSplitParams = struct { split: ?core.SplitHandle = null };
+/// `set_root_split`: null tears the tree's layout down. In window scope
+/// that leaves the root pane as the whole window again.
+pub const SetRootSplitParams = struct {
+    scope: ?[]const u8 = null,
+    split: ?core.SplitHandle = null,
+};
 
 /// `replace_split_child`: puts `child` in slot `index` of `split`.
-/// `child` names exactly one of `layer` / `split`, as a
-/// `set_split_children` entry does; omitting both `weight` and `fixed`
-/// keeps the slot's current size (see `Context.replaceSplitChild`).
+/// `child` names one target, as a `set_split_children` entry does;
+/// omitting both `weight` and `fixed` keeps the slot's current size (see
+/// `Context.replaceSplitChild`), which is the point: the proportions the
+/// user dragged survive the edit.
 pub const ReplaceSplitChildParams = struct {
+    scope: ?[]const u8 = null,
     split: core.SplitHandle,
     index: usize,
     child: SplitChildParams,
 };
 
-pub const GetSplitParams = struct { split: core.SplitHandle };
-
-/// One child of a `get_split` result: its declared target and size, plus
-/// `extent`, the cells it took along the split's axis at the last layout
-/// (0 before the split was ever laid out). Mirrors `PaneSplitChildInfo`.
+/// One child of a `get_split` result: its declared target (one of
+/// `layer` / `pane` / `split`, by scope) and size, plus `extent`, the
+/// cells it took along the split's axis at the last layout (0 before the
+/// split was ever laid out).
 pub const SplitChildInfo = struct {
     layer: ?core.LayerHandle = null,
+    pane: ?core.PaneHandle = null,
     split: ?core.SplitHandle = null,
     weight: ?f32 = null,
     fixed: ?usize = null,
@@ -1170,6 +1119,7 @@ pub const GetSplitResult = struct {
 };
 
 pub const MoveDividerParams = struct {
+    scope: ?[]const u8 = null,
     split: core.SplitHandle,
     index: usize,
     delta: i64,
@@ -1634,10 +1584,10 @@ pub const Methods = struct {
     raise_layer: RaiseLayerParams,
     lower_layer: LowerLayerParams,
     create_split: CreateSplitParams,
-    destroy_split: DestroySplitParams,
+    destroy_split: SplitHandleParams,
     set_split_children: SetSplitChildrenParams,
     replace_split_child: ReplaceSplitChildParams,
-    get_split: GetSplitParams,
+    get_split: SplitHandleParams,
     set_root_split: SetRootSplitParams,
     move_divider: MoveDividerParams,
     // Contexts and window state.
@@ -1664,16 +1614,9 @@ pub const Methods = struct {
     create_pane: CreatePaneParams,
     destroy_pane: PaneHandleParams,
     focus_pane: PaneHandleParams,
-    create_pane_split: CreatePaneSplitParams,
-    destroy_pane_split: PaneSplitHandleParams,
-    set_pane_split_children: SetPaneSplitChildrenParams,
-    replace_pane_split_child: ReplacePaneSplitChildParams,
-    get_pane_split: PaneSplitHandleParams,
-    set_root_pane_split: SetRootPaneSplitParams,
     set_overlay_pane: SetOverlayPaneParams,
     move_context: MoveContextParams,
     join_pane: JoinPaneParams,
-    move_pane_divider: MovePaneDividerParams,
     spawn_in_pane: SpawnInPaneParams,
     start_remote: StartRemoteParams,
     stop_remote: StopRemoteParams,

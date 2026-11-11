@@ -515,17 +515,17 @@ pub const Ui = struct {
         // in `salacommander.conf.lua`'s `divider_style`, or the host's
         // own -- and lets it be dragged. The column split is not: a drag
         // handle above a fixed one-row bar is a wasted row.
-        const pane_split = try client.createSplit(.row, true);
-        const root_split = try client.createSplit(.column, false);
+        const pane_split = try client.createSplit(.row, .{});
+        const root_split = try client.createSplit(.column, .{ .resizable = false });
         try client.setSplitChildren(pane_split, &.{
             glyphwire.SplitChildInput.layerWeighted(left_layer, 1),
             glyphwire.SplitChildInput.layerWeighted(right_layer, 1),
-        });
+        }, .{});
         try client.setSplitChildren(root_split, &.{
             glyphwire.SplitChildInput.splitWeighted(pane_split, 1),
             glyphwire.SplitChildInput.layerFixed(bar_layer, 1),
-        });
-        try client.setRootSplit(root_split);
+        }, .{});
+        try client.setRootSplit(root_split, .{});
         self.pane_split = pane_split;
         if (!self.cfg.divider_style.inherits()) try client.setDividerStyle(&self.cfg.divider_style);
         self.shell.setPosition(self.cfg.shell_position, self.cfg.shell_float_percent, .{ .cols = self.win.cols, .rows = self.win.rows });
@@ -1026,7 +1026,7 @@ pub const Ui = struct {
             try b.setSplitChildren(self.pane_split, &.{
                 glyphwire.SplitChildInput.layerWeighted(self.pane_layers[0], self.zoom_weights[0]),
                 glyphwire.SplitChildInput.layerWeighted(self.pane_layers[1], self.zoom_weights[1]),
-            });
+            }, .{});
             for (self.pane_layers) |l| try b.setLayerVisible(l, true);
             var sent = try b.send();
             sent.deinit();
@@ -1035,7 +1035,7 @@ pub const Ui = struct {
             return;
         }
 
-        var st = try self.client.getSplit(self.pane_split);
+        var st = try self.client.getSplit(self.pane_split, .{});
         defer st.deinit();
         const children = st.value().children;
         if (children.len == 2) {
@@ -1052,7 +1052,7 @@ pub const Ui = struct {
         const hidden = 1 - shown;
         var b = self.client.batch();
         defer b.deinit();
-        try b.setSplitChildren(self.pane_split, &.{glyphwire.SplitChildInput.layerWeighted(self.pane_layers[shown], 1)});
+        try b.setSplitChildren(self.pane_split, &.{glyphwire.SplitChildInput.layerWeighted(self.pane_layers[shown], 1)}, .{});
         try b.setLayerVisible(self.pane_layers[hidden], false);
         try b.setLayerVisible(self.strip_layers[hidden], false);
         try b.setLayerVisible(self.pane_layers[shown], true);

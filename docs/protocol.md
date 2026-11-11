@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.22.0 — pre-1.0 draft.**
+**Version 0.23.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -348,9 +348,9 @@ response's `message` and as the `code` string in a `get_errors` entry.
 | `LayerPermissionDenied` | `destroy_layer` from a non-owner |
 | `UnknownContext`, `RootContextImmutable`, `ContextPermissionDenied`, `NoContextSession` | context messages |
 | `ContextAccessDenied` | any context-scoped message from a connection without access to its current context (section 4.2.1), and `attach_context` / `subscribe` with a missing or wrong token |
-| `UnknownPane`, `RootPaneImmutable`, `UnknownPaneSplit`, `InvalidPaneSplitChild`, `PaneSplitChildOutOfRange` | pane messages |
+| `UnknownPane`, `RootPaneImmutable` | pane messages |
 | `NotWindowManager`, `UnknownRole` | role messages, and `report_*` from a connection without the role |
-| `UnknownSplit`, `InvalidSplitAxis`, `InvalidSplitChild`, `SplitChildOutOfRange` | layer-split messages |
+| `UnknownSplit`, `InvalidSplitAxis`, `InvalidSplitScope`, `InvalidSplitChild`, `SplitChildOutOfRange` | split messages (both scopes) |
 | `UnknownImage`, `UnknownIcon`, `ImageIsIcon`, `InvalidIconOption`, `UnsupportedImageFormat` | image / icon messages |
 | `InvalidImageOrientation` | `draw_image`'s `orientation` outside 1-8 |
 | `InvalidClipboardFiles` | `set_clipboard`'s `files` held a path that isn't absolute |
@@ -395,7 +395,7 @@ All handles are unsigned 32-bit integers unless noted.
 | `LayerHandle` | `0` = the context's root layer |
 | `ContextHandle` | `0` = the root context |
 | `PaneHandle` | `0` = the root pane |
-| `SplitHandle`, `PaneSplitHandle` | no root |
+| `SplitHandle` | no root; per tree (section 6.14) |
 | `ImageHandle`, `MetadataHandle`, `TableHandle`, `RectHandle`, `NinePatchHandle`, `OutlineHandle` | no root |
 | remote session id | 64-bit |
 
@@ -403,7 +403,8 @@ Handle `0` is the root for layers, contexts and panes and is **never**
 valid where a created object is required: `destroy_layer(0)`,
 `raise_layer(0)` and friends report `UnknownLayer`, not a permission
 error. Handles are per-context for layers, tables, rects, outlines,
-splits and metadata; per-session for contexts and panes.
+context-scope splits and metadata; per-session for contexts, panes and
+window-scope splits (section 6.14).
 
 Tables, rects, nine-patches and outlines are **stored on a layer** but
 allocated from a per-context counter, so the object's own handle names it
@@ -1537,27 +1538,41 @@ cells — which is what makes multi-select survive a re-sort or a redraw.
 along so a client needn't round-trip per id. `json` null means the id was
 destroyed but is still in the set.
 
-### 6.14 Layer splits
+### 6.14 Splits
 
-A layout tree over layers within one context.
+A split tree lays out leaves along rows and columns. There are two trees,
+and every split message names which one with `scope`:
+
+- `"context"` (the default): a layout tree over the **layers** of the
+  issuing connection's current context. Needs access to that context, as
+  any context message does.
+- `"window"`: the session's tiling of the window into **panes** (section
+  4.9). Needs the `window_manager` role (section 6.15); without it the
+  message reports `NotWindowManager`.
+
+Any other `scope` reports `InvalidSplitScope`. Each tree allocates its own
+split handles, so the same number can name a split in each; a handle is
+only meaningful together with its scope, and one unknown in the scope
+given reports `UnknownSplit`.
 
 | Method | Kind | Params | Result |
 |---|---|---|---|
-| `create_split` | request | `axis`, `resizable?` = true | `{handle}` |
-| `destroy_split` | notification | `split` | — |
-| `set_split_children` | notification | `split`, `children` | — |
-| `replace_split_child` | notification | `split`, `index`, `child` | — |
-| `get_split` | request | `split` | `{axis, resizable, children}` |
-| `set_root_split` | notification | `split?` | — |
-| `move_divider` | notification | `split`, `index`, `delta` | — |
+| `create_split` | request | `scope?`, `axis`, `resizable?` = true | `{split}` |
+| `destroy_split` | notification | `scope?`, `split` | — |
+| `set_split_children` | notification | `scope?`, `split`, `children` | — |
+| `replace_split_child` | notification | `scope?`, `split`, `index`, `child` | — |
+| `get_split` | request | `scope?`, `split` | `{axis, resizable, children}` |
+| `set_root_split` | notification | `scope?`, `split?` | — |
+| `move_divider` | notification | `scope?`, `split`, `index`, `delta` | — |
 
 `axis` is `"row"` or `"column"`; anything else reports
 `InvalidSplitAxis`.
 
-A **child** is `{layer?, split?, weight?, fixed?}` and **MUST** name
-exactly one of `layer` or `split`; naming both or neither reports
-`InvalidSplitChild`. `fixed` is a cell count; `weight` shares the
-remainder.
+A **child** is `{layer?, pane?, split?, weight?, fixed?}` and **MUST**
+name exactly one target: the scope's leaf (`layer` in context scope,
+`pane` in window scope) or a nested `split`. Naming two, none, or the
+other scope's leaf reports `InvalidSplitChild`. `fixed` is a cell count;
+`weight` shares the remainder.
 
 `replace_split_child` puts `child` in slot `index` (0-based) of the
 split's existing list and leaves every other slot alone. `child` names a
@@ -1569,22 +1584,26 @@ place, or promoting a sibling when one closes): `set_split_children`
 would reset every proportion in the list.
 
 `get_split` returns the split as the host holds it now: `axis`,
-`resizable`, and `children`, each `{layer?, split?, weight?, fixed?,
-extent}` with exactly one target and exactly one size. `weight` reflects
+`resizable`, and `children`, each `{layer?, pane?, split?, weight?,
+fixed?, extent}` with exactly one target and exactly one size. `weight` reflects
 any `move_divider` since the client set it. `extent` is the cells the
 child took along the axis at the last layout, 0 if the split has never
 been laid out.
 
-`set_root_split(null)` detaches the tree. When the tree is re-laid-out — a
-window resize or a divider drag — subscribers to `layout` receive the new
-bounds for every pane that has moved **since the last `layout` they were
-sent**. A server may re-walk the tree without notifying (it does so after
+`set_root_split(null)` detaches the tree; in window scope that leaves the
+root pane as the whole window again. When a context-scope tree is
+re-laid-out — a window resize or a divider drag — subscribers to `layout`
+receive the new bounds for every layer that has moved **since the last
+`layout` they were sent**. A server may re-walk the tree without notifying (it does so after
 any pane change), so "moved" is measured against what was last reported,
-not against what was last computed.
+not against what was last computed. A window-scope edit is reported as
+`pane_layout` instead, plus a `resize` to each program whose pane changed
+size (section 6.15).
 
 ### 6.15 Panes and the window-manager role
 
-Pane messages require the `window_manager` role. A connection without it
+Pane messages require the `window_manager` role, as do window-scope split
+messages (section 6.14), which arrange the panes. A connection without it
 gets `NotWindowManager`.
 
 | Method | Kind | Params | Result |
@@ -1595,16 +1614,9 @@ gets `NotWindowManager`.
 | `destroy_pane` | notification | `pane` | — |
 | `focus_pane` | notification | `pane` | — |
 | `attach_pane` | notification | `pane` | — |
-| `create_pane_split` | request | `axis`, `resizable?` = true | `{split}` |
-| `destroy_pane_split` | notification | `split` | — |
-| `set_pane_split_children` | notification | `split`, `children` | — |
-| `replace_pane_split_child` | notification | `split`, `index`, `child` | — |
-| `get_pane_split` | request | `split` | `{axis, resizable, children}` |
-| `set_root_pane_split` | notification | `split?` | — |
 | `set_overlay_pane` | notification | `pane?` | — |
 | `move_context` | notification | `context`, `pane` | — |
 | `join_pane` | request | `pane`, `into` | `{moved}` |
-| `move_pane_divider` | notification | `split`, `index`, `delta` | — |
 | `spawn_in_pane` | request | `pane`, `argv`, `cols?`, `rows?`, `cwd?`, `cwd_from?` | `{pid}` |
 | `set_window_prefix` | notification | `key?`, `ctrl?` = true, `alt?` = false, `shift?` = false | — |
 | `send_window_prefix` | notification | — | — |
@@ -1616,12 +1628,8 @@ two sockets that must count as one manager. An unknown role reports
 `UnknownRole`.
 
 `create_pane` returns both the pane and the context created inside it.
-Pane split messages mirror section 6.14 with `pane` in place of `layer`;
-their child shape is `{pane?, split?, weight?, fixed?}` and reports
-`InvalidPaneSplitChild`. `replace_pane_split_child` reports
-`PaneSplitChildOutOfRange` for a slot past the end, and
-`get_pane_split`'s children are `{pane?, split?, weight?, fixed?,
-extent}`.
+A pane is not on screen until a window-scope split places it (section
+6.14).
 
 `attach_pane` binds the issuing connection to a pane and to whatever is
 on screen there. A pane handle is a small counter and naming one is no

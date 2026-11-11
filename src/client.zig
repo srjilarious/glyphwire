@@ -462,11 +462,6 @@ pub const Client = struct {
     pub const moveContext = ops.moveContext;
     pub const destroyPane = ops.destroyPane;
     pub const focusPane = ops.focusPane;
-    pub const destroyPaneSplit = ops.destroyPaneSplit;
-    pub const setPaneSplitChildren = ops.setPaneSplitChildren;
-    pub const replacePaneSplitChild = ops.replacePaneSplitChild;
-    pub const setRootPaneSplit = ops.setRootPaneSplit;
-    pub const movePaneDivider = ops.movePaneDivider;
     pub const stopRemote = ops.stopRemote;
 
     // -- Layer properties --
@@ -1086,7 +1081,7 @@ pub const Client = struct {
 
     /// `create_pane`: a new pane and the context it displays. The pane is
     /// not on screen until it is placed in the tree
-    /// (`setPaneSplitChildren` / `setRootPaneSplit`).
+    /// (`setSplitChildren` / `setRootSplit` with `.scope = .window`).
     pub fn createPane(self: *Client, scrollback_rows: usize) !PaneCreated {
         var parsed = try self.request(
             protocol.CreatePaneResult,
@@ -1097,24 +1092,7 @@ pub const Client = struct {
         return .{ .pane = parsed.value.result.pane, .context = parsed.value.result.context };
     }
 
-    pub fn createPaneSplit(self: *Client, axis: core.SplitAxis, resizable: bool) !core.PaneSplitHandle {
-        var parsed = try self.request(
-            protocol.CreatePaneSplitResult,
-            "create_pane_split",
-            .{ .axis = @tagName(axis), .resizable = resizable },
-        );
-        defer parsed.deinit();
-        return parsed.value.result.split;
-    }
 
-    /// `get_pane_split` -- a request. The split as the session holds it
-    /// now: its axis, whether it is resizable, and each child's target,
-    /// declared size (including weights a mouse drag has changed since)
-    /// and laid-out extent. Caller `deinit`s the result.
-    pub fn getPaneSplit(self: *Client, split: core.PaneSplitHandle) !PaneSplitState {
-        const parsed = try self.request(protocol.GetPaneSplitResult, "get_pane_split", .{ .split = split });
-        return .{ .parsed = parsed };
-    }
 
     /// `spawnInPane`'s optional params, all defaulting to the host's
     /// choice.
@@ -1286,27 +1264,44 @@ pub const Client = struct {
         return parsed.value.result;
     }
 
-    /// `create_split(axis, resizable)` -- a request. An empty pane
-    /// container; give it children with `setSplitChildren` and make it
-    /// the layout with `setRootSplit`. `resizable` false (see
-    /// `core.Split.resizable`) leaves no gap between the children, draws
-    /// no grab band, and ignores `moveDivider` -- for a structural split
-    /// like buffer-area-over-command-line.
-    pub fn createSplit(self: *Client, axis: core.SplitAxis, resizable: bool) !core.SplitHandle {
+    /// `create_split(axis)` -- a request. An empty container in the
+    /// `opts.scope` tree; give it children with `setSplitChildren` and
+    /// make it the layout with `setRootSplit`. `opts.resizable` false is
+    /// for a structural split like buffer-area-over-command-line.
+    pub fn createSplit(self: *Client, axis: core.SplitAxis, opts: CreateSplitOpts) !core.SplitHandle {
         var parsed = try self.request(protocol.CreateSplitResult, "create_split", .{
+            .scope = @tagName(opts.scope),
             .axis = @tagName(axis),
-            .resizable = resizable,
+            .resizable = opts.resizable,
         });
         defer parsed.deinit();
-        return parsed.value.result.handle;
+        return parsed.value.result.split;
     }
 
-    /// `get_split` -- a request. The split as the context holds it now:
+    /// Which split tree a split call edits: the connection's current
+    /// context (the default) or, for the window manager, the window's
+    /// pane tree. See `protocol.SplitScope`.
+    pub const SplitScope = protocol.SplitScope;
+
+    /// The trailing options of every split call but `createSplit`.
+    pub const SplitOpts = struct {
+        scope: SplitScope = .context,
+    };
+
+    /// `createSplit`'s options.
+    pub const CreateSplitOpts = struct {
+        scope: SplitScope = .context,
+        /// False leaves no gap between the children, draws no grab band
+        /// and ignores `moveDivider`. See `core.Split.resizable`.
+        resizable: bool = true,
+    };
+
+    /// `get_split` -- a request. The split as its tree holds it now:
     /// its axis, whether it is resizable, and each child's target,
     /// declared size (including weights a mouse drag has changed since)
     /// and laid-out extent. Caller `deinit`s the result.
-    pub fn getSplit(self: *Client, split: core.SplitHandle) !SplitState {
-        const parsed = try self.request(protocol.GetSplitResult, "get_split", .{ .split = split });
+    pub fn getSplit(self: *Client, split: core.SplitHandle, opts: SplitOpts) !SplitState {
+        const parsed = try self.request(protocol.GetSplitResult, "get_split", .{ .scope = @tagName(opts.scope), .split = split });
         return .{ .parsed = parsed };
     }
 
@@ -2046,11 +2041,6 @@ pub const Client = struct {
         pub const moveContext = batch_ops.moveContext;
         pub const destroyPane = batch_ops.destroyPane;
         pub const focusPane = batch_ops.focusPane;
-        pub const destroyPaneSplit = batch_ops.destroyPaneSplit;
-        pub const setPaneSplitChildren = batch_ops.setPaneSplitChildren;
-        pub const replacePaneSplitChild = batch_ops.replacePaneSplitChild;
-        pub const setRootPaneSplit = batch_ops.setRootPaneSplit;
-        pub const movePaneDivider = batch_ops.movePaneDivider;
         pub const stopRemote = batch_ops.stopRemote;
 
         // -- Layer properties --
@@ -2571,19 +2561,6 @@ pub const SplitState = struct {
     }
 };
 
-/// `getPaneSplit`'s answer. The child list lives as long as this does.
-pub const PaneSplitState = struct {
-    parsed: std.json.Parsed(ResponseOf(protocol.GetPaneSplitResult)),
-
-    pub fn deinit(self: *PaneSplitState) void {
-        self.parsed.deinit();
-    }
-
-    pub fn value(self: *const PaneSplitState) protocol.GetPaneSplitResult {
-        return self.parsed.value.result;
-    }
-};
-
 pub const ContextList = struct {
     parsed: std.json.Parsed(ResponseOf(protocol.ListContextsResult)),
 
@@ -2742,9 +2719,6 @@ pub const ScrollOffsetState = protocol.ScrollOffsetResult;
 /// its constructors.
 pub const SplitChildInput = protocol.SplitChildParams;
 
-/// One `set_pane_split_children` entry -- see
-/// `protocol.PaneSplitChildParams` and its constructors.
-pub const PaneSplitChildInput = protocol.PaneSplitChildParams;
 
 /// What `create_pane` answers with: the pane, and the context it shows.
 pub const PaneCreated = struct {

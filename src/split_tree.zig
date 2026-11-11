@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The split tree both layouts share: `Context`'s, which places a
-//! context's layers (`create_split`, see context.zig's Splits section),
-//! and `Session`'s, which places panes in the window
-//! (`create_pane_split`). Each owns one `SplitTree` and keeps its own
-//! leaf handling -- a layer gets a viewport, a pane gets mapped and its
-//! contexts resized -- plus its own error names, change counters and
-//! limits, so the two wire APIs stay exactly as they were. What lives
+//! context's layers (`create_split` in context scope, see context.zig's
+//! Splits section), and `Session`'s, which places panes in the window
+//! (window scope). Each owns one `SplitTree` and keeps its own leaf
+//! handling -- a layer gets a viewport, a pane gets mapped and its
+//! contexts resized -- plus its own change counters and limits. The wire
+//! has one set of split messages for both; `scope` picks the tree. What lives
 //! here is everything that was written twice: the splits and the root,
 //! the extents math, the layout walk with its divider bands, and the
 //! divider drag. Review B3.
@@ -16,6 +16,12 @@
 //! stays separate.
 
 const std = @import("std");
+
+/// A split in either tree. One handle type for both, since the wire
+/// names which tree a split message means with its `scope`, not with the
+/// handle; each tree allocates its own, so the same number can name a
+/// split in each.
+pub const SplitHandle = enum(u32) { _ };
 
 /// Which way a split's children run.
 pub const SplitAxis = enum {
@@ -63,7 +69,7 @@ pub fn SplitTree(comptime Child: type, comptime limits: Limits) type {
         const Self = @This();
 
         pub const Target = @FieldType(Child, "target");
-        /// The owner's typed handle (`SplitHandle`, `PaneSplitHandle`):
+        /// The split handle (`SplitHandle`):
         /// whatever `Target`'s `split` variant holds.
         pub const Handle = @FieldType(Target, "split");
 

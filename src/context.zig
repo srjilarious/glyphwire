@@ -74,7 +74,7 @@ const theme = core.theme;
 // fixed origin, and a full-screen program's panes simply cover it (the
 // alt-screen story, without needing `create_context`).
 
-pub const SplitHandle = enum(u32) { _ };
+pub const SplitHandle = split_tree.SplitHandle;
 
 pub const SplitError = error{
     UnknownSplit,

@@ -167,14 +167,14 @@ pub const PaneError = error{
     NotWindowManager,
 };
 
-pub const PaneSplitHandle = enum(u32) { _ };
+const SplitHandle = split_tree.SplitHandle;
 
 pub const PaneSplitError = error{
     UnknownPaneSplit,
     /// A pane split named itself, directly or through a cycle, and the
     /// layout walk hit `max_pane_split_depth`.
     PaneSplitTooDeep,
-    /// `replace_pane_split_child` named a slot past the end of the
+    /// window-scope `replace_split_child` named a slot past the end of the
     /// split's child list.
     PaneSplitChildOutOfRange,
 };
@@ -185,7 +185,7 @@ pub const PaneSplitChild = struct {
     target: Target,
     size: Size = .{ .weight = 1 },
 
-    pub const Target = union(enum) { pane: PaneHandle, split: PaneSplitHandle };
+    pub const Target = union(enum) { pane: PaneHandle, split: SplitHandle };
     pub const Size = split_tree.Size;
 };
 
@@ -1029,35 +1029,35 @@ pub const Session = struct {
 
     // ── Pane split tree ─────────────────────────────────────────────────
 
-    /// `create_pane_split`: an empty container. Draws and lays out
+    /// window-scope `create_split`: an empty container. Draws and lays out
     /// nothing until it has children and is reached from the root.
-    pub fn createPaneSplit(self: *Session, axis: SplitAxis, resizable: bool) !PaneSplitHandle {
+    pub fn createPaneSplit(self: *Session, axis: SplitAxis, resizable: bool) !SplitHandle {
         return self.pane_tree.create(axis, resizable);
     }
 
-    /// `destroy_pane_split`: frees the container. Its children are *not*
+    /// window-scope `destroy_split`: frees the container. Its children are *not*
     /// touched -- a child pane is a separate object with programs running
     /// in it, and a nested split is a handle its creator may still want.
-    pub fn destroyPaneSplit(self: *Session, handle: PaneSplitHandle) PaneSplitError!void {
+    pub fn destroyPaneSplit(self: *Session, handle: SplitHandle) PaneSplitError!void {
         if (!self.pane_tree.destroy(self.alloc, handle)) return PaneSplitError.UnknownPaneSplit;
         _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
     }
 
-    /// `set_pane_split_children`: replaces the child list wholesale.
-    pub fn setPaneSplitChildren(self: *Session, handle: PaneSplitHandle, children: []const PaneSplitChild) !void {
+    /// window-scope `set_split_children`: replaces the child list wholesale.
+    pub fn setPaneSplitChildren(self: *Session, handle: SplitHandle, children: []const PaneSplitChild) !void {
         const split = self.pane_tree.node(handle) orelse return PaneSplitError.UnknownPaneSplit;
         try PaneSplitTree.setChildren(self.alloc, split, children);
         _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
     }
 
-    /// `replace_pane_split_child`: puts `target` in slot `index`,
+    /// window-scope `replace_split_child`: puts `target` in slot `index`,
     /// keeping that slot's size unless `size` says otherwise. The pane
     /// counterpart of `Context.replaceSplitChild` -- what a multiplexer
     /// splitting or closing one pane sends so the ratios the user dragged
     /// everywhere else survive.
     pub fn replacePaneSplitChild(
         self: *Session,
-        handle: PaneSplitHandle,
+        handle: SplitHandle,
         index: usize,
         target: PaneSplitChild.Target,
         size: ?PaneSplitChild.Size,
@@ -1069,16 +1069,16 @@ pub const Session = struct {
 
     /// Each child's extent along the split's axis as of the last
     /// `layoutPanes`, all zero for a split never laid out. The pane
-    /// counterpart of `Context.splitExtents`, behind `get_pane_split`.
+    /// counterpart of `Context.splitExtents`, behind window-scope `get_split`.
     ///
     /// `out.len` must equal the child count.
     pub fn paneSplitExtents(self: *const Session, split: *const PaneSplit, out: []usize) void {
         PaneSplitTree.laidOutExtents(split, self.pane_divider_cells, out);
     }
 
-    /// `set_root_pane_split`: which split fills the window. Null tears
+    /// window-scope `set_root_split`: which split fills the window. Null tears
     /// the layout down, leaving the root pane as the whole window again.
-    pub fn setRootPaneSplit(self: *Session, handle: ?PaneSplitHandle) PaneSplitError!void {
+    pub fn setRootPaneSplit(self: *Session, handle: ?SplitHandle) PaneSplitError!void {
         if (handle) |h| {
             if (!self.pane_tree.contains(h)) return PaneSplitError.UnknownPaneSplit;
         }
@@ -1197,7 +1197,7 @@ pub const Session = struct {
     /// counterpart of `Context.moveDivider`, with the same rule that a
     /// drag never silently converts a child's sizing mode. The caller
     /// re-runs `layoutPanes` afterwards.
-    pub fn movePaneDivider(self: *Session, handle: PaneSplitHandle, index: usize, delta: i64) PaneSplitError!void {
+    pub fn movePaneDivider(self: *Session, handle: SplitHandle, index: usize, delta: i64) PaneSplitError!void {
         const split = self.pane_tree.node(handle) orelse return PaneSplitError.UnknownPaneSplit;
         if (PaneSplitTree.moveDivider(self.alloc, split, index, delta, self.pane_divider_cells))
             _ = self.pane_layout_gen.fetchAdd(1, .monotonic);

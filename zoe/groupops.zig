@@ -86,7 +86,7 @@ pub fn setOtherGroupsVisible(self: *Ui, visible: bool) void {
 /// keeping the slot's size (the sidebar's dragged width).
 pub fn replaceEditorsSlot(self: *Ui) !void {
     const index: usize = if (self.side.visible) 1 else 0;
-    try self.client.replaceSplitChild(self.pane_split, index, .{ .split = editorsChild(self).split.? });
+    try self.client.replaceSplitChild(self.pane_split, index, .{ .split = editorsChild(self).split.? }, .{});
 }
 
 /// The host split child a layout node stands for.
@@ -103,7 +103,7 @@ pub fn layoutChildWeighted(self: *const Ui, node: *const groups.Node, weight: f3
 
 pub fn sendSplit(self: *Ui, node: *const groups.Node) !void {
     const s = node.kind.split;
-    try self.client.setSplitChildren(s.handle, &.{ layoutChild(self, s.first), layoutChild(self, s.second) });
+    try self.client.setSplitChildren(s.handle, &.{ layoutChild(self, s.first), layoutChild(self, s.second) }, .{});
 }
 
 /// Points the slot that holds `node` -- in its parent split, or in
@@ -112,12 +112,12 @@ pub fn sendSplit(self: *Ui, node: *const groups.Node) !void {
 pub fn replaceInListHolding(self: *Ui, node: *const groups.Node) !void {
     const child: glyphwire.SplitChildInput = .{ .split = layoutChild(self, node).split.? };
     if (node.parent) |p| {
-        try self.client.replaceSplitChild(p.kind.split.handle, node.slot().?.index(), child);
+        try self.client.replaceSplitChild(p.kind.split.handle, node.slot().?.index(), child, .{});
     } else {
         // The editors follow the sidebar when it is shown (see
         // `applySplitChildren`).
         const index: usize = if (self.side.visible) 1 else 0;
-        try self.client.replaceSplitChild(self.pane_split, index, child);
+        try self.client.replaceSplitChild(self.pane_split, index, child, .{});
     }
 }
 
@@ -236,7 +236,7 @@ pub fn insertGroup(self: *Ui, from: *Group, orientation: groups.Orientation, sid
     self.client.lowerLayer(g.tabs_layer, null) catch {};
     try self.group_list.append(self.alloc, g);
 
-    const handle = try self.client.createSplit(orientation.axis(), true);
+    const handle = try self.client.createSplit(orientation.axis(), .{});
     const node = try self.layout.split(from.id, g.id, orientation, handle, side);
     errdefer if (self.layout.remove(g.id)) |removed| {
         dropGroup(self, g, removed) catch {};
@@ -436,8 +436,8 @@ pub fn closeEmptyGroup(self: *Ui, g: *Group) !void {
 /// `layout`, its buffers gone, and `grp` pointing at another group.
 pub fn dropGroup(self: *Ui, g: *Group, removed: groups.Layout.Removed) !void {
     try replaceInListHolding(self, removed.replacement);
-    self.client.destroySplit(removed.handle) catch {};
-    self.client.destroySplit(g.col_split) catch {};
+    self.client.destroySplit(removed.handle, .{}) catch {};
+    self.client.destroySplit(g.col_split, .{}) catch {};
     self.client.destroyLayer(g.tabs_layer) catch {};
     self.client.destroyLayer(g.buffer_layer) catch {};
     // Its highlight went with the layer it was on.

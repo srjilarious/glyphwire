@@ -104,10 +104,8 @@ pub fn scrollablePaneAt(
 pub const Band = struct {
     /// Which tree this band belongs to.
     level: Level,
-    /// `SplitHandle` for `.layer`, `PaneSplitHandle` for `.pane`, as the
-    /// integer both are: the level says which type to turn it back into
-    /// (`@enumFromInt`) and which map to look it up in.
-    split: u32,
+    /// The split, in the tree `level` names.
+    split: glyphwire.SplitHandle,
     index: usize,
     axis: glyphwire.SplitAxis,
     rect: glyphwire.CellRect,
@@ -182,7 +180,7 @@ pub const Panes = struct {
 
     pub const Drag = struct {
         level: Band.Level,
-        split: u32,
+        split: glyphwire.SplitHandle,
         index: usize,
         axis: glyphwire.SplitAxis,
         grab_px: f32,
@@ -237,7 +235,7 @@ pub const Panes = struct {
         for (self.pane_scratch.items) |d| {
             self.bands.append(alloc, .{
                 .level = .pane,
-                .split = @intFromEnum(d.split),
+                .split = d.split,
                 .index = d.index,
                 .axis = d.axis,
                 .rect = d.rect,
@@ -256,7 +254,7 @@ pub const Panes = struct {
             for (self.layer_scratch.items) |d| {
                 self.bands.append(alloc, .{
                     .level = .{ .layer = ctx_handle },
-                    .split = @intFromEnum(d.split),
+                    .split = d.split,
                     .index = d.index,
                     .axis = d.axis,
                     // Context-relative -> window cells. This is the only
@@ -407,7 +405,7 @@ pub const Panes = struct {
                 const sideways = e.edge.edge.horizontal();
                 self.drag = .{
                     .level = .{ .edge = e.edge },
-                    .split = 0,
+                    .split = @enumFromInt(0),
                     .index = 0,
                     // A top or bottom edge moves up and down, like the
                     // band of a column split; a side edge like a row's.
@@ -470,7 +468,7 @@ pub const Panes = struct {
                 {
                     const session_lock = server.lockSession();
                     defer session_lock.unlock();
-                    server.session.movePaneDivider(@enumFromInt(drag.split), drag.index, travelled) catch {};
+                    server.session.movePaneDivider(drag.split, drag.index, travelled) catch {};
                 }
                 server.applyPaneLayout(self.app.alloc) catch |err| {
                     std.log.err("glyphwire-host: pane divider drag failed: {t}", .{err});
@@ -481,7 +479,7 @@ pub const Panes = struct {
                     const session_lock = server.lockSession();
                     defer session_lock.unlock();
                     const ctx = server.session.contextPtr(ctx_handle) orelse return;
-                    ctx.moveDivider(@enumFromInt(drag.split), drag.index, travelled) catch {};
+                    ctx.moveDivider(drag.split, drag.index, travelled) catch {};
                 }
                 server.reportLayout(self.app.alloc) catch |err| {
                     std.log.err("glyphwire-host: reportLayout(divider) failed: {t}", .{err});

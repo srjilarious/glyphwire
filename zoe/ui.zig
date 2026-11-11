@@ -1038,8 +1038,8 @@ pub const Ui = struct {
         // stack above and below is a single fixed row each -- a group's
         // tab strip and the command line -- so a drag handle on either is
         // a wasted row.
-        const pane_split = try client.createSplit(.row, true);
-        const root_split = try client.createSplit(.column, false);
+        const pane_split = try client.createSplit(.row, .{});
+        const root_split = try client.createSplit(.column, .{ .resizable = false });
 
         self.* = .{
             .alloc = alloc,
@@ -1185,8 +1185,8 @@ pub const Ui = struct {
             // The statusline is `fixed`, not a weight: one row is one row
             // whatever the window does.
             glyphwire.SplitChildInput.layerFixed(status_layer, 1),
-        });
-        try client.setRootSplit(root_split);
+        }, .{});
+        try client.setRootSplit(root_split, .{});
 
         // A saved workspace's (or session's) groups and tabs, once the
         // first group is on screen to grow them from. Best-effort: a
@@ -1241,13 +1241,13 @@ pub const Ui = struct {
         try client.setLayerBackground(tabs_layer, role(.tab_bar_bg));
         try client.setLayerBackground(buffer_layer, role(.bg));
 
-        const col_split = try client.createSplit(.column, false);
+        const col_split = try client.createSplit(.column, .{ .resizable = false });
         try client.setSplitChildren(col_split, &.{
             // One row, whatever the window does -- same reasoning as the
             // statusline.
             glyphwire.SplitChildInput.layerFixed(tabs_layer, 1),
             glyphwire.SplitChildInput.layerWeighted(buffer_layer, 1),
-        });
+        }, .{});
 
         const g = try alloc.create(Group);
         g.* = .{ .id = id, .tabs_layer = tabs_layer, .buffer_layer = buffer_layer, .col_split = col_split };
@@ -1630,9 +1630,9 @@ pub const Ui = struct {
             try self.client.setSplitChildren(self.pane_split, &.{
                 glyphwire.SplitChildInput.layerFixed(self.side.layer, self.side.cols),
                 editors,
-            });
+            }, .{});
         } else {
-            try self.client.setSplitChildren(self.pane_split, &.{editors});
+            try self.client.setSplitChildren(self.pane_split, &.{editors}, .{});
         }
     }
 

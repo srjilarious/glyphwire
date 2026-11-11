@@ -3445,12 +3445,12 @@ pub fn createSplitReturnsAHandleTest(io: std.Io, alloc: std.mem.Allocator) !void
     const body = (try d.handle(alloc, decoded)).response.?;
     defer alloc.free(body);
 
-    const Response = struct { result: struct { handle: glyphwire.SplitHandle } };
+    const Response = struct { result: struct { split: glyphwire.SplitHandle } };
     const parsed = try std.json.parseFromSlice(Response, alloc, body, .{
         .ignore_unknown_fields = true,
     });
     defer parsed.deinit();
-    try testz.expectEqual(@intFromEnum(parsed.value.result.handle), 1);
+    try testz.expectEqual(@intFromEnum(parsed.value.result.split), 1);
     try testz.expectEqual(ctx.split_tree.node(@enumFromInt(1)).?.axis, .row);
 }
 
@@ -4469,7 +4469,7 @@ pub fn paneTreeOpsRequireTheWindowManagerRoleTest(io: std.Io, alloc: std.mem.All
         \\{"jsonrpc":"2.0","id":1,"method":"create_pane","params":{}}
     ), error.NotWindowManager);
     try testz.expectError(d.handle(alloc,
-        \\{"jsonrpc":"2.0","method":"set_root_pane_split","params":{"split":null}}
+        \\{"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":null}}
     ), error.NotWindowManager);
 
     // Claim the role, and the same calls go through.
@@ -4617,14 +4617,14 @@ pub fn batchedPaneEditReportsPanesChangedTest(io: std.Io, alloc: std.mem.Allocat
 
     const notified = try d.handle(alloc,
         \\{"jsonrpc":"2.0","method":"batch","params":{"messages":[
-        \\  {"jsonrpc":"2.0","method":"set_root_pane_split","params":{"split":null}}
+        \\  {"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":null}}
         \\]}}
     );
     try testz.expectTrue(notified.panes_changed);
 
     const requested = try d.handle(alloc,
         \\{"jsonrpc":"2.0","id":2,"method":"batch","params":{"messages":[
-        \\  {"jsonrpc":"2.0","method":"set_root_pane_split","params":{"split":null}}
+        \\  {"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":null}}
         \\]}}
     );
     defer if (requested.response) |r| alloc.free(r);
@@ -5124,7 +5124,7 @@ pub fn destroyPaneEndsItsRemoteSessionTest(io: std.Io, alloc: std.mem.Allocator)
     try testz.expectEqual(fake.stopped_pane.?, pane);
 }
 
-pub fn paneSplitChildNamingBothTargetsIsRejectedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+pub fn windowSplitChildNamingBothTargetsIsRejectedTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var root = try glyphwire.Context.init(alloc, 40, 10, 0);
     defer root.deinit();
@@ -5134,23 +5134,22 @@ pub fn paneSplitChildNamingBothTargetsIsRejectedTest(io: std.Io, alloc: std.mem.
     try testz.expectTrue(session.claimManager(4, 0) != null);
 
     const created = try d.handle(alloc,
-        \\{"jsonrpc":"2.0","id":1,"method":"create_pane_split","params":{"axis":"row"}}
+        \\{"jsonrpc":"2.0","id":1,"method":"create_split","params":{"scope":"window","axis":"row"}}
     );
     defer if (created.response) |r| alloc.free(r);
 
     try testz.expectError(d.handle(alloc,
-        \\{"jsonrpc":"2.0","method":"set_pane_split_children","params":{"split":1,"children":[{"pane":0,"split":1}]}}
-    ), error.InvalidPaneSplitChild);
+        \\{"jsonrpc":"2.0","method":"set_split_children","params":{"scope":"window","split":1,"children":[{"pane":0,"split":1}]}}
+    ), error.InvalidSplitChild);
     try testz.expectError(d.handle(alloc,
-        \\{"jsonrpc":"2.0","method":"set_pane_split_children","params":{"split":1,"children":[{}]}}
-    ), error.InvalidPaneSplitChild);
+        \\{"jsonrpc":"2.0","method":"set_split_children","params":{"scope":"window","split":1,"children":[{}]}}
+    ), error.InvalidSplitChild);
 }
 
-const PaneSplitResponse = struct { result: glyphwire.protocol.GetPaneSplitResult };
 
 /// The window-manager path gmux takes: a pane swapped into a split's slot
-/// keeps the slot's size, and `get_pane_split` reads it back.
-pub fn replaceAndGetPaneSplitTest(io: std.Io, alloc: std.mem.Allocator) !void {
+/// keeps the slot's size, and a window-scope `get_split` reads it back.
+pub fn replaceAndGetWindowSplitTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var root = try glyphwire.Context.init(alloc, 41, 10, 0);
     defer root.deinit();
@@ -5169,7 +5168,7 @@ pub fn replaceAndGetPaneSplitTest(io: std.Io, alloc: std.mem.Allocator) !void {
 
     const replace = try std.fmt.allocPrint(
         alloc,
-        "{{\"jsonrpc\":\"2.0\",\"method\":\"replace_pane_split_child\",\"params\":{{\"split\":{d},\"index\":1,\"child\":{{\"pane\":{d}}}}}}}",
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"replace_split_child\",\"params\":{{\"scope\":\"window\",\"split\":{d},\"index\":1,\"child\":{{\"pane\":{d}}}}}}}",
         .{ split, b },
     );
     defer alloc.free(replace);
@@ -5178,14 +5177,14 @@ pub fn replaceAndGetPaneSplitTest(io: std.Io, alloc: std.mem.Allocator) !void {
 
     const get = try std.fmt.allocPrint(
         alloc,
-        "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_pane_split\",\"params\":{{\"split\":{d}}}}}",
+        "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_split\",\"params\":{{\"scope\":\"window\",\"split\":{d}}}}}",
         .{split},
     );
     defer alloc.free(get);
     const res = try d.handle(alloc, get);
     const body = res.response.?;
     defer alloc.free(body);
-    const parsed = try std.json.parseFromSlice(PaneSplitResponse, alloc, body, .{ .ignore_unknown_fields = true });
+    const parsed = try std.json.parseFromSlice(SplitResponse, alloc, body, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
     const v = parsed.value.result;
     try testz.expectEqualStr(v.axis, "row");
@@ -5198,14 +5197,14 @@ pub fn replaceAndGetPaneSplitTest(io: std.Io, alloc: std.mem.Allocator) !void {
 
     const past = try std.fmt.allocPrint(
         alloc,
-        "{{\"jsonrpc\":\"2.0\",\"method\":\"replace_pane_split_child\",\"params\":{{\"split\":{d},\"index\":2,\"child\":{{\"pane\":{d}}}}}}}",
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"replace_split_child\",\"params\":{{\"scope\":\"window\",\"split\":{d},\"index\":2,\"child\":{{\"pane\":{d}}}}}}}",
         .{ split, b },
     );
     defer alloc.free(past);
-    try testz.expectError(d.handle(alloc, past), error.PaneSplitChildOutOfRange);
+    try testz.expectError(d.handle(alloc, past), error.SplitChildOutOfRange);
 }
 
-pub fn createPaneSplitRejectsABadAxisTest(io: std.Io, alloc: std.mem.Allocator) !void {
+pub fn createWindowSplitRejectsABadAxisTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var root = try glyphwire.Context.init(alloc, 40, 10, 0);
     defer root.deinit();
@@ -5215,8 +5214,102 @@ pub fn createPaneSplitRejectsABadAxisTest(io: std.Io, alloc: std.mem.Allocator) 
     try testz.expectTrue(session.claimManager(4, 0) != null);
 
     try testz.expectError(d.handle(alloc,
-        \\{"jsonrpc":"2.0","id":1,"method":"create_pane_split","params":{"axis":"diagonal"}}
+        \\{"jsonrpc":"2.0","id":1,"method":"create_split","params":{"scope":"window","axis":"diagonal"}}
     ), error.InvalidSplitAxis);
+}
+
+/// Window scope is the window manager's: an attached connection without
+/// the role may edit its own context's splits but not the pane tree.
+pub fn windowSplitNeedsTheManagerRoleTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var d = try helpers.attachedConnection(&session, 4);
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_split","params":{"scope":"window","axis":"row"}}
+    ), error.NotWindowManager);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":null}}
+    ), error.NotWindowManager);
+
+    const made = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_split","params":{"axis":"row"}}
+    );
+    alloc.free(made.response.?);
+    try testz.expectTrue(root.split_tree.node(@enumFromInt(1)) != null);
+}
+
+/// A `scope` other than `"context"` / `"window"` is refused, not read as
+/// the default.
+pub fn splitRejectsAnUnknownScopeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_split","params":{"scope":"panes","axis":"row"}}
+    ), error.InvalidSplitScope);
+}
+
+/// A child's leaf has to match the scope: a `pane` in a context split, or
+/// a `layer` in a window split, is a malformed child.
+pub fn splitChildLeafMustMatchTheScopeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var d = try helpers.managerConnection(&session, 4);
+
+    const made_ctx = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_split","params":{"axis":"row"}}
+    );
+    alloc.free(made_ctx.response.?);
+    const made_win = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_split","params":{"scope":"window","axis":"row"}}
+    );
+    alloc.free(made_win.response.?);
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_split_children","params":{"split":1,"children":[{"pane":0}]}}
+    ), error.InvalidSplitChild);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_split_children","params":{"scope":"window","split":1,"children":[{"layer":1}]}}
+    ), error.InvalidSplitChild);
+}
+
+/// Each scope allocates its own handles, so split 1 can exist in both
+/// trees at once, and `scope` alone says which one a message means.
+pub fn splitScopesKeepSeparateHandlesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var d = try helpers.managerConnection(&session, 4);
+
+    const Created = struct { result: struct { split: glyphwire.SplitHandle } };
+    const bodies = [_][]const u8{
+        \\{"jsonrpc":"2.0","id":1,"method":"create_split","params":{"axis":"row"}}
+        ,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_split","params":{"scope":"window","axis":"column"}}
+    };
+    for (bodies) |msg| {
+        const res = try d.handle(alloc, msg);
+        defer alloc.free(res.response.?);
+        const parsed = try std.json.parseFromSlice(Created, alloc, res.response.?, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try testz.expectEqual(@intFromEnum(parsed.value.result.split), 1);
+    }
+
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"destroy_split","params":{"scope":"window","split":1}}
+    );
+    try testz.expectTrue(session.pane_tree.node(@enumFromInt(1)) == null);
+    try testz.expectEqual(root.split_tree.node(@enumFromInt(1)).?.axis, .row);
 }
 
 // ── Image lifecycle over the wire ────────────────────────────────────

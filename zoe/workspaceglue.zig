@@ -336,7 +336,7 @@ pub fn snapshotNode(self: *Ui, arena: std.mem.Allocator, node: *const groups.Nod
 /// `get_split`. A split whose children aren't both weighted (none of
 /// zoe's, today) falls back to the cells each took at the last layout.
 pub fn splitRatio(self: *Ui, handle: glyphwire.SplitHandle) !f32 {
-    var state = try self.client.getSplit(handle);
+    var state = try self.client.getSplit(handle, .{});
     defer state.deinit();
     const children = state.value().children;
     if (children.len != 2) return 0.5;
@@ -578,7 +578,7 @@ pub fn applyRatios(self: *Ui, node: *const groups.Node, spec: *const zoe_workspa
     try self.client.setSplitChildren(s.handle, &.{
         groupops.layoutChildWeighted(self, s.first, ss.ratio),
         groupops.layoutChildWeighted(self, s.second, 1 - ss.ratio),
-    });
+    }, .{});
     try applyRatios(self, s.first, ss.first);
     try applyRatios(self, s.second, ss.second);
 }
