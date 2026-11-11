@@ -6344,6 +6344,81 @@ fn specMentions(doc: []const u8, name: []const u8) bool {
     return std.mem.indexOf(u8, doc, quoted) != null;
 }
 
+/// `protocol.Methods` (what `Client` type-checks params against) and the
+/// dispatcher's catalog (what the host accepts) name the same methods.
+/// `batch` is the one catalog row with no `Methods` field: its params are
+/// other messages, sent through `Client.Batch`.
+pub fn protocolMethodsMatchCatalogTest() !void {
+    var missing: usize = 0;
+    inline for (comptime std.meta.fieldNames(glyphwire.protocol.Methods)) |name| {
+        if (dispatch.Dispatcher.catalogEntry(name) == null) {
+            std.log.err("protocol.Methods has `{s}`, the catalog doesn't", .{name});
+            missing += 1;
+        }
+    }
+    for (dispatch.Dispatcher.methodNames()) |name| {
+        if (std.mem.eql(u8, name, "batch")) continue;
+        const known = inline for (comptime std.meta.fieldNames(glyphwire.protocol.Methods)) |field| {
+            if (std.mem.eql(u8, field, name)) break true;
+        } else false;
+        if (!known) {
+            std.log.err("the catalog has `{s}`, protocol.Methods doesn't", .{name});
+            missing += 1;
+        }
+    }
+    try testz.expectEqual(missing, 0);
+}
+
+/// Every method in the catalog has one row in a `docs/protocol.md`
+/// section 6 table, and the row's Kind column says what the catalog's
+/// `kind` enforces. The spec promised the kind was "fixed per method"
+/// long before the code wrote it down; this keeps the two in step.
+pub fn protocolSpecKindMatchesCatalogTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    const doc = try std.Io.Dir.cwd().readFileAlloc(io, "docs/protocol.md", alloc, .unlimited);
+    defer alloc.free(doc);
+
+    const start = std.mem.indexOf(u8, doc, "\n## 6. ") orelse return error.NoSection6;
+    const end = std.mem.indexOfPos(u8, doc, start, "\n## 7. ") orelse return error.NoSection7;
+
+    var rows: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer rows.deinit(alloc);
+    var problems: usize = 0;
+
+    // A method row reads "| `name` | kind | params | result |".
+    var lines = std.mem.splitScalar(u8, doc[start..end], '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "| `")) continue;
+        var cells = std.mem.splitSequence(u8, line[1..], " | ");
+        const name = std.mem.trim(u8, cells.next() orelse continue, " `");
+        const kind = std.mem.trim(u8, cells.next() orelse continue, " ");
+        if (dispatch.Dispatcher.catalogEntry(name) == null) continue;
+        const gop = try rows.getOrPut(alloc, name);
+        if (gop.found_existing) {
+            std.log.err("docs/protocol.md has two rows for `{s}`", .{name});
+            problems += 1;
+        }
+        gop.value_ptr.* = kind;
+    }
+
+    for (dispatch.Dispatcher.methodNames()) |name| {
+        const kind = rows.get(name) orelse {
+            std.log.err("docs/protocol.md has no table row for `{s}`", .{name});
+            problems += 1;
+            continue;
+        };
+        const want: []const u8 = switch (dispatch.Dispatcher.catalogEntry(name).?.kind) {
+            .request => "request",
+            .notification => "notification",
+            .request_or_notification => "request or notification",
+        };
+        if (!std.mem.eql(u8, kind, want)) {
+            std.log.err("docs/protocol.md says `{s}` is a {s}; the catalog says {s}", .{ name, kind, want });
+            problems += 1;
+        }
+    }
+    try testz.expectEqual(problems, 0);
+}
+
 /// Every method the dispatcher accepts and every event it pushes is
 /// named in `docs/protocol.md`. `activate_at` once shipped documented only
 /// in `docs/api.md`; this keeps the two lists from drifting again.

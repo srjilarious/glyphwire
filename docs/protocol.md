@@ -966,6 +966,7 @@ default style); any explicit colour, black included, is opaque.
 | `clear` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `bg?` | — |
 | `set_bg` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `bg` | — |
 | `set_fg` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `fg` | — |
+| `set_underline` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `underline`, `underline_color?` | — |
 | `get_cells` | request | `layer?`, `view_offset?` = 0 | `{cols, rows, revision, cells}` |
 | `scroll_view` | request | `layer?`, `offset?`, `delta?` | `{offset, max}` |
 
@@ -1601,6 +1602,8 @@ gets `NotWindowManager`.
 | `get_pane_split` | request | `split` | `{axis, resizable, children}` |
 | `set_root_pane_split` | notification | `split?` | — |
 | `set_overlay_pane` | notification | `pane?` | — |
+| `move_context` | notification | `context`, `pane` | — |
+| `join_pane` | request | `pane`, `into` | `{moved}` |
 | `move_pane_divider` | notification | `split`, `index`, `delta` | — |
 | `spawn_in_pane` | request | `pane`, `argv`, `cols?`, `rows?`, `cwd?`, `cwd_from?` | `{pid}` |
 | `set_window_prefix` | notification | `key?`, `ctrl?` = true, `alt?` = false, `shift?` = false | — |
@@ -1740,6 +1743,7 @@ the change from the next press, never mid-hold.
 | `get_cell_metrics` | request | — | `{cell_px_w, cell_px_h}` |
 | `get_errors` | request | — | `{errors, dropped}` |
 | `get_version` | request | — | `{program, version, suite_version, git, protocol}` |
+| `sync` | request | — | `{}` |
 
 The metrics change at runtime with a font-size step. The host keeps the
 window's pixel size and reflows the grid instead, and announces the step
