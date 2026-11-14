@@ -151,6 +151,17 @@
 --     -- inside the host's own unit instead.
 --     pane_scopes = true,
 --
+--     ---- Remote sessions --------------------------------------------
+--
+--     -- Whether programs in a remote session (gwssh, glyphwire --ssh)
+--     -- may read this machine's clipboard, so remote zoe and
+--     -- salacommander can paste. false keeps the clipboard from the
+--     -- remote box; Ctrl+Shift+V still pastes, as typed input.
+--     -- (Remote programs can never take the window-manager role or pass
+--     -- ssh options, and a gwssh typed inside a remote session asks
+--     -- here before connecting.)
+--     remote_clipboard_read = true,
+--
 --     ---- Pane dividers ----------------------------------------------
 --
 --     -- How the lines between panes (gmux splits) are drawn, in the

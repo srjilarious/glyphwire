@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.23.0 — pre-1.0 draft.**
+**Version 0.24.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -364,6 +364,8 @@ response's `message` and as the `code` string in a `get_errors` entry.
 | `InvalidMoveDirection` | `move_content` |
 | `SpawnUnsupported`, `SpawnFailed` | `spawn_in_pane` |
 | `RemoteUnsupported`, `RemoteStartFailed` | `start_remote` |
+| `InvalidRemoteDest` | `start_remote` with a `dest` that starts with `-` or holds whitespace or control characters |
+| `RemoteNotAllowed` | a message only the host's own machine may send, from a remote session's connection (section 6.16) |
 
 ## 4. Object model
 
@@ -1511,7 +1513,9 @@ manager's copy or cut, `files`: absolute paths (anything else is
 them. A host with a desktop clipboard trades the files with other
 programs as `file://` URI lists, both ways, so `get_clipboard` also
 returns what a desktop file manager copied. `files` is `[]` and `cut`
-`false` for plain text.
+`false` for plain text. A host **MAY** be configured to refuse
+`get_clipboard` from remote session connections (`RemoteNotAllowed`,
+section 6.16); writing the clipboard stays open to them.
 
 `update_selection` moves only the dragging end — the drag primitive.
 
@@ -1625,7 +1629,8 @@ gets `NotWindowManager`.
 holds it. The returned `token` lets the holder's *other* connections
 `join_role` — a multiplexer's drawing connection and its input listener are
 two sockets that must count as one manager. An unknown role reports
-`UnknownRole`.
+`UnknownRole`. Both report `RemoteNotAllowed` to a remote session's
+connection (section 6.16).
 
 `create_pane` returns both the pane and the context created inside it.
 A pane is not on screen until a window-scope split places it (section
@@ -1700,11 +1705,32 @@ agent's clients onto this host over one trunk. A remote program then drives
 this host's grid exactly as a local socket client does.
 
 An empty `dest`, or an agent that never announces itself, reports
-`RemoteStartFailed`. A host with no remote starter reports
+`RemoteStartFailed`. A `dest` that starts with `-` or holds whitespace or
+control characters reports `InvalidRemoteDest`, from any connection: `ssh`
+would read it as an option. A host with no remote starter reports
 `RemoteUnsupported`. Session end arrives as `remote_exit` on the `remote`
 stream — note it goes to the *listener* connection, not the requester,
 because a program's drawing client and its input listener are separate
 connections and it is the listener that waits.
+
+**Remote connections.** Every connection that arrives over a session's
+trunk is a *remote* connection. It is granted the context the session is
+seated on, but not the machine the host runs on: whoever can reach the
+agent on the remote box can speak for it, and plain `ssh` gives its far
+side no way back in either. A host **MUST** refuse a remote connection,
+with `RemoteNotAllowed`:
+
+- `request_role` and `join_role` (section 6.15). A window manager has to
+  run on the host's own machine.
+- `start_remote` with `ssh_args` or `remote_command`. A remote connection
+  may still start a session (a nested `gwssh`) with a bare `dest`; the
+  host **SHOULD** ask the user before connecting, since `ssh` runs on the
+  host's machine with its keys. A session the user declines ends with
+  `remote_exit` carrying `refused: true`.
+- `stop_remote` for a session seated in a pane other than its own. The
+  host ignores it, as it does an unknown id.
+- `get_clipboard`, when the host is configured to keep its clipboard from
+  remote programs. It is allowed by default.
 
 ### 6.17 Input reporting
 
@@ -1894,7 +1920,7 @@ the client drains with `get_errors`.
 | `pane_focus` | `{pane}` |
 | `window_key_down` / `window_key_up` | `{key, mods}` |
 | `window_text` | `{text}` |
-| `remote_exit` | `{session, status, started}` |
+| `remote_exit` | `{session, status, started, refused?}` |
 | `shutdown` | `{grace_ms}` |
 | `focus` | `{focused}` |
 
@@ -1968,7 +1994,9 @@ a terminal query. A client bridging a pty writes them to the pty master.
 
 **`remote_exit`**'s `started` distinguishes "the remote shell exited" from
 "the connection never came up" — `ssh` passes the remote command's exit
-code through, so `status` alone cannot say.
+code through, so `status` alone cannot say. `refused` (default false) says
+the session was asked for from inside another remote session and the user
+declined it on the host; `started` is false too and no `ssh` ran.
 
 **`shutdown`** means the host window is closing. `grace_ms` is roughly how
 long the host will wait before exiting anyway; it is advisory, and a client

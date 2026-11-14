@@ -168,7 +168,46 @@ pub const DispatchError = error{
     /// `start_remote`'s `dest` was empty, or `ssh` never came up (the
     /// agent's `hello` frame never arrived).
     RemoteStartFailed,
+    /// `start_remote`'s `dest` starts with `-` or holds whitespace or a
+    /// control character: `ssh` would read it as an option, or it is not
+    /// a host name any `ssh` config could mean.
+    InvalidRemoteDest,
+    /// The message came over a remote session's trunk and is one only
+    /// this machine may send (see `Origin`): the window-manager role,
+    /// `ssh` options or a far-side command for a nested `start_remote`,
+    /// another pane's `stop_remote`, or a clipboard read the host turned
+    /// off for remote programs (`remote_clipboard_read`).
+    RemoteNotAllowed,
 };
+
+/// Where a connection came from. Everything a remote session's programs
+/// send arrives over its `gw-agent` trunk (`Server.servePreconnected`),
+/// and the remote box is a weaker boundary than this one: whoever can
+/// reach `gw-agent`'s socket there, root included, can speak for it. A
+/// remote connection is refused what would reach past the window into
+/// this machine (`Dispatcher.Access.local`, and the checks in
+/// `start_remote`, `stop_remote` and `get_clipboard`), the way plain
+/// `ssh` gives its far side no way back in.
+pub const Origin = union(enum) {
+    local,
+    /// The remote session's id in the host's registry, 0 for the
+    /// `glyphwire --ssh` session that owns the whole window.
+    remote: u64,
+};
+
+/// Whether `dest` can go on an `ssh` command line as the destination and
+/// nothing else: not empty, not starting with `-` (`ssh` would take
+/// `-oProxyCommand=...` as an option and run it), and no whitespace or
+/// control characters, which no host name or `~/.ssh/config` alias has.
+/// Checked for every caller: a local typo shouldn't become an option
+/// either.
+pub fn validRemoteDest(dest: []const u8) bool {
+    if (dest.len == 0 or dest[0] == '-') return false;
+    for (dest) |c| {
+        if (c <= ' ' or c == 0x7f) return false;
+    }
+    return true;
+}
 
 const Envelope = codec.Envelope;
 
@@ -649,7 +688,9 @@ pub const RemoteStarter = struct {
     ctx: ?*anyopaque,
     /// Starts a session to `dest` whose remote clients land in `pane`, on
     /// its base context `context`. Returns the session id `stop_remote`
-    /// and the `remote_exit` notification use.
+    /// and the `remote_exit` notification use. `origin` is the requesting
+    /// connection's: a session asked for from inside another one (nested
+    /// `gwssh`) waits for the user to allow it on this machine first.
     start_fn: *const fn (
         ctx: ?*anyopaque,
         dest: []const u8,
@@ -657,9 +698,11 @@ pub const RemoteStarter = struct {
         remote_command: ?[]const u8,
         pane: core.PaneHandle,
         context: core.ContextHandle,
+        origin: Origin,
     ) anyerror!u64,
-    /// Tears a session down. A no-op for one that has already ended.
-    stop_fn: *const fn (ctx: ?*anyopaque, session: u64) void,
+    /// Tears a session down. A no-op for one that has already ended, and,
+    /// when `only_pane` is set, for one seated in any other pane.
+    stop_fn: *const fn (ctx: ?*anyopaque, session: u64, only_pane: ?core.PaneHandle) void,
     /// Tears down every session seated in `pane` -- what `destroy_pane`
     /// needs, since a remote session outlives the pane's own program.
     stop_for_pane_fn: *const fn (ctx: ?*anyopaque, pane: core.PaneHandle) void,
@@ -671,12 +714,13 @@ pub const RemoteStarter = struct {
         remote_command: ?[]const u8,
         pane: core.PaneHandle,
         context: core.ContextHandle,
+        origin: Origin,
     ) anyerror!u64 {
-        return self.start_fn(self.ctx, dest, ssh_args, remote_command, pane, context);
+        return self.start_fn(self.ctx, dest, ssh_args, remote_command, pane, context, origin);
     }
 
-    pub fn stop(self: *const RemoteStarter, session: u64) void {
-        self.stop_fn(self.ctx, session);
+    pub fn stop(self: *const RemoteStarter, session: u64, only_pane: ?core.PaneHandle) void {
+        self.stop_fn(self.ctx, session, only_pane);
     }
 
     pub fn stopForPane(self: *const RemoteStarter, pane: core.PaneHandle) void {
@@ -900,6 +944,10 @@ pub const Dispatcher = struct {
     /// How `start_remote` brings up a remote session, or null on a server
     /// that can't (see `RemoteStarter`). Injected by `Server`.
     remote_starter: ?*const RemoteStarter = null,
+    /// Whether this connection came over a remote session's trunk (see
+    /// `Origin`). Set by `Server.servePreconnected`; an in-process caller
+    /// is local.
+    origin: Origin = .local,
     /// The encoding this connection's messages arrive in and its responses
     /// go out in (see `wire.Format`). JSON until the server learns
     /// otherwise from the connection's first bytes.
@@ -1099,6 +1147,11 @@ pub const Dispatcher = struct {
         /// has focus. The host's own input comes in-process and never
         /// passes through here.
         manager,
+        /// Needs nothing more than `open`, but only from this machine:
+        /// `RemoteNotAllowed` over a remote session's trunk (`Origin`).
+        /// The window-manager role, since it unlocks `spawn_in_pane` and
+        /// synthetic input; a gmux has to run here to manage the window.
+        local,
     };
 
     pub const CatalogEntry = struct {
@@ -1171,8 +1224,8 @@ pub const Dispatcher = struct {
         .{ "set_caret_visible", notification(.context, handleSetCaretVisible) },
         .{ "set_caret_shape", notification(.context, handleSetCaretShape) },
         .{ "set_key_repeat", notification(.context, handleSetKeyRepeat) },
-        .{ "request_role", request(.open, handleRequestRole) },
-        .{ "join_role", notification(.open, handleJoinRole) },
+        .{ "request_role", request(.local, handleRequestRole) },
+        .{ "join_role", notification(.local, handleJoinRole) },
         .{ "attach_pane", notification(.manager, handleAttachPane) },
         .{ "create_pane", request(.manager, handleCreatePane) },
         .{ "destroy_pane", notification(.manager, handleDestroyPane) },
@@ -1265,6 +1318,7 @@ pub const Dispatcher = struct {
             .manager => if (self.conn_id != null) {
                 _ = try self.requireManager();
             },
+            .local => if (self.origin != .local) return DispatchError.RemoteNotAllowed,
         }
         const result = try entry.run(self, alloc, envelope);
         // A notification sent with an `id` still runs, but is never
@@ -2429,14 +2483,24 @@ pub const Dispatcher = struct {
     /// pane and comes back the moment the session ends -- the shell that
     /// ran `gwssh` is still sitting there, the way it sits behind `ssh` in
     /// an ordinary terminal.
+    ///
+    /// From a remote session (nested `gwssh`) the `ssh` still runs on
+    /// *this* machine, with its keys and config, so the far side gets only
+    /// a bare `dest`: `ssh_args` and `remote_command` are exactly what it
+    /// would use to run a command here (`-oProxyCommand=...`), and are
+    /// refused with `RemoteNotAllowed`. The host then asks the user before
+    /// connecting (`RemoteStarter.start`'s `origin`).
     fn handleStartRemote(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const starter = self.remote_starter orelse return DispatchError.RemoteUnsupported;
         const parsed = try codec.parseParams(protocol.StartRemoteParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         if (p.dest.len == 0) return DispatchError.RemoteStartFailed;
+        if (!validRemoteDest(p.dest)) return DispatchError.InvalidRemoteDest;
+        if (self.origin != .local and (p.ssh_args.len != 0 or p.remote_command != null))
+            return DispatchError.RemoteNotAllowed;
 
-        const session = starter.start(p.dest, p.ssh_args, p.remote_command, self.active_pane, self.active_ctx) catch
+        const session = starter.start(p.dest, p.ssh_args, p.remote_command, self.active_pane, self.active_ctx, self.origin) catch
             return DispatchError.RemoteStartFailed;
         return self.reply(alloc, req, protocol.StartRemoteResult{ .session = session });
     }
@@ -2444,11 +2508,15 @@ pub const Dispatcher = struct {
     /// `stop_remote`: ends a session `start_remote` returned. Deliberately
     /// forgiving about an unknown id -- the caller is racing the
     /// `remote_exit` notification every time it cancels one.
+    ///
+    /// A remote connection may only end a session seated in its own pane:
+    /// a nested `gwssh`'s Ctrl-C, not some other pane's session.
     fn handleStopRemote(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const starter = self.remote_starter orelse return DispatchError.RemoteUnsupported;
         const parsed = try codec.parseParams(protocol.StopRemoteParams, alloc, req.params);
         defer parsed.deinit();
-        starter.stop(parsed.value.session);
+        const only_pane: ?core.PaneHandle = if (self.origin == .local) null else self.active_pane;
+        starter.stop(parsed.value.session, only_pane);
         return .{};
     }
 
@@ -4205,6 +4273,12 @@ pub const Dispatcher = struct {
 
     fn handleGetClipboard(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
+        // On for remote programs by default: remote zoe's `p` and
+        // salacommander's paste read it. A host that would rather not let
+        // the remote box see this machine's clipboard turns
+        // `remote_clipboard_read` off. Writing it (`set_clipboard`) stays
+        // open either way, as OSC 52 writes are in a plain terminal.
+        if (self.origin != .local and !session.remote_clipboard_read) return DispatchError.RemoteNotAllowed;
         return self.reply(alloc, req, protocol.ClipboardResult{
             .text = session.clipboardText(),
             .files = session.clipboardFiles(),

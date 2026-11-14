@@ -265,6 +265,12 @@ pub const HostConfig = struct {
     /// `fullscreen = true`: the window opens fullscreen. `fullscreen_key`
     /// toggles from there either way.
     start_fullscreen: bool = false,
+    /// `remote_clipboard_read`: whether programs in a remote session
+    /// (`gwssh`, `glyphwire --ssh`) may read this machine's clipboard
+    /// (`get_clipboard`). On by default so remote zoe and salacommander
+    /// can paste; `false` keeps the clipboard from the remote box, and the
+    /// host's own paste key still sends text as typed input.
+    remote_clipboard_read: bool = true,
     /// `pane_scopes`: run each pane's program in a systemd user scope of
     /// its own where the host can (`host/pane_scope.zig`). On by
     /// default; `false` starts them inside the host's own unit as before.

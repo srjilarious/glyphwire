@@ -2821,6 +2821,9 @@ pub const RemoteExitEvent = struct {
     /// False when the session never came up at all -- see
     /// `protocol.RemoteExitParams.started`.
     started: bool,
+    /// The user declined a nested session when the host asked -- see
+    /// `protocol.RemoteExitParams.refused`.
+    refused: bool = false,
 };
 
 /// A `layout` notification: every pane whose bounds changed after the
@@ -3586,6 +3589,7 @@ pub const InputListener = struct {
                     .session = p.value.session,
                     .status = p.value.status,
                     .started = p.value.started,
+                    .refused = p.value.refused,
                 } });
             },
             .resize => {

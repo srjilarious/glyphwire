@@ -24,6 +24,7 @@ const redraw_mod = @import("redraw.zig");
 const profiler_mod = @import("profiler.zig");
 const switcher_mod = @import("switcher.zig");
 const theme_switcher_mod = @import("theme_switcher.zig");
+const remote_confirm_mod = @import("remote_confirm.zig");
 const window_title_mod = @import("window_title.zig");
 const drag_out_mod = @import("drag_out.zig");
 const closing_mod = @import("closing.zig");
@@ -196,6 +197,9 @@ pub const App = struct {
     /// Super+F10's theme switcher. Chord and theme list set by `main`
     /// after `init`.
     theme_switcher: theme_switcher_mod.ThemeSwitcher,
+    /// Asks the user whether a remote session may open `ssh` from this
+    /// machine. Its queue is set by `main` after `init`.
+    remote_confirm: remote_confirm_mod.RemoteConfirm,
     /// The chord that toggles fullscreen (`host.conf.lua`'s
     /// `fullscreen_key`, Super+F11 by default), or null when turned off.
     /// Set by `main` after `init`.
@@ -265,6 +269,7 @@ pub const App = struct {
             .panes = .{ .app = undefined },
             .switcher = .{ .app = undefined },
             .theme_switcher = .{ .app = undefined },
+            .remote_confirm = .{ .app = undefined },
             .closing = .{ .app = undefined },
             .window_sizing = .{
                 .app = undefined,
@@ -294,6 +299,7 @@ pub const App = struct {
         app.panes.app = app;
         app.switcher.app = app;
         app.theme_switcher.app = app;
+        app.remote_confirm.app = app;
         app.closing.app = app;
         app.window_sizing.app = app;
         app.renderer.app = app;
@@ -545,11 +551,20 @@ pub const App = struct {
         return need;
     }
 
-    /// Runs the host's two modal dialogs for this frame. The open one, if
+    /// Runs the host's modal dialogs for this frame. The open one, if
     /// any, has every key -- the other's chord included, so they never
     /// stack. Otherwise each looks for its own chord. Returns whether
     /// this frame's presses were a dialog's.
+    ///
+    /// A remote session's question (`remote_confirm`) comes first: it
+    /// opens on its own, not on a chord, and waits for an answer whatever
+    /// else is up.
     fn handleModalKeys(self: *App, eng: *Engine) bool {
+        if (self.remote_confirm.handleKeys(eng)) {
+            self.switcher.consumed = false;
+            self.theme_switcher.consumed = false;
+            return true;
+        }
         if (self.theme_switcher.open) {
             self.switcher.consumed = false;
             return self.theme_switcher.handleKeys(eng);
@@ -576,12 +591,12 @@ pub const App = struct {
     /// Whether a modal dialog took this frame's key presses (see
     /// `Switcher.consumed`).
     pub fn modalConsumed(self: *const App) bool {
-        return self.switcher.consumed or self.theme_switcher.consumed;
+        return self.remote_confirm.consumed or self.switcher.consumed or self.theme_switcher.consumed;
     }
 
     /// Whether a modal dialog is open.
     pub fn modalOpen(self: *const App) bool {
-        return self.switcher.open or self.theme_switcher.open;
+        return self.remote_confirm.open() or self.switcher.open or self.theme_switcher.open;
     }
 
     /// Mirrors the OS window's keyboard focus onto the caret and puts
@@ -694,6 +709,7 @@ pub const App = struct {
         wait = softMin(wait, input_mod.repeatTimeoutMs(eng));
         wait = softMin(wait, self.drag_out.idleTimeoutMs());
         wait = softMin(wait, self.pane_focus.idleTimeoutMs(self.panes.hasPaneBands()));
+        wait = softMin(wait, self.remote_confirm.idleTimeoutMs());
         wait = softMin(wait, self.closing.idleTimeoutMs());
         // A child at EOF but not yet reaped: nothing else will wake the
         // loop to find out how it died (`PaneProcs.reap_pending`).

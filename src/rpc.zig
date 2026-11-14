@@ -205,12 +205,8 @@ pub fn paneFocusNotification(alloc: std.mem.Allocator, pane: core.PaneHandle) ![
 /// the `remote` stream rather than addressed to the connection that asked
 /// for it: a program's drawing `Client` and its `InputListener` are two
 /// separate connections, and it is the listener that waits for this.
-pub fn remoteExitNotification(alloc: std.mem.Allocator, session: u64, status: i64, started: bool) ![]u8 {
-    return notification(alloc, "remote_exit", protocol.RemoteExitParams{
-        .session = session,
-        .status = status,
-        .started = started,
-    });
+pub fn remoteExitNotification(alloc: std.mem.Allocator, params: protocol.RemoteExitParams) ![]u8 {
+    return notification(alloc, "remote_exit", params);
 }
 
 /// `focus` -- the host window gained or lost the keyboard.

@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.31.0.
+This page covers `glyphwire` 0.32.0.
 
 ![glyphwire-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -221,6 +221,7 @@ Every option, grouped:
 | `wheel_lines`, `alt_wheel_lines` | `3`, `"page"` | One wheel tick, and one with Alt held: lines, or `"page"` / `"0.5 page"` |
 | `default_program` | unset (the shell) | What a new window runs, e.g. `"gmux"`; see [above](#starting-in-gmux-or-anything-else) |
 | `pane_scopes` | `true` | Run each pane's program in its own systemd user scope; see [above](#panes-memory-and-closing) |
+| `remote_clipboard_read` | `true` | Let programs in a remote session (`gwssh`, `glyphwire --ssh`) read this machine's clipboard; see [gw-shell's Remote shells](gw-shell.md#remote-shells) |
 | `icon_theme` | `"oxygen"` | File-type icons: `"oxygen"`, `"material"`, `"papirus"` |
 | `profile`, `profile_hud`, ... | `false` | A frame-timing profiler for measuring the renderer (Ctrl+Alt+Shift+P shows its HUD) |
 

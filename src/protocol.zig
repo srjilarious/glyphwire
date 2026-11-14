@@ -340,7 +340,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.23.0";
+pub const protocol_version = "0.24.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -1858,6 +1858,10 @@ pub const RemoteExitParams = struct {
     /// code through, so a failure and a remote shell exiting with the same
     /// number are indistinguishable from the status.
     started: bool = true,
+    /// The session was asked for from inside a remote one (nested
+    /// `gwssh`) and the user said no when the host asked whether to
+    /// connect. `started` is false too; no `ssh` ever ran.
+    refused: bool = false,
 };
 
 /// `shutdown` params: the host window is closing and this connection

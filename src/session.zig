@@ -459,6 +459,11 @@ pub const Session = struct {
     /// the serial it last pushed to the OS to know when to push again,
     /// without diffing the bytes every frame.
     clipboard_serial: u64 = 0,
+    /// Whether programs in a remote session may read the clipboard
+    /// (`get_clipboard` over a trunk; see `dispatch.Origin`).
+    /// glyphwire-host sets it from `host.conf.lua`'s
+    /// `remote_clipboard_read` before serving.
+    remote_clipboard_read: bool = true,
 
     /// Wraps an already-created root context as the root pane's base. The
     /// caller keeps ownership of `root`'s memory and stays responsible for

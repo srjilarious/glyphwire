@@ -358,9 +358,8 @@ pub fn doGwssh(self: *Prompt, args: []const []const u8) !u8 {
     };
 
     const session = self.client.startRemote(spec.dest, spec.ssh_args, self.remoteAgentCommand(spec)) catch |err| {
-        var buf: [160]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "gwssh: {s}: {t}", .{ spec.dest, err }) catch "gwssh: could not start remote session";
-        try self.client.writeText(msg, .{ .fg = err_color });
+        var buf: [320]u8 = undefined;
+        try self.client.writeText(startRemoteErrorText(&buf, spec.dest, err), .{ .fg = err_color });
         return 1;
     };
 
@@ -371,7 +370,11 @@ pub fn doGwssh(self: *Prompt, args: []const []const u8) !u8 {
     // caller's prompt redraw picks up from wherever that ended, like
     // returning from any foreground program.
     self.applyPendingResize(false) catch {};
-    if (!outcome.started) try self.reportRemoteFailure(spec, outcome.status);
+    if (outcome.refused) {
+        var buf: [160]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "gwssh: {s}: not allowed from the window", .{spec.dest}) catch "gwssh: not allowed from the window";
+        try self.client.writeText(msg, .{ .fg = err_color });
+    } else if (!outcome.started) try self.reportRemoteFailure(spec, outcome.status);
     self.last_status = outcome.status;
     self.have_status = true;
     return outcome.status;
@@ -386,10 +389,31 @@ pub fn doGwssh(self: *Prompt, args: []const []const u8) !u8 {
 /// tree's `zig-out/bin`, which a non-login `ssh -T` session's minimal
 /// `PATH` never holds. Setting it once beats retyping
 /// `--remote-command` on every connection.
+///
+/// Not read inside a remote session (`$GLYPHWIRE_REMOTE` set): there the
+/// host refuses any far-side command (`RemoteNotAllowed`), and a variable
+/// set for that box's own use shouldn't make every nested `gwssh` fail.
+/// An explicit `--remote-command` is still passed on, and refused.
 pub fn remoteAgentCommand(self: *Prompt, spec: remotecmd.Spec) ?[]const u8 {
     if (spec.remote_command) |cmd| return cmd;
+    if (self.env.get("GLYPHWIRE_REMOTE") != null) return null;
     const from_env = self.env.get("GLYPHWIRE_REMOTE_COMMAND") orelse return null;
     return if (from_env.len == 0) null else from_env;
+}
+
+/// What `gwssh` says when the host refuses `start_remote` outright. The
+/// two refusals a user can do something about get a sentence; anything
+/// else is its name.
+pub fn startRemoteErrorText(buf: []u8, dest: []const u8, err: anyerror) []const u8 {
+    const name: []const u8 = if (err == error.RemoteError) glyphwire.client.lastRemoteError().name() else @errorName(err);
+    const fallback = "gwssh: could not start remote session";
+    if (std.mem.eql(u8, name, "RemoteNotAllowed")) {
+        return std.fmt.bufPrint(buf, "gwssh: {s}: from inside a remote session only a plain destination can be given; ssh options and --remote-command stay on the window's machine (put them in its ~/.ssh/config)", .{dest}) catch fallback;
+    }
+    if (std.mem.eql(u8, name, "InvalidRemoteDest")) {
+        return std.fmt.bufPrint(buf, "gwssh: '{s}' is not a destination ssh can take (it starts with '-' or has spaces)", .{dest}) catch fallback;
+    }
+    return std.fmt.bufPrint(buf, "gwssh: {s}: {s}", .{ dest, name }) catch fallback;
 }
 
 /// Says why a session that never connected didn't, in the pane.
@@ -444,6 +468,9 @@ pub const RemoteOutcome = struct {
     /// thing that distinguishes that from a remote shell exiting with
     /// the same status. See `protocol.RemoteExitParams.started`.
     started: bool,
+    /// The user said no in the window when a nested session asked to
+    /// connect. See `protocol.RemoteExitParams.refused`.
+    refused: bool = false,
 };
 
 pub fn waitOutRemote(self: *Prompt, listener: *glyphwire.InputListener, session: u64) RemoteOutcome {
@@ -460,6 +487,7 @@ pub fn waitOutRemote(self: *Prompt, listener: *glyphwire.InputListener, session:
                 .remote_exit => |rev| if (rev.session == session) return .{
                     .status = std.math.cast(u8, rev.status) orelse 1,
                     .started = rev.started,
+                    .refused = rev.refused,
                 },
                 else => self.noteOffPromptEvent(any_ev),
             }

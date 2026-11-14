@@ -45,6 +45,7 @@
 const std = @import("std");
 const glyphwire = @import("glyphwire");
 const mux = glyphwire.mux;
+const confirm_queue = @import("confirm_queue.zig");
 
 /// Spawns `func` on a detached thread, swallowing a spawn failure (a
 /// missing helper thread only degrades logging or reconnection tidiness,
@@ -100,6 +101,12 @@ pub const Options = struct {
     /// are let in by `Server.servePreconnected`.
     pane: glyphwire.PaneHandle = glyphwire.root_pane_handle,
     grant: glyphwire.ContextGrant,
+    /// Set when the session was asked for from inside another remote
+    /// session (nested `gwssh`): that session's destination, named in the
+    /// question the user answers before any `ssh` runs (`Remote.run`).
+    /// The far side only names a host; `ssh` runs here, with this
+    /// machine's keys, so nothing happens until the user says so.
+    ask_from: ?[]const u8 = null,
 };
 
 /// Everything a `Remote` needs that outlives the request that asked for
@@ -129,6 +136,7 @@ const OwnedOptions = struct {
                 .host_sock = try a.dupe(u8, src.host_sock),
                 .pane = src.pane,
                 .grant = src.grant,
+                .ask_from = if (src.ask_from) |f| try a.dupe(u8, f) else null,
             },
         };
     }
@@ -175,6 +183,14 @@ pub const Remote = struct {
     /// `started`, which is the only way the shell can tell a connection
     /// that failed from a remote shell that exited with the same number.
     came_up: std.atomic.Value(bool) = .init(false),
+    /// Set by `stop`. A session still waiting on the user's answer
+    /// (`opts.ask_from`) has no `ssh` to signal yet; this is what ends
+    /// that wait instead.
+    stop_requested: std.atomic.Value(bool) = .init(false),
+    /// The user said no to a nested session (`opts.ask_from`). Reported
+    /// as `remote_exit`'s `refused`. Written before `finish`, read in it,
+    /// both on the session's own thread.
+    refused: bool = false,
 
     trunk_read_buf: [64 * 1024]u8 = undefined,
     trunk_write_buf: [64 * 1024]u8 = undefined,
@@ -242,12 +258,32 @@ pub const Remote = struct {
 
     /// The session, start to finish, on its own thread.
     fn run(self: *Remote) void {
+        if (self.opts.ask_from) |from| {
+            if (!self.askUser(from)) {
+                self.refused = true;
+                self.finish();
+                return;
+            }
+        }
         self.bringUp() catch {
             self.finish();
             return;
         };
         demuxLoop(self);
         self.finish();
+    }
+
+    /// Asks the user, in a host dialog, whether `from` may open this
+    /// session from here, and blocks until they answer or the session is
+    /// stopped. No dialog to ask in means no.
+    fn askUser(self: *Remote, from: []const u8) bool {
+        const owner = self.owner orelse return false;
+        const queue = owner.confirms orelse return false;
+        var entry = confirm_queue.Entry.init(self.opts.pane, from, self.opts.dest);
+        std.log.info("glyphwire: {s} asks to open ssh to {s}; asking the user", .{ from, self.opts.dest });
+        const allowed = queue.ask(&entry, &self.stop_requested);
+        std.log.info("glyphwire: ssh to {s} from {s} {s}", .{ self.opts.dest, from, if (allowed) "allowed" else "refused" });
+        return allowed;
     }
 
     /// Spawns the askpass responder, then `ssh`, then blocks until the
@@ -258,6 +294,13 @@ pub const Remote = struct {
         const alloc = self.alloc;
         const io = self.io;
         const opts = self.opts;
+
+        // `start_remote` already refused these; this also covers
+        // `glyphwire --ssh`, whose `dest` comes from the command line.
+        if (!glyphwire.validRemoteDest(opts.dest)) {
+            std.log.err("glyphwire: refusing ssh destination '{s}': a leading '-', whitespace or control characters", .{opts.dest});
+            return error.InvalidRemoteDest;
+        }
 
         try self.startAskpassResponder(self.environ);
 
@@ -332,6 +375,7 @@ pub const Remote = struct {
     /// with the reaper: once the reaper has seen `wait` return, the pid is
     /// no longer ours to signal and this does nothing.
     pub fn stop(self: *Remote) void {
+        self.stop_requested.store(true, .release);
         if (self.ssh_reaped.load(.monotonic)) return;
         if (self.ssh_pid == 0) return;
         std.posix.kill(self.ssh_pid, .TERM) catch {};
@@ -437,6 +481,14 @@ pub const Remotes = struct {
     mutex: std.Io.Mutex = .init,
     sessions: std.AutoHashMapUnmanaged(u64, *Remote) = .empty,
     next_id: u64 = 1,
+    /// Where a nested session's question goes (`Options.ask_from`), the
+    /// queue `App.remote_confirm` shows. Null refuses every nested
+    /// session. Set by `main`.
+    confirms: ?*confirm_queue.Queue = null,
+    /// The `glyphwire --ssh` destination, for naming that session (id 0,
+    /// never in `sessions`) when a nested request comes from it. Set by
+    /// `main`; borrowed for the process lifetime.
+    window_dest: []const u8 = "",
 
     pub fn init(
         alloc: std.mem.Allocator,
@@ -485,14 +537,15 @@ pub const Remotes = struct {
         remote_command: ?[]const u8,
         pane: glyphwire.PaneHandle,
         context: glyphwire.ContextHandle,
+        origin: glyphwire.Origin,
     ) anyerror!u64 {
         const self: *Remotes = @ptrCast(@alignCast(ctx.?));
-        return self.start(dest, ssh_args, remote_command, pane, context);
+        return self.start(dest, ssh_args, remote_command, pane, context, origin);
     }
 
-    fn stopThunk(ctx: ?*anyopaque, session: u64) void {
+    fn stopThunk(ctx: ?*anyopaque, session: u64, only_pane: ?glyphwire.PaneHandle) void {
         const self: *Remotes = @ptrCast(@alignCast(ctx.?));
-        self.stop(session);
+        self.stop(session, only_pane);
     }
 
     fn stopForPaneThunk(ctx: ?*anyopaque, pane: glyphwire.PaneHandle) void {
@@ -507,7 +560,16 @@ pub const Remotes = struct {
         remote_command: ?[]const u8,
         pane: glyphwire.PaneHandle,
         context: glyphwire.ContextHandle,
+        origin: glyphwire.Origin,
     ) !u64 {
+        // A nested session waits for the user (`Options.ask_from`), and
+        // the question names the session that asked.
+        var from_buf: [96]u8 = undefined;
+        const ask_from: ?[]const u8 = switch (origin) {
+            .local => null,
+            .remote => |from_id| self.sessionName(from_id, &from_buf),
+        };
+
         self.mutex.lockUncancelable(self.io);
         const id = self.next_id;
         self.next_id += 1;
@@ -523,6 +585,7 @@ pub const Remotes = struct {
             .host_sock = self.host_sock,
             .pane = pane,
             .grant = grant,
+            .ask_from = ask_from,
         }, self, id);
 
         // Enrolled before it runs, so the session's own thread can never
@@ -546,11 +609,35 @@ pub const Remotes = struct {
         return id;
     }
 
-    fn stop(self: *Remotes, id: u64) void {
+    /// Stops session `id`, unless `only_pane` is set and it is seated in
+    /// another pane (a remote caller's `stop_remote`).
+    fn stop(self: *Remotes, id: u64, only_pane: ?glyphwire.PaneHandle) void {
         self.mutex.lockUncancelable(self.io);
         const remote = self.sessions.get(id);
         self.mutex.unlock(self.io);
-        if (remote) |r| r.stop();
+        const r = remote orelse return;
+        if (only_pane) |p| {
+            if (r.opts.pane != p) return;
+        }
+        r.stop();
+    }
+
+    /// What to call session `id` in a question: its destination, copied
+    /// into `buf`. Id 0 is the `glyphwire --ssh` window session.
+    fn sessionName(self: *Remotes, id: u64, buf: []u8) []const u8 {
+        const fallback = "A remote session";
+        if (id == 0) {
+            if (self.window_dest.len == 0) return fallback;
+            const n = @min(self.window_dest.len, buf.len);
+            @memcpy(buf[0..n], self.window_dest[0..n]);
+            return buf[0..n];
+        }
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const r = self.sessions.get(id) orelse return fallback;
+        const n = @min(r.opts.dest.len, buf.len);
+        @memcpy(buf[0..n], r.opts.dest[0..n]);
+        return buf[0..n];
     }
 
     fn stopForPane(self: *Remotes, pane: glyphwire.PaneHandle) void {
@@ -569,9 +656,12 @@ pub const Remotes = struct {
         _ = self.sessions.remove(remote.id);
         self.mutex.unlock(self.io);
 
-        const status = remote.exit_status.load(.monotonic);
-        const started = remote.came_up.load(.monotonic);
-        self.server.reportRemoteExit(self.alloc, remote.id, status, started) catch |err| {
+        self.server.reportRemoteExit(self.alloc, .{
+            .session = remote.id,
+            .status = remote.exit_status.load(.monotonic),
+            .started = remote.came_up.load(.monotonic),
+            .refused = remote.refused,
+        }) catch |err| {
             // The shell is parked waiting for this. Nothing here can
             // deliver it now, but its listener also fails when the window
             // goes, so it is not wedged forever.
@@ -643,7 +733,7 @@ fn demuxLoop(self: *Remote) void {
 
 fn serveChannel(self: *Remote, ch: *mux.Channel) void {
     const stream = glyphwire.ConnStream{ .channel = ch };
-    self.server.servePreconnected(self.alloc, stream, self.opts.grant.context) catch |err| {
+    self.server.servePreconnected(self.alloc, stream, self.opts.grant.context, self.id) catch |err| {
         std.log.err("glyphwire: remote connection error: {t}", .{err});
     };
     // Whether or not the demux loop already dropped it from the map, once

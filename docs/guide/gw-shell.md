@@ -8,7 +8,7 @@ like `gw-ls` and `gw-grep` draw tables and outlines into its scrollback
 that stay interactive after they exit. It is configured, and scripted, in
 Lua.
 
-This page covers `gw-shell` 0.17.1.
+This page covers `gw-shell` 0.18.0.
 
 ![gw-shell with the example powerline prompt, a gw-ls listing, git output and a failed command](../images/shell.png)
 
@@ -93,6 +93,19 @@ goes home.
 programs run there (zoe, gw-view, gw-ls) draw in your window exactly as
 they do locally, images included, through
 [gw-agent](tools.md#gw-agent).
+
+What a remote machine can do to yours is held to what `ssh` allows:
+
+- Programs on the remote machine draw in their own pane but can't take
+  over the window. A gmux has to run locally.
+- `gwssh other-host` typed *inside* a remote shell still connects from
+  your machine, with your keys, so the window asks first ("box asks to
+  open ssh from this machine"). Press **y** to allow; **n**, Escape or
+  Enter refuse. Only a plain host name gets through: ssh options and
+  `--remote-command` belong in your own `~/.ssh/config`.
+- Remote programs can read your clipboard so that pasting in a remote
+  zoe works. `remote_clipboard_read = false` in `host.conf.lua` stops
+  that; Ctrl+Shift+V still pastes, as typed input.
 
 ## shell.conf.lua
 

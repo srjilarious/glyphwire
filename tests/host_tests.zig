@@ -1733,3 +1733,98 @@ pub fn paneScopeFindInPathTest(io: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectTrue(std.mem.endsWith(u8, found, "/sh"));
     try testz.expectTrue(pane_scope.findInPath(alloc, io, "/usr/bin:/bin", "no-such-program-glyphwire") == null);
 }
+
+// ─── confirm_queue ────────────────────────────────────────────────────
+
+const confirm_queue = hs.confirm_queue;
+
+/// What `ask` returned, from the asking thread.
+const AskResult = struct {
+    allowed: std.atomic.Value(u8) = .init(0), // 0 waiting, 1 allowed, 2 refused
+};
+
+fn askThread(q: *confirm_queue.Queue, entry: *confirm_queue.Entry, cancel: *std.atomic.Value(bool), out: *AskResult) void {
+    const allowed = q.ask(entry, cancel);
+    out.allowed.store(if (allowed) 1 else 2, .release);
+}
+
+/// Spins until `out` has an answer, at most about a second.
+fn waitAnswer(io: std.Io, out: *AskResult) !u8 {
+    var tries: usize = 0;
+    while (tries < 200) : (tries += 1) {
+        const v = out.allowed.load(.acquire);
+        if (v != 0) return v;
+        std.Io.sleep(io, std.Io.Duration.fromMilliseconds(5), .awake) catch {};
+    }
+    return error.NoAnswer;
+}
+
+/// Spins until the queue shows a question, and returns its copy.
+fn waitFront(io: std.Io, q: *confirm_queue.Queue) !confirm_queue.Entry {
+    var e: confirm_queue.Entry = undefined;
+    var tries: usize = 0;
+    while (tries < 200) : (tries += 1) {
+        if (q.front(&e)) return e;
+        std.Io.sleep(io, std.Io.Duration.fromMilliseconds(5), .awake) catch {};
+    }
+    return error.NoQuestion;
+}
+
+pub fn confirmQueueAnswerReachesTheAskerTest(io: std.Io, _: std.mem.Allocator) !void {
+    var q: confirm_queue.Queue = .{ .io = io, .poll_ms = 5 };
+    var cancel: std.atomic.Value(bool) = .init(false);
+
+    for ([_]bool{ true, false }) |allow| {
+        var entry = confirm_queue.Entry.init(@enumFromInt(3), "box-a", "box-b");
+        var out: AskResult = .{};
+        const t = try std.Thread.spawn(.{}, askThread, .{ &q, &entry, &cancel, &out });
+        const shown = try waitFront(io, &q);
+        try testz.expectEqualStr(shown.fromText(), "box-a");
+        try testz.expectEqualStr(shown.destText(), "box-b");
+        try testz.expectEqual(@intFromEnum(shown.pane), 3);
+        q.answer(shown.id, allow);
+        try testz.expectEqual(try waitAnswer(io, &out), if (allow) @as(u8, 1) else 2);
+        t.join();
+        // Gone from the queue once answered.
+        var e: confirm_queue.Entry = undefined;
+        try testz.expectFalse(q.front(&e));
+    }
+}
+
+/// A session stopped while its question is up stops waiting, refused.
+pub fn confirmQueueCancelRefusesTest(io: std.Io, _: std.mem.Allocator) !void {
+    var q: confirm_queue.Queue = .{ .io = io, .poll_ms = 5 };
+    var cancel: std.atomic.Value(bool) = .init(false);
+    var entry = confirm_queue.Entry.init(@enumFromInt(1), "a", "b");
+    var out: AskResult = .{};
+    const t = try std.Thread.spawn(.{}, askThread, .{ &q, &entry, &cancel, &out });
+    _ = try waitFront(io, &q);
+    cancel.store(true, .release);
+    try testz.expectEqual(try waitAnswer(io, &out), 2);
+    t.join();
+    var e: confirm_queue.Entry = undefined;
+    try testz.expectFalse(q.front(&e));
+}
+
+/// A full queue refuses straight away rather than stacking dialogs.
+pub fn confirmQueueFullRefusesAtOnceTest(io: std.Io, _: std.mem.Allocator) !void {
+    var q: confirm_queue.Queue = .{ .io = io, .poll_ms = 5 };
+    // Fill the slots by hand: entries that never get answered.
+    var held: [confirm_queue.max_pending]confirm_queue.Entry = undefined;
+    for (&held, 0..) |*h, i| {
+        h.* = confirm_queue.Entry.init(@enumFromInt(1), "a", "b");
+        h.id = i + 1;
+        q.slots[i] = h;
+    }
+    q.len = confirm_queue.max_pending;
+    var cancel: std.atomic.Value(bool) = .init(false);
+    var entry = confirm_queue.Entry.init(@enumFromInt(1), "a", "c");
+    try testz.expectFalse(q.ask(&entry, &cancel));
+}
+
+pub fn confirmQueueEntryCutsLongNamesTest(_: std.Io, _: std.mem.Allocator) !void {
+    const long: [300]u8 = @splat('x');
+    const e = confirm_queue.Entry.init(@enumFromInt(1), &long, &long);
+    try testz.expectEqual(e.fromText().len, e.from_buf.len);
+    try testz.expectEqual(e.destText().len, e.dest_buf.len);
+}

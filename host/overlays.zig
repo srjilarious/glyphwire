@@ -152,7 +152,7 @@ pub fn drawLayerDividers(self: *Renderer, eng: *Engine, ctx_handle: glyphwire.Co
 /// order: textured quads (shadow, then frame), then flat fills (title
 /// bar, selection), then text.
 pub fn drawListDialog(self: *Renderer, eng: *Engine) void {
-    const view = self.app.switcher.view() orelse self.app.theme_switcher.view() orelse return;
+    const view = self.app.remote_confirm.view() orelse self.app.switcher.view() orelse self.app.theme_switcher.view() orelse return;
 
     const server = self.app.server;
     const session_lock = server.lockSession();

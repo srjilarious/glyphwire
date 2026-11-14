@@ -495,8 +495,8 @@ pub fn requestContextSplit(self: *Server, alloc: std.mem.Allocator, pane: core.P
 /// the requesting program's `InputListener`, a different connection
 /// from the `Client` that sent `start_remote`, so the session id in the
 /// body is what pairs the two up.
-pub fn reportRemoteExit(self: *Server, alloc: std.mem.Allocator, session: u64, status: i64, started: bool) !void {
-    const body = try rpc.remoteExitNotification(alloc, session, status, started);
+pub fn reportRemoteExit(self: *Server, alloc: std.mem.Allocator, params: protocol.RemoteExitParams) !void {
+    const body = try rpc.remoteExitNotification(alloc, params);
     defer alloc.free(body);
     self.broadcast(null, .remote_exit, body);
 }

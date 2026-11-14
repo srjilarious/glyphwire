@@ -16,6 +16,7 @@ const geometry = @import("geometry.zig");
 const icons = @import("icons.zig");
 const system_font = @import("system_font.zig");
 const remote_mod = @import("remote.zig");
+const confirm_queue = @import("confirm_queue.zig");
 const build_info = @import("build_info");
 
 pub const panic = host_eng.system.panic;
@@ -477,7 +478,15 @@ pub fn main(init: std.process.Init) !void {
     const agent_path = try resolveSibling(arena, io, init.environ_map, "gw-agent");
     var remotes = remote_mod.Remotes.init(alloc, io, &srv, socket_path, agent_path, init.environ_map);
     defer remotes.deinit();
+    // A session asked for from inside another (nested `gwssh`) waits on
+    // the user's answer in a host dialog (`remote_confirm.zig`).
+    var confirms: confirm_queue.Queue = .{ .io = io, .server = &srv };
+    remotes.confirms = &confirms;
+    remotes.window_dest = ssh_dest orelse "";
     srv.setRemoteStarter(remotes.starter());
+    // Read by `get_clipboard` from remote programs; set before anything
+    // can connect.
+    srv.session.remote_clipboard_read = host_cfg.remote_clipboard_read;
 
     if (ssh_dest) |dest| {
         // `--ssh`: no local gw-shell. The remote agent's clients drive
@@ -594,6 +603,7 @@ pub fn main(init: std.process.Init) !void {
     try app.theme_switcher.setThemes(arena, shared_themes.customs);
 
     app.pane_procs = &pane_procs;
+    app.remote_confirm.queue = &confirms;
     app.scopes = scopes;
     app.root_signal = &root_signal;
     app.shutdown_sent = &shutdown_sent;

@@ -594,7 +594,7 @@ pub const Server = struct {
     }
 
     fn serveConnectionThread(self: *Server, alloc: std.mem.Allocator, stream: ConnStream, ct: *ConnThread) void {
-        self.serveConnection(alloc, stream, null) catch |err| {
+        self.serveConnection(alloc, stream, null, .local) catch |err| {
             std.log.err("glyphwire connection error: {t}", .{err});
         };
         // Last: past this the thread touches nothing of ours, so the
@@ -612,8 +612,14 @@ pub const Server = struct {
     /// session was seated on. The user let the session in by logging in
     /// over `ssh`; making every remote program also carry the context's
     /// token would only put that secret on a machine that doesn't need it.
-    pub fn servePreconnected(self: *Server, alloc: std.mem.Allocator, stream: ConnStream, grant: core.ContextHandle) !void {
-        try self.serveConnection(alloc, stream, grant);
+    ///
+    /// Granted the context, but not this machine: the connection is
+    /// marked as coming from remote session `session` (`dispatch.Origin`),
+    /// which keeps it from the window-manager role, from running `ssh`
+    /// with options of its choosing, and from the other things only a
+    /// local program may do.
+    pub fn servePreconnected(self: *Server, alloc: std.mem.Allocator, stream: ConnStream, grant: core.ContextHandle, session: u64) !void {
+        try self.serveConnection(alloc, stream, grant, .{ .remote = session });
     }
 
     /// Accepts and serves exactly one connection to completion, on the
@@ -624,10 +630,10 @@ pub const Server = struct {
     /// driving two `acceptOne` calls on two threads.
     pub fn acceptOne(self: *Server, alloc: std.mem.Allocator) !void {
         const stream = try self.listener.accept(self.io);
-        try self.serveConnection(alloc, ConnStream{ .net = stream }, null);
+        try self.serveConnection(alloc, ConnStream{ .net = stream }, null, .local);
     }
 
-    fn serveConnection(self: *Server, alloc: std.mem.Allocator, stream_in: ConnStream, grant: ?core.ContextHandle) !void {
+    fn serveConnection(self: *Server, alloc: std.mem.Allocator, stream_in: ConnStream, grant: ?core.ContextHandle, origin: dispatch.Origin) !void {
         var stream = stream_in;
         defer stream.close(self.io);
 
@@ -656,6 +662,7 @@ pub const Server = struct {
             const sp: ?*const dispatch.PaneSpawner = if (self.pane_spawner) |*s| s else null;
             const rs: ?*const dispatch.RemoteStarter = if (self.remote_starter) |*s| s else null;
             var d = dispatch.Dispatcher.initForConnection(&self.session, conn.id, sp, rs);
+            d.origin = origin;
             if (grant) |g| {
                 try self.session.addContextMember(g, conn.id);
                 d.ctx = self.session.contextPtr(g).?;

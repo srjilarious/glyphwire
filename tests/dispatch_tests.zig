@@ -4941,6 +4941,9 @@ const FakeRemotes = struct {
     last_ctx: glyphwire.ContextHandle = @enumFromInt(0),
     last_ssh_args: usize = 0,
     last_remote_command_given: bool = false,
+    last_origin: dispatch.Origin = .local,
+    /// `stop_fn`'s `only_pane`, from the last stop.
+    stop_only_pane: ?glyphwire.PaneHandle = null,
     fail: bool = false,
 
     fn starter(self: *FakeRemotes) dispatch.RemoteStarter {
@@ -4963,9 +4966,11 @@ const FakeRemotes = struct {
         remote_command: ?[]const u8,
         pane: glyphwire.PaneHandle,
         context: glyphwire.ContextHandle,
+        origin: dispatch.Origin,
     ) anyerror!u64 {
         const self: *FakeRemotes = @ptrCast(@alignCast(ctx.?));
         if (self.fail) return error.RemoteStartFailed;
+        self.last_origin = origin;
         self.started += 1;
         self.last_dest_len = @min(d.len, self.last_dest.len);
         @memcpy(self.last_dest[0..self.last_dest_len], d[0..self.last_dest_len]);
@@ -4976,9 +4981,10 @@ const FakeRemotes = struct {
         return 42;
     }
 
-    fn stopFn(ctx: ?*anyopaque, session: u64) void {
+    fn stopFn(ctx: ?*anyopaque, session: u64, only_pane: ?glyphwire.PaneHandle) void {
         const self: *FakeRemotes = @ptrCast(@alignCast(ctx.?));
         self.stopped = session;
+        self.stop_only_pane = only_pane;
     }
 
     fn stopForPaneFn(ctx: ?*anyopaque, pane: glyphwire.PaneHandle) void {
@@ -5077,6 +5083,191 @@ pub fn startRemoteWithoutAStarterIsUnsupportedTest(io: std.Io, alloc: std.mem.Al
     try testz.expectError(d.handle(alloc,
         \\{"jsonrpc":"2.0","method":"stop_remote","params":{"session":1}}
     ), error.RemoteUnsupported);
+}
+
+// ─── Remote origin (review S1) ──────────────────────────────────────────
+
+/// A connection that came over a remote session's trunk, attached to the
+/// focused context the way `servePreconnected` grants it.
+fn remoteConnection(session: *glyphwire.Session, cid: glyphwire.ConnId) !dispatch.Dispatcher {
+    var d = try helpers.attachedConnection(session, cid);
+    d.origin = .{ .remote = 7 };
+    return d;
+}
+
+/// Every catalog row only this machine may send refuses a remote
+/// connection, and the list holds the rows S1 named, so the test can't
+/// pass by the list going empty.
+pub fn remoteConnectionIsRefusedEveryLocalRowTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    var local_rows: usize = 0;
+    var saw_request_role = false;
+    var saw_join_role = false;
+    for (dispatch.Dispatcher.methodNames()) |name| {
+        const entry = dispatch.Dispatcher.catalogEntry(name).?;
+        if (entry.access != .local) continue;
+        local_rows += 1;
+        if (std.mem.eql(u8, name, "request_role")) saw_request_role = true;
+        if (std.mem.eql(u8, name, "join_role")) saw_join_role = true;
+
+        var remote = try remoteConnection(&session, 5);
+        const msg = try std.fmt.allocPrint(alloc,
+            \\{{"jsonrpc":"2.0","id":1,"method":"{s}","params":{{"role":"window_manager"}}}}
+        , .{name});
+        defer alloc.free(msg);
+        if (remote.handle(alloc, msg)) |res| {
+            if (res.response) |r| alloc.free(r);
+            std.log.err("`{s}` let a remote connection through", .{name});
+            return error.TestUnexpectedResult;
+        } else |err| try testz.expectEqual(err, error.RemoteNotAllowed);
+    }
+    try testz.expectTrue(saw_request_role);
+    try testz.expectTrue(saw_join_role);
+    try testz.expectEqual(local_rows, 2);
+}
+
+/// The same role request from this machine is not refused for its origin:
+/// it gets the role.
+pub fn localConnectionStillTakesTheManagerRoleTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    var local = try helpers.attachedConnection(&session, 5);
+    const res = try local.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"request_role","params":{"role":"window_manager"}}
+    );
+    defer if (res.response) |r| alloc.free(r);
+    try testz.expectTrue(session.isManager(5));
+}
+
+pub fn remoteStartRemoteRefusesSshArgsAndRemoteCommandTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    var fake: FakeRemotes = .{};
+    const starter = fake.starter();
+    var d = try remoteConnection(&session, 5);
+    d.remote_starter = &starter;
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"start_remote","params":{"dest":"box","ssh_args":["-oProxyCommand=touch /tmp/x"]}}
+    ), error.RemoteNotAllowed);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"start_remote","params":{"dest":"box","remote_command":"sh -c id"}}
+    ), error.RemoteNotAllowed);
+    try testz.expectEqual(fake.started, 0);
+
+    // A bare destination goes through, carrying where it came from so
+    // the host asks the user first.
+    const res = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":3,"method":"start_remote","params":{"dest":"box"}}
+    );
+    defer if (res.response) |r| alloc.free(r);
+    try testz.expectEqual(fake.started, 1);
+    try testz.expectEqual(fake.last_origin.remote, 7);
+}
+
+/// A destination `ssh` would read as an option is refused from anywhere,
+/// this machine included.
+pub fn startRemoteRefusesAnOptionLikeDestTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    var fake: FakeRemotes = .{};
+    const starter = fake.starter();
+    var d = try helpers.attachedConnection(&session, 5);
+    d.remote_starter = &starter;
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"start_remote","params":{"dest":"-oProxyCommand=touch /tmp/x"}}
+    ), error.InvalidRemoteDest);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"start_remote","params":{"dest":"box other"}}
+    ), error.InvalidRemoteDest);
+    try testz.expectEqual(fake.started, 0);
+}
+
+pub fn validRemoteDestTest() !void {
+    try testz.expectTrue(dispatch.validRemoteDest("box"));
+    try testz.expectTrue(dispatch.validRemoteDest("user@build-box.example.com"));
+    try testz.expectTrue(dispatch.validRemoteDest("[::1]"));
+    try testz.expectFalse(dispatch.validRemoteDest(""));
+    try testz.expectFalse(dispatch.validRemoteDest("-p"));
+    try testz.expectFalse(dispatch.validRemoteDest("a\tb"));
+    try testz.expectFalse(dispatch.validRemoteDest("a\nb"));
+    try testz.expectFalse(dispatch.validRemoteDest("box\x7f"));
+}
+
+/// A remote `stop_remote` reaches the starter limited to its own pane; a
+/// local one is not limited.
+pub fn remoteStopRemoteIsLimitedToItsOwnPaneTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    var fake: FakeRemotes = .{};
+    const starter = fake.starter();
+
+    var remote = try remoteConnection(&session, 5);
+    remote.remote_starter = &starter;
+    _ = try remote.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"stop_remote","params":{"session":3}}
+    );
+    try testz.expectEqual(fake.stopped.?, 3);
+    try testz.expectEqual(fake.stop_only_pane.?, remote.active_pane);
+
+    var local = try helpers.attachedConnection(&session, 6);
+    local.remote_starter = &starter;
+    _ = try local.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"stop_remote","params":{"session":4}}
+    );
+    try testz.expectEqual(fake.stopped.?, 4);
+    try testz.expectTrue(fake.stop_only_pane == null);
+}
+
+/// Remote clipboard reads follow `remote_clipboard_read`; local ones
+/// don't.
+pub fn remoteGetClipboardFollowsTheHostSettingTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    try session.setClipboard("secret");
+
+    const get =
+        \\{"jsonrpc":"2.0","id":1,"method":"get_clipboard"}
+    ;
+    var remote = try remoteConnection(&session, 5);
+    {
+        const res = try remote.handle(alloc, get);
+        defer if (res.response) |r| alloc.free(r);
+        try testz.expectTrue(std.mem.indexOf(u8, res.response.?, "secret") != null);
+    }
+
+    session.remote_clipboard_read = false;
+    try testz.expectError(remote.handle(alloc, get), error.RemoteNotAllowed);
+
+    var local = try helpers.attachedConnection(&session, 6);
+    const res = try local.handle(alloc, get);
+    defer if (res.response) |r| alloc.free(r);
+    try testz.expectTrue(std.mem.indexOf(u8, res.response.?, "secret") != null);
 }
 
 pub fn stopRemoteNamesTheSessionTest(io: std.Io, alloc: std.mem.Allocator) !void {
