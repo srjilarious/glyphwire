@@ -140,6 +140,17 @@
 --     -- Open the window fullscreen. fullscreen_key still toggles.
 --     fullscreen = false,
 --
+--     ---- Pane scopes ------------------------------------------------
+--
+--     -- Run each pane's program (the shell, gmux's panes, the switcher's
+--     -- new shells) in a systemd user scope of its own, when the host
+--     -- runs under a systemd user manager. A build that runs out of
+--     -- memory then only loses the process the kernel picks, never the
+--     -- window. Closing the window stops every scope, waiting up to 5
+--     -- seconds for programs that ignore SIGTERM. false runs everything
+--     -- inside the host's own unit instead.
+--     pane_scopes = true,
+--
 --     ---- Pane dividers ----------------------------------------------
 --
 --     -- How the lines between panes (gmux splits) are drawn, in the

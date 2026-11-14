@@ -7,6 +7,8 @@ const host_eng = @import("host_eng");
 
 const app_mod = @import("app.zig");
 const pane_proc_mod = @import("pane_proc.zig");
+const pane_scope = @import("pane_scope.zig");
+const closing_mod = @import("closing.zig");
 const config = @import("config.zig");
 const config_load = @import("config_load.zig");
 const themeconf = @import("themeconf");
@@ -50,10 +52,18 @@ const app_icon_asset = "glyphwire_icon.png";
 /// The window doesn't necessarily end there: shells the context switcher
 /// spawned, or programs this shell left running, hold the root pane open
 /// (`App.update`). The wake gets an idle window to notice either way.
-fn reapChild(io: std.Io, child_in: std.process.Child, shell_exited: *std.atomic.Value(bool), server: *glyphwire.server.Server) void {
+fn reapChild(io: std.Io, child_in: std.process.Child, shell_exited: *std.atomic.Value(bool), root_signal: *std.atomic.Value(u8), server: *glyphwire.server.Server) void {
     var child = child_in;
-    _ = child.wait(io) catch {};
-    shell_exited.store(true, .monotonic);
+    const term = child.wait(io) catch null;
+    // How it died, for `App.noteRootDeath`; stored before `shell_exited`
+    // so the loop never sees the exit without it.
+    if (term) |t| switch (t) {
+        .signal => |sig| root_signal.store(@intCast(@intFromEnum(sig)), .monotonic),
+        else => {},
+    };
+    // Release: pairs with `App.update`'s acquire load, which then reads
+    // `root_signal`.
+    shell_exited.store(true, .release);
     server.wake();
 }
 
@@ -436,6 +446,17 @@ pub fn main(init: std.process.Init) !void {
     // remote to end the session either -- an edge case not worth a
     // fallback keybinding for.
     var shell_exited: std.atomic.Value(bool) = .init(false);
+    // The signal that killed the root shell, 0 for a normal exit. See
+    // `reapChild`.
+    var root_signal: std.atomic.Value(u8) = .init(0);
+    // Whether `Closing` already sent `shutdown`, so it isn't sent twice
+    // after the loop returns.
+    var shutdown_sent = false;
+
+    // Every program a pane runs gets a systemd scope of its own where
+    // the host can make one: see `host/pane_scope.zig`.
+    const scopes: ?*pane_scope.Scopes = if (host_cfg.pane_scopes) pane_scope.Scopes.detect(alloc, io, init.environ_map) else null;
+    defer if (scopes) |s| s.deinit();
 
     // `spawn_in_pane`: a window manager asks the *host* to start programs,
     // because only the host knows what env a child needs in order to find
@@ -445,6 +466,7 @@ pub fn main(init: std.process.Init) !void {
     // below is up, and an unregistered spawner answers `SpawnUnsupported`.
     var pane_procs = pane_proc_mod.PaneProcs.init(alloc, io, &srv, socket_path, init.environ_map);
     defer pane_procs.deinit();
+    pane_procs.scopes = scopes;
     srv.setPaneSpawner(pane_procs.spawner());
 
     // `start_remote`: a shell in any pane asks the *host* to drop that pane
@@ -485,13 +507,16 @@ pub fn main(init: std.process.Init) !void {
         try shell_env.put("GLYPHWIRE_TOKEN", &ctx.token);
 
         const shell_path = try resolveSibling(arena, io, init.environ_map, "gw-shell");
-        const shell_argv = try std.mem.concat(arena, []const u8, &.{ &.{shell_path}, shell_child_argv });
+        const plain_argv = try std.mem.concat(arena, []const u8, &.{ &.{shell_path}, shell_child_argv });
+        // In a scope like every other pane's program. `systemd-run` execs
+        // the shell in place, so `shell_child.id` is still the shell's.
+        const shell_argv = if (scopes) |s| (try s.wrap(arena, plain_argv)).argv else plain_argv;
 
         if (std.process.spawn(io, .{ .argv = shell_argv, .environ_map = &shell_env })) |shell_child| {
             // The root pane's first shell, for the context switcher to
             // start a new shell in its directory. Never set under `--ssh`.
             pane_procs.setRootShellPid(shell_child.id);
-            _ = try std.Thread.spawn(.{}, reapChild, .{ io, shell_child, &shell_exited, &srv });
+            _ = try std.Thread.spawn(.{}, reapChild, .{ io, shell_child, &shell_exited, &root_signal, &srv });
         } else |err| {
             std.log.err("failed to spawn gw-shell: {t}", .{err});
         }
@@ -569,6 +594,9 @@ pub fn main(init: std.process.Init) !void {
     try app.theme_switcher.setThemes(arena, shared_themes.customs);
 
     app.pane_procs = &pane_procs;
+    app.scopes = scopes;
+    app.root_signal = &root_signal;
+    app.shutdown_sent = &shutdown_sent;
 
     // The render loop only repaints on demand (`EngOptions.redrawOnDemand`)
     // and parks in `SDL_WaitEvent` when idle; this lets the server's
@@ -590,9 +618,13 @@ pub fn main(init: std.process.Init) !void {
     // `shell_exited` when it does. Sent even when that shell is gone:
     // shells the context switcher spawned can be holding the window open,
     // and they flush on the same notification.
-    const grace_ms: u32 = 1500;
-    srv.reportShutdown(alloc, grace_ms) catch {};
-    if (!shell_exited.load(.monotonic)) {
+    //
+    // Skipped when the window closed through `Closing` (pane scopes were
+    // alive): that already sent `shutdown`, waited, and stopped whatever
+    // was left.
+    const grace_ms: u32 = closing_mod.grace_ms;
+    if (!shutdown_sent) srv.reportShutdown(alloc, grace_ms) catch {};
+    if (!shutdown_sent and !shell_exited.load(.monotonic)) {
         const start = std.Io.Timestamp.now(io, .awake);
         while (!shell_exited.load(.monotonic)) {
             const elapsed = std.Io.Timestamp.now(io, .awake).toMilliseconds() - start.toMilliseconds();

@@ -265,6 +265,10 @@ pub const HostConfig = struct {
     /// `fullscreen = true`: the window opens fullscreen. `fullscreen_key`
     /// toggles from there either way.
     start_fullscreen: bool = false,
+    /// `pane_scopes`: run each pane's program in a systemd user scope of
+    /// its own where the host can (`host/pane_scope.zig`). On by
+    /// default; `false` starts them inside the host's own unit as before.
+    pane_scopes: bool = true,
     /// How the bands between panes are drawn: `pane_divider_style`'s
     /// preset, with any `pane_divider_chars` glyphs laid over it. Glyph
     /// strings are `arena`-owned when set from `host.conf.lua`.

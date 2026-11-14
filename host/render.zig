@@ -2032,6 +2032,9 @@ pub const Renderer = struct {
         // Over everything a program drew, dividers and scrollbar included:
         // it is a modal the host owns.
         overlays.drawListDialog(self, eng);
+        // While the window closes, over the dialog too: nothing else
+        // takes input any more.
+        overlays.drawClosingNotice(self, eng);
 
         // `--screenshot`: everything for this frame is drawn but not yet
         // swapped, so GL_BACK holds exactly what's about to be shown. The

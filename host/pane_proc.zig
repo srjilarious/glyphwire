@@ -46,6 +46,7 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 
 const Pty = glyphwire.pty.Pty;
+const pane_scope = @import("pane_scope.zig");
 
 /// How much PTY output one pane buffers between drains. A full buffer
 /// drops the oldest bytes rather than blocking the reader thread: a pane
@@ -75,6 +76,12 @@ const Proc = struct {
     /// child is still producing output.
     stop: std.atomic.Value(bool) = .init(false),
     reader: ?std.Thread = null,
+    /// The signal that killed the program while its pane is held open for
+    /// the user to read why (`holdForDeath`), 0 otherwise.
+    held_signal: u8 = 0,
+    /// Set by `acknowledge` (Enter on the held pane): the exit goes ahead
+    /// on the next `pump`.
+    acked: bool = false,
 };
 
 /// Every pane that has a program in it.
@@ -109,6 +116,16 @@ pub const PaneProcs = struct {
     /// through `setRootShellPid`, after the spawner is already registered,
     /// so it is read and written under `mutex`. Null under `--ssh`.
     root_shell_pid: ?std.posix.pid_t = null,
+    /// Where each program runs in a systemd scope of its own, or null
+    /// when the host can't make them (see `pane_scope`). Set by `main`
+    /// before the spawner is registered.
+    scopes: ?*pane_scope.Scopes = null,
+    /// A child closed its PTY but hadn't been reaped yet as of the last
+    /// `pump`: its exit status, and so whether to hold its pane
+    /// (`holdForDeath`), isn't known yet. Nothing wakes the loop for the
+    /// reap itself, so `App.idleTimeoutMs` polls while this is set. Main
+    /// thread only, like `pump`.
+    reap_pending: bool = false,
 
     pub fn init(
         alloc: std.mem.Allocator,
@@ -286,18 +303,33 @@ pub const PaneProcs = struct {
         const proc = try self.alloc.create(Proc);
         errdefer self.alloc.destroy(proc);
 
+        // argv[0] prefers this build's own sibling binary over whatever
+        // `PATH` finds -- see `resolveProgram`.
+        const resolved = try self.resolveProgram(argv[0]);
+        defer if (resolved) |r| self.alloc.free(r);
+        const prog_argv = try self.alloc.dupe([]const u8, argv);
+        defer self.alloc.free(prog_argv);
+        if (resolved) |r| prog_argv[0] = r;
+
+        // In a systemd scope of its own when the host can make one (see
+        // `pane_scope`). Past the wrapper a missing program would only be
+        // `systemd-run`'s exit status, so it is checked here to keep the
+        // spawn's `CommandNotFound`.
+        var wrapped: ?pane_scope.Wrapped = null;
+        defer if (wrapped) |w| w.deinit(self.alloc);
+        if (self.scopes) |scopes| {
+            if (!scopes.resolvable(prog_argv[0])) return error.CommandNotFound;
+            wrapped = try scopes.wrap(self.alloc, prog_argv);
+        }
+        const full_argv = if (wrapped) |w| w.argv else prog_argv;
+
         // argv and env both have to be NUL-terminated and built before the
         // fork -- see `pty.zig`'s async-signal-safety note.
-        const argv_z = try self.alloc.allocSentinel(?[*:0]const u8, argv.len, null);
+        const argv_z = try self.alloc.allocSentinel(?[*:0]const u8, full_argv.len, null);
         defer self.alloc.free(argv_z);
         var made: usize = 0;
         defer for (0..made) |i| self.alloc.free(std.mem.span(argv_z[i].?));
-        for (argv, 0..) |a, i| {
-            // argv[0] prefers this build's own sibling binary over whatever
-            // `PATH` finds -- see `resolveProgram`.
-            const resolved = if (i == 0) try self.resolveProgram(a) else null;
-            defer if (resolved) |r| self.alloc.free(r);
-            const src = resolved orelse a;
+        for (full_argv, 0..) |src, i| {
             const dup = try self.alloc.allocSentinel(u8, src.len, 0);
             @memcpy(dup, src);
             argv_z[i] = dup.ptr;
@@ -645,6 +677,7 @@ pub const PaneProcs = struct {
         var n_done: usize = 0;
 
         const server = self.server;
+        self.reap_pending = false;
         {
             // `ctx_mutex` first: see the lock order on `mutex`.
             const session_lock = server.lockSession();
@@ -660,13 +693,12 @@ pub const PaneProcs = struct {
                 self.drainOne(proc);
 
                 if (n_fresh >= fresh.len) continue;
-                const gone = proc.eof.load(.monotonic) or proc.pty.reaped();
-                if (gone and !proc.reported) {
-                    self.deferred_exits.put(self.alloc, proc.pane, proc.pty.exit_code) catch continue;
-                    proc.reported = true;
-                    fresh[n_fresh] = proc.pane;
-                    n_fresh += 1;
-                }
+                if (proc.reported or !self.exited(proc)) continue;
+                if (self.holdForDeath(proc)) continue;
+                self.deferred_exits.put(self.alloc, proc.pane, proc.pty.exit_code) catch continue;
+                proc.reported = true;
+                fresh[n_fresh] = proc.pane;
+                n_fresh += 1;
             }
 
             var sit = self.shells.valueIterator();
@@ -675,11 +707,15 @@ pub const PaneProcs = struct {
                 self.drainOne(proc);
 
                 if (n_done >= done.len) break;
-                const gone = proc.eof.load(.monotonic) or proc.pty.reaped();
-                if (gone or server.session.contextPtr(proc.context) == null) {
-                    done[n_done] = .{ .proc = proc, .hangup = !gone };
-                    n_done += 1;
+                const gone = self.exited(proc);
+                // A context that went with its pane takes the shell along
+                // whatever state it is in; one still there waits for an
+                // exit, and then for Enter if the death was unexpected.
+                if (server.session.contextPtr(proc.context) != null) {
+                    if (!gone or self.holdForDeath(proc)) continue;
                 }
+                done[n_done] = .{ .proc = proc, .hangup = !gone };
+                n_done += 1;
             }
             for (done[0..n_done]) |d| _ = self.shells.remove(d.proc.context);
         }
@@ -719,6 +755,53 @@ pub const PaneProcs = struct {
                 std.log.err("glyphwire-host: pane_exit for pane {d} failed: {t}", .{ e.pane, err });
             };
         }
+    }
+
+    /// Whether `proc`'s child has exited and been reaped, so its status is
+    /// known. A PTY at EOF whose child isn't reaped yet sets
+    /// `reap_pending` for the loop to look again soon. Caller holds
+    /// `self.mutex`.
+    fn exited(self: *PaneProcs, proc: *Proc) bool {
+        if (proc.pty.reaped()) return true;
+        if (proc.eof.load(.monotonic)) self.reap_pending = true;
+        return false;
+    }
+
+    /// Holds an exited program's pane open when it died of a signal
+    /// nobody asked for (`pane_scope.unexpectedSignal`), writing why onto
+    /// its screen, until `acknowledge`. Returns whether the exit has to
+    /// wait. The message goes on the context the program was started on,
+    /// which is what the pane shows once anything the program drew on
+    /// its own has gone with its connection. Caller holds `ctx_mutex`,
+    /// then `self.mutex`.
+    fn holdForDeath(self: *PaneProcs, proc: *Proc) bool {
+        if (proc.acked) return false;
+        if (proc.held_signal != 0) return true;
+        const sig = proc.pty.term_signal;
+        if (!pane_scope.unexpectedSignal(sig)) return false;
+        proc.held_signal = sig;
+        if (self.server.session.contextPtr(proc.context)) |ctx| {
+            var buf: [256]u8 = undefined;
+            ctx.root.writeText(pane_scope.deathMessage(&buf, sig), glyphwire.Color.role(.message_error), null) catch {};
+        }
+        std.log.info("glyphwire-host: pane {d}'s program died of signal {d}; holding it open", .{ proc.pane, sig });
+        return true;
+    }
+
+    /// Enter in `pane` with `context` showing: lets a program held open
+    /// by `holdForDeath` there go, on the next `pump`. Returns whether
+    /// there was one.
+    pub fn acknowledge(self: *PaneProcs, pane: glyphwire.PaneHandle, context: glyphwire.ContextHandle) bool {
+        const procs_lock = self.lockProcs();
+        defer procs_lock.unlock();
+        const proc = self.shells.get(context) orelse blk: {
+            const p = self.procs.get(pane) orelse return false;
+            if (p.context != context) return false;
+            break :blk p;
+        };
+        if (proc.held_signal == 0 or proc.acked) return false;
+        proc.acked = true;
+        return true;
     }
 
     /// Moves one child's buffered PTY bytes onto its context's root

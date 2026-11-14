@@ -205,6 +205,43 @@ pub fn drawListDialog(self: *Renderer, eng: *Engine) void {
     _ = drawCellText(eng, view.foot, c.col + 1, c.row + c.rows - 1, inner, dim_fg);
 }
 
+/// The notice a closing window shows while pane scopes stop
+/// (`closing.zig`): one line in a panel, centred on the window. Drawn
+/// in the modal dialog's colours, over everything.
+pub fn drawClosingNotice(self: *Renderer, eng: *Engine) void {
+    var buf: [128]u8 = undefined;
+    const text = self.app.closing.message(&buf) orelse return;
+
+    const server = self.app.server;
+    const session_lock = server.lockSession();
+    defer session_lock.unlock();
+    const th = &server.session.theme;
+
+    // The message is ASCII, so its length is its width in cells.
+    const cols = @min(text.len + 4, geometry.grid_cols);
+    const rows: usize = 3;
+    const frame_cell: glyphwire.CellRect = .{
+        .row = (geometry.grid_rows -| rows) / 2,
+        .col = (geometry.grid_cols - cols) / 2,
+        .rows = rows,
+        .cols = cols,
+    };
+
+    eng.renderer.begin(eng.projMat);
+    defer eng.renderer.end();
+
+    const frame = geometry.cellRectPx(frame_cell);
+    const fx: i32 = @intFromFloat(frame.x);
+    const fy: i32 = @intFromFloat(frame.y);
+    const fw: i32 = @intFromFloat(frame.w);
+    const fh: i32 = @intFromFloat(frame.h);
+    drawShadowImmediate(self, eng, glyphwire.Shadow.dialog, fx, fy, fw, fh);
+    if (!drawNinePatchImmediate(self, eng, th.panelStyle(), fx, fy, fw, fh)) {
+        eng.renderer.drawFilledRect(host_eng.RectF{ .l = frame.x, .t = frame.y, .r = frame.x + frame.w, .b = frame.y + frame.h }, themeColor(th, .popup_bg));
+    }
+    _ = drawCellText(eng, text, frame_cell.col + 2, frame_cell.row + 1, cols -| 4, themeColor(th, .popup_fg));
+}
+
 pub fn fillCells(eng: *Engine, rect: glyphwire.CellRect, color: host_eng.Color) void {
     const px = geometry.cellRectPx(rect);
     eng.renderer.drawFilledRect(host_eng.RectF{ .l = px.x, .t = px.y, .r = px.x + px.w, .b = px.y + px.h }, color);

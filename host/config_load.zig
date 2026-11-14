@@ -108,6 +108,7 @@ const Apply = struct {
         readChordField(lua, arena, "theme_switcher_key", &cfg.theme_switcher);
         readChordField(lua, arena, "fullscreen_key", &cfg.fullscreen_key);
         if (conf.boolean(lua, "fullscreen")) |v| cfg.start_fullscreen = v;
+        if (conf.boolean(lua, "pane_scopes")) |v| cfg.pane_scopes = v;
 
         if (conf.string(lua, "pane_divider_style")) |v| {
             // "line" is the host's own, for the pane bands alone: the

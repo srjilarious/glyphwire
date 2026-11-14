@@ -26,6 +26,8 @@ const switcher_mod = @import("switcher.zig");
 const theme_switcher_mod = @import("theme_switcher.zig");
 const window_title_mod = @import("window_title.zig");
 const drag_out_mod = @import("drag_out.zig");
+const closing_mod = @import("closing.zig");
+const pane_scope = @import("pane_scope.zig");
 
 const CursorConfig = config.CursorConfig;
 const CursorShape = config.CursorShape;
@@ -204,6 +206,24 @@ pub const App = struct {
     /// Whether the root pane has been brought off its first shell's dead
     /// screen yet, once that shell exited with the pane still held open.
     root_exit_handled: bool = false,
+    /// The signal that killed the root pane's first shell, 0 for a normal
+    /// exit; set by `main`'s `reapChild` before `shell_exited`. Null
+    /// until `main` sets it.
+    root_signal: ?*std.atomic.Value(u8) = null,
+    /// The root shell's unexpected death (`pane_scope.unexpectedSignal`)
+    /// has been written onto its screen, and the window waits for Enter
+    /// (`root_death_acked`) before closing. The same hold `PaneProcs`
+    /// gives every other pane.
+    root_death_shown: bool = false,
+    root_death_acked: bool = false,
+    /// The systemd scopes panes run in, or null when there are none (see
+    /// `pane_scope`). Set by `main` before the first frame.
+    scopes: ?*pane_scope.Scopes = null,
+    /// Stopping those scopes when the window closes.
+    closing: closing_mod.Closing,
+    /// `main`'s flag that the `shutdown` notification has gone out, so it
+    /// doesn't send it again once the loop returns. Set by `main`.
+    shutdown_sent: ?*bool = null,
     window_sizing: window_sizing_mod.WindowSizing,
     renderer: render_mod.Renderer,
     /// The OS window title, following the focused pane's program.
@@ -245,6 +265,7 @@ pub const App = struct {
             .panes = .{ .app = undefined },
             .switcher = .{ .app = undefined },
             .theme_switcher = .{ .app = undefined },
+            .closing = .{ .app = undefined },
             .window_sizing = .{
                 .app = undefined,
                 .font_path = font.path,
@@ -273,6 +294,7 @@ pub const App = struct {
         app.panes.app = app;
         app.switcher.app = app;
         app.theme_switcher.app = app;
+        app.closing.app = app;
         app.window_sizing.app = app;
         app.renderer.app = app;
 
@@ -293,6 +315,7 @@ pub const App = struct {
 
     pub fn deinit(self: *App) void {
         self.drag_out.deinit();
+        self.closing.deinit();
         self.panes.deinit();
         self.renderer.deinit();
         self.alloc.destroy(self);
@@ -307,6 +330,16 @@ pub const App = struct {
         if (self.screenshot.done) return false;
         if (self.screenshot.path != null) self.screenshot.elapsed_ms += deltaTimeMs;
 
+        // Closing: the panes keep draining while their scopes stop, and
+        // nothing else runs (see `closing.zig`).
+        if (self.closing.phase != .open) {
+            if (self.pane_procs) |pp| pp.pump(self.alloc);
+            return self.closing.tick();
+        }
+
+        // Before `pump`, so a pane released here closes in this frame's.
+        self.acknowledgeDeath(eng);
+
         // Plain (non-glyphwire) programs' PTY output reaches the grid
         // here, on the main loop -- never from a reader thread. See
         // `pane_proc.PaneProcs.pump`.
@@ -314,7 +347,13 @@ pub const App = struct {
 
         // After `pump`, which may just have dropped the last thing
         // holding the window open.
-        if (self.shell_exited.load(.monotonic) and !self.rootHeld()) return false;
+        if (self.shell_exited.load(.acquire)) {
+            self.noteRootDeath();
+            if (!self.rootHeld() and !self.rootDeathHeld()) {
+                if (!self.closing.begin()) return false;
+                return true;
+            }
+        }
 
         self.syncWindowFocus(eng);
         self.syncWindowTitle(eng);
@@ -655,6 +694,12 @@ pub const App = struct {
         wait = softMin(wait, input_mod.repeatTimeoutMs(eng));
         wait = softMin(wait, self.drag_out.idleTimeoutMs());
         wait = softMin(wait, self.pane_focus.idleTimeoutMs(self.panes.hasPaneBands()));
+        wait = softMin(wait, self.closing.idleTimeoutMs());
+        // A child at EOF but not yet reaped: nothing else will wake the
+        // loop to find out how it died (`PaneProcs.reap_pending`).
+        if (self.pane_procs) |pp| {
+            if (pp.reap_pending) wait = softMin(wait, 20);
+        }
         return wait;
     }
 
@@ -670,6 +715,55 @@ pub const App = struct {
             pp.bringForwardOverBase(self.alloc, glyphwire.root_pane_handle);
         }
         return true;
+    }
+
+    /// The root pane's first shell has exited: if it died of a signal
+    /// nobody asked for, says so on its screen, once, and holds the
+    /// window for Enter (`rootDeathHeld`) -- what `PaneProcs` does for
+    /// every other pane, here because `main` started this shell.
+    fn noteRootDeath(self: *App) void {
+        if (self.root_death_shown) return;
+        const sig = if (self.root_signal) |s| s.load(.monotonic) else 0;
+        if (!pane_scope.unexpectedSignal(sig)) return;
+        self.root_death_shown = true;
+        var buf: [256]u8 = undefined;
+        const server = self.server;
+        const session_lock = server.lockSession();
+        defer session_lock.unlock();
+        server.ctx.root.writeText(pane_scope.deathMessage(&buf, sig), glyphwire.Color.role(.message_error), null) catch {};
+        std.log.info("glyphwire-host: the root shell died of signal {d}; holding the window open", .{sig});
+    }
+
+    fn rootDeathHeld(self: *const App) bool {
+        return self.root_death_shown and !self.root_death_acked;
+    }
+
+    /// Enter on a pane held open by its program's unexpected death lets
+    /// it close: the root shell's (`noteRootDeath`) or any other
+    /// (`PaneProcs.acknowledge`). The press still goes out on the wire;
+    /// nothing is left on that context to hear it.
+    fn acknowledgeDeath(self: *App, eng: *Engine) void {
+        const kb = &eng.inputs.keyboard;
+        if (!(kb.pressed(.enter) or kb.pressed(.kp_enter))) return;
+        if (self.modalOpen()) return;
+        const server = self.server;
+        const pane, const context = blk: {
+            const session_lock = server.lockSession();
+            defer session_lock.unlock();
+            break :blk .{ server.session.focused_pane.load(.monotonic), server.session.focusedContextHandle() };
+        };
+        if (pane == glyphwire.root_pane_handle and context == glyphwire.root_context_handle and self.rootDeathHeld()) {
+            self.root_death_acked = true;
+            return;
+        }
+        if (self.pane_procs) |pp| _ = pp.acknowledge(pane, context);
+    }
+
+    /// `AppRunner.gameLoop` asks this when the window's close button (or
+    /// the session) asks it to close: true keeps it open, while pane
+    /// scopes are stopped (`closing.zig`).
+    pub fn holdClose(self: *App) bool {
+        return self.closing.begin();
     }
 
     /// Whether `pane`'s own program has exited while the pane is held

@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.30.0.
+This page covers `glyphwire` 0.31.0.
 
 ![glyphwire-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -140,6 +140,23 @@ clipboard (OSC 52 from ordinary terminal programs works too).
 - Colour emoji are drawn from a colour emoji font; CJK and other scripts
   come from the fallback fonts.
 
+## Panes, memory and closing
+
+On a desktop with systemd, each program the window runs in a pane (the
+shell, every gmux pane, each switcher shell) gets its own systemd user
+scope. A build that runs the machine out of memory then loses only the
+process the kernel picks, not the whole window, and
+`systemctl --user status` shows each pane's memory on its own.
+
+- If a pane's program is killed by a signal nobody asked for (SIGKILL
+  from the out-of-memory killer, a crash), the pane stays open and says
+  why. **Enter** closes it.
+- Closing the window stops every pane scope, including anything left
+  running in the background, and shows what it is waiting for while it
+  does. Programs get a moment to save first; anything that ignores
+  SIGTERM is killed after 5 seconds.
+- `pane_scopes = false` turns all of this off.
+
 ## host.conf.lua
 
 Template: [`host/host.conf.template.lua`](../../host/host.conf.template.lua).
@@ -203,6 +220,7 @@ Every option, grouped:
 | `scrollback_rows` | `1000` | The shell's scrollback depth |
 | `wheel_lines`, `alt_wheel_lines` | `3`, `"page"` | One wheel tick, and one with Alt held: lines, or `"page"` / `"0.5 page"` |
 | `default_program` | unset (the shell) | What a new window runs, e.g. `"gmux"`; see [above](#starting-in-gmux-or-anything-else) |
+| `pane_scopes` | `true` | Run each pane's program in its own systemd user scope; see [above](#panes-memory-and-closing) |
 | `icon_theme` | `"oxygen"` | File-type icons: `"oxygen"`, `"material"`, `"papirus"` |
 | `profile`, `profile_hud`, ... | `false` | A frame-timing profiler for measuring the renderer (Ctrl+Alt+Shift+P shows its HUD) |
 

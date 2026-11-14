@@ -1636,3 +1636,100 @@ pub fn clipboardFilesCutTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectFalse(clipboard_files.isCut(null, "0"));
     try testz.expectFalse(clipboard_files.isCut(null, null));
 }
+
+// ─── pane_scope ───────────────────────────────────────────────────────
+
+const pane_scope = hs.pane_scope;
+
+pub fn paneScopeUserManagerPrefixFromAnAppServiceTest(_: std.Io, _: std.mem.Allocator) !void {
+    const text = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-dev.glyphwire.term@f3a3.service\n";
+    try testz.expectEqualStr(pane_scope.userManagerPrefix(text).?, "/user.slice/user-1000.slice/user@1000.service");
+}
+
+pub fn paneScopeUserManagerPrefixSkipsV1LinesTest(_: std.Io, _: std.mem.Allocator) !void {
+    const text = "12:cpu,cpuacct:/user.slice\n0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope\n";
+    try testz.expectEqualStr(pane_scope.userManagerPrefix(text).?, "/user.slice/user-1000.slice/user@1000.service");
+}
+
+pub fn paneScopeUserManagerPrefixNullOutsideOneTest(_: std.Io, _: std.mem.Allocator) !void {
+    // A TTY login's session scope, a system service, and a v1-only system.
+    try testz.expectTrue(pane_scope.userManagerPrefix("0::/user.slice/user-1000.slice/session-2.scope\n") == null);
+    try testz.expectTrue(pane_scope.userManagerPrefix("0::/system.slice/foo.service\n") == null);
+    try testz.expectTrue(pane_scope.userManagerPrefix("4:memory:/user.slice\n") == null);
+    // Not a unit boundary: `user@1000.serviceX`.
+    try testz.expectTrue(pane_scope.userManagerPrefix("0::/user.slice/user@1000.serviceX/a\n") == null);
+}
+
+pub fn paneScopeParseSystemdVersionTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqual(pane_scope.parseSystemdVersion("systemd 262 (262.1-1-arch)\n+PAM +AUDIT").?, 262);
+    try testz.expectEqual(pane_scope.parseSystemdVersion("systemd 249\n").?, 249);
+    try testz.expectTrue(pane_scope.parseSystemdVersion("systemd-run 1") == null);
+    try testz.expectTrue(pane_scope.parseSystemdVersion("") == null);
+}
+
+pub fn paneScopeUnitNameTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [64]u8 = undefined;
+    try testz.expectEqualStr(try pane_scope.unitName(&buf, 4242, 7), "app-glyphwire-4242-7.scope");
+}
+
+pub fn paneScopeWrapArgvPutsTheProgramAfterTheOptionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const w = try pane_scope.wrapArgv(alloc, "/usr/bin/systemd-run", "app-glyphwire-1-0.scope", &.{ "/opt/gw/gw-shell", "--context", "5" });
+    defer w.deinit(alloc);
+    try testz.expectEqualStr(w.argv[0], "/usr/bin/systemd-run");
+    var has_unit = false;
+    var has_oom = false;
+    var has_desc = false;
+    var dashdash: ?usize = null;
+    for (w.argv, 0..) |a, i| {
+        if (std.mem.eql(u8, a, "--unit=app-glyphwire-1-0.scope")) has_unit = true;
+        if (std.mem.eql(u8, a, "OOMPolicy=continue")) has_oom = true;
+        if (std.mem.eql(u8, a, "--description=glyphwire pane: gw-shell")) has_desc = true;
+        if (dashdash == null and std.mem.eql(u8, a, "--")) dashdash = i;
+    }
+    try testz.expectTrue(has_unit);
+    try testz.expectTrue(has_oom);
+    try testz.expectTrue(has_desc);
+    // The program and its own arguments, untouched, after the first `--`.
+    const rest = w.argv[dashdash.? + 1 ..];
+    try testz.expectEqual(rest.len, 3);
+    try testz.expectEqualStr(rest[0], "/opt/gw/gw-shell");
+    try testz.expectEqualStr(rest[2], "5");
+}
+
+pub fn paneScopeStopArgvTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const argv = try pane_scope.stopArgv(alloc, "systemctl", &.{ "a.scope", "b.scope" });
+    defer alloc.free(argv);
+    try testz.expectEqual(argv.len, 6);
+    try testz.expectEqualStr(argv[1], "--user");
+    try testz.expectEqualStr(argv[2], "stop");
+    try testz.expectEqualStr(argv[5], "b.scope");
+}
+
+pub fn paneScopeUnexpectedSignalTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectFalse(pane_scope.unexpectedSignal(0));
+    try testz.expectFalse(pane_scope.unexpectedSignal(@intFromEnum(std.posix.SIG.HUP)));
+    try testz.expectFalse(pane_scope.unexpectedSignal(@intFromEnum(std.posix.SIG.INT)));
+    try testz.expectFalse(pane_scope.unexpectedSignal(@intFromEnum(std.posix.SIG.TERM)));
+    try testz.expectTrue(pane_scope.unexpectedSignal(@intFromEnum(std.posix.SIG.KILL)));
+    try testz.expectTrue(pane_scope.unexpectedSignal(@intFromEnum(std.posix.SIG.SEGV)));
+}
+
+pub fn paneScopeDeathMessageNamesTheSignalTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [256]u8 = undefined;
+    const kill = pane_scope.deathMessage(&buf, @intFromEnum(std.posix.SIG.KILL));
+    try testz.expectTrue(std.mem.indexOf(u8, kill, "SIGKILL") != null);
+    try testz.expectTrue(std.mem.indexOf(u8, kill, "out-of-memory") != null);
+    try testz.expectTrue(std.mem.indexOf(u8, kill, "Press Enter") != null);
+    var buf2: [256]u8 = undefined;
+    const segv = pane_scope.deathMessage(&buf2, @intFromEnum(std.posix.SIG.SEGV));
+    try testz.expectTrue(std.mem.indexOf(u8, segv, "SIGSEGV") != null);
+    try testz.expectTrue(std.mem.indexOf(u8, segv, "out-of-memory") == null);
+}
+
+pub fn paneScopeFindInPathTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    // `sh` is on every PATH this suite runs under; a made-up name isn't.
+    const found = pane_scope.findInPath(alloc, io, "/nonexistent-dir:/usr/bin:/bin", "sh") orelse return error.NotFound;
+    defer alloc.free(found);
+    try testz.expectTrue(std.mem.endsWith(u8, found, "/sh"));
+    try testz.expectTrue(pane_scope.findInPath(alloc, io, "/usr/bin:/bin", "no-such-program-glyphwire") == null);
+}

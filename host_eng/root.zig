@@ -190,7 +190,17 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
         }
 
         pub fn gameLoop(self: *Self, app: *AppData) void {
-            while (!self.engine.window.shouldClose()) {
+            while (true) {
+                if (self.engine.window.shouldClose()) {
+                    // An app that declares `holdClose` can keep the
+                    // window up past a close request, to finish work it
+                    // wants to show (glyphwire-host stopping its pane
+                    // scopes). It then ends the loop itself, by returning
+                    // false from `update`.
+                    if (comptime !@hasDecl(AppData, "holdClose")) return;
+                    if (!app.holdClose()) return;
+                    self.engine.window.close_requested = false;
+                }
                 if (!self.gameLoopCore(app)) return;
             }
         }
