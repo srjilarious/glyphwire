@@ -343,6 +343,19 @@ pub const Pane = struct {
         if (i < self.marked.len) self.marked[i] = !self.marked[i];
     }
 
+    /// Marks every row from `a` to `b`, both ends included, in either
+    /// order: a Shift+click's range. Adds to the marks already there and
+    /// never clears one, and the `..` row is skipped like `toggleMark`
+    /// skips it.
+    pub fn markRange(self: *Pane, a: usize, b: usize) void {
+        const first = self.firstEntryRow();
+        const lo = @max(@min(a, b), first);
+        const hi = @max(a, b);
+        if (hi < first) return;
+        var i = lo - first;
+        while (i <= hi - first and i < self.marked.len) : (i += 1) self.marked[i] = true;
+    }
+
     pub fn markAll(self: *Pane) void {
         @memset(self.marked, true);
     }

@@ -45,7 +45,8 @@
 //! `Action` handled in `perform`. Typed text isn't a binding: with no
 //! field open it's type-to-find, moving the cursor to the first entry
 //! starting with what's been typed. A Ctrl+click marks a row the way
-//! Space does, and never activates it. A plain drag carries the row, or
+//! Space does, and never activates it; a Shift+click marks every row
+//! from the cursor to the one clicked. A plain drag carries the row, or
 //! the marked set it belongs to, onto a folder or into the other pane
 //! and moves it there on release -- copies, with Ctrl down at that
 //! moment (`dragMove`, `drag.zig`); an Alt+drag carries the same out of
@@ -1967,8 +1968,20 @@ pub const Ui = struct {
         const row = p.list.top + slot;
         if (row >= p.rowCount()) return;
 
+        // Where the cursor was before this click: one end of a
+        // Shift+click's range.
+        const anchor = p.list.selected;
         p.setCursor(row);
         self.markDirty(i, .full);
+        if (left and m.mods.shift and !m.mods.alt and !m.mods.ctrl) {
+            // Shift+click marks everything from the cursor to here,
+            // adding to the marks already there. The cursor moves along,
+            // so a second Shift+click carries on from this row. Neither
+            // half of a double click, nor the start of a drag.
+            p.markRange(anchor, row);
+            self.last_click = null;
+            return;
+        }
         if (left and m.mods.alt) {
             const lc = self.last_click;
             self.last_click = .{ .pane = i, .row = row, .alt = true };

@@ -111,6 +111,29 @@ pub fn paneMarksSkipTheParentRowTest(io: std.Io, alloc: std.mem.Allocator) !void
     try testz.expectEqual(p.markedCount(), 0);
 }
 
+pub fn paneMarkRangeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "markrange");
+    defer s.deinit();
+    try s.file("a", "");
+    try s.file("b", "");
+    try s.file("c", "");
+    try s.file("d", "");
+
+    var p = try Pane.init(alloc, io, s.path, .{});
+    defer p.deinit();
+    // Backwards, from `..`: the parent row is skipped, rows 1..3 marked.
+    p.markRange(3, 0);
+    try testz.expectEqual(p.markedCount(), 3);
+    try testz.expectFalse(p.isMarked(4));
+    // Adds to the marks already there and never clears one.
+    p.markRange(2, 4);
+    try testz.expectEqual(p.markedCount(), 4);
+    // Past the end stops at the last entry.
+    p.unmarkAll();
+    p.markRange(3, 99);
+    try testz.expectEqual(p.markedCount(), 2);
+}
+
 pub fn paneSelectionIsMarksElseCursorTest(io: std.Io, alloc: std.mem.Allocator) !void {
     var s = try Scratch.init(io, alloc, "selection");
     defer s.deinit();

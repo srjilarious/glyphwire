@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.19.1.
+This page covers `salacommander` 0.20.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -153,7 +153,9 @@ Quitting with jobs unfinished asks: **Wait** (quit when they're done),
 **Stop and quit**, or **Cancel**.
 
 **With the mouse.** Click to move the cursor, double-click to open, drag
-the divider to resize the panes. Drag files onto a folder or the other
+the divider to resize the panes. Ctrl+click or right-click marks an
+entry, and Shift+click marks every entry from the cursor to the one you
+click, adding to what's already marked. Drag files onto a folder or the other
 pane to move them, Ctrl+drag to copy, and on Wayland Alt+drag carries a
 file (or the marked set) out into another program. Alt+double-click opens
 an entry with the desktop's own application (`xdg-open`), whatever
