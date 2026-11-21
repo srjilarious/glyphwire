@@ -1052,7 +1052,10 @@ pub fn commandLineWriteReturnsAnOutcomeTest(_: std.Io, alloc: std.mem.Allocator)
     defer ed.deinit();
     const outcome = try keys.feed(&ed, ":w<cr>");
     switch (outcome) {
-        .write => |path| try testz.expectTrue(path == null),
+        .write => |w| {
+            try testz.expectTrue(w.path == null);
+            try testz.expectFalse(w.force);
+        },
         else => try testz.fail(),
     }
     try testz.expectEqual(ed.mode, .normal);
@@ -1063,7 +1066,7 @@ pub fn commandLineWriteCarriesItsArgumentTest(_: std.Io, alloc: std.mem.Allocato
     defer ed.deinit();
     const outcome = try keys.feed(&ed, ":w out.txt<cr>");
     switch (outcome) {
-        .write => |path| try testz.expectEqualStr(path.?, "out.txt"),
+        .write => |w| try testz.expectEqualStr(w.path.?, "out.txt"),
         else => try testz.fail(),
     }
 }
@@ -6071,6 +6074,137 @@ pub fn visualLineSelectionIsLinewiseTest(io: std.Io, alloc: std.mem.Allocator) !
 
 const diskwatch = zoe.diskwatch;
 
+pub fn diskWatchChangedSinceAsksOnlyAboutOtherWritesTest(_: std.Io, _: std.mem.Allocator) !void {
+    const old: diskwatch.Stamp = .{ .size = 10, .mtime_ns = 100 };
+    const new: diskwatch.Stamp = .{ .size = 10, .mtime_ns = 200 };
+    // The file as zoe left it: write without asking.
+    try testz.expectFalse(diskwatch.changedSince(old, old));
+    // Someone else wrote it.
+    try testz.expectTrue(diskwatch.changedSince(old, new));
+    // It appeared under a buffer zoe never had on disk.
+    try testz.expectTrue(diskwatch.changedSince(null, new));
+    // Gone, or never there: writing it is what `:w` is for.
+    try testz.expectFalse(diskwatch.changedSince(old, null));
+    try testz.expectFalse(diskwatch.changedSince(null, null));
+}
+
+// ─── Safe write ─────────────────────────────────────────────────────────
+
+const safewrite = zoe.safewrite;
+
+/// A throwaway directory under the cwd, named per thread so parallel
+/// runs don't share one.
+const SaveScratch = struct {
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    path: []u8,
+
+    fn init(io: std.Io, alloc: std.mem.Allocator) !SaveScratch {
+        const path = try std.fmt.allocPrint(alloc, "safewrite-test-{d}", .{std.Thread.getCurrentId()});
+        errdefer alloc.free(path);
+        std.Io.Dir.cwd().deleteTree(io, path) catch {};
+        try std.Io.Dir.cwd().createDirPath(io, path);
+        return .{ .io = io, .alloc = alloc, .path = path };
+    }
+
+    fn deinit(self: *SaveScratch) void {
+        std.Io.Dir.cwd().deleteTree(self.io, self.path) catch {};
+        self.alloc.free(self.path);
+    }
+
+    fn join(self: *SaveScratch, name: []const u8) ![]u8 {
+        return std.fs.path.join(self.alloc, &.{ self.path, name });
+    }
+
+    fn put(self: *SaveScratch, name: []const u8, data: []const u8) ![]u8 {
+        const p = try self.join(name);
+        errdefer self.alloc.free(p);
+        try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = p, .data = data });
+        return p;
+    }
+
+    fn read(self: *SaveScratch, path: []const u8) ![]u8 {
+        return std.Io.Dir.cwd().readFileAlloc(self.io, path, self.alloc, .limited(1 << 20));
+    }
+};
+
+pub fn safeWriteReplacesAFileAtomicallyKeepingItsModeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try SaveScratch.init(io, alloc);
+    defer s.deinit();
+    const p = try s.put("a.sh", "old\n");
+    defer alloc.free(p);
+    const cwd = std.Io.Dir.cwd();
+    try cwd.setFilePermissions(io, p, .fromMode(0o750), .{});
+    const before = try cwd.statFile(io, p, .{});
+
+    try testz.expectEqual(try safewrite.write(alloc, io, p, "new\n"), .atomic);
+
+    const got = try s.read(p);
+    defer alloc.free(got);
+    try testz.expectEqualStr(got, "new\n");
+    const after = try cwd.statFile(io, p, .{});
+    try testz.expectEqual(after.permissions.toMode() & 0o7777, 0o750);
+    // A rename: a new inode, which is what makes it all or nothing.
+    try testz.expectTrue(after.inode != before.inode);
+    // Nothing left over beside it.
+    var dir = try cwd.openDir(io, s.path, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    var n: usize = 0;
+    while (try it.next(io)) |_| n += 1;
+    try testz.expectEqual(n, 1);
+}
+
+pub fn safeWriteThroughASymlinkKeepsTheLinkTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try SaveScratch.init(io, alloc);
+    defer s.deinit();
+    const target = try s.put("real.txt", "old\n");
+    defer alloc.free(target);
+    const link = try s.join("link.txt");
+    defer alloc.free(link);
+    const cwd = std.Io.Dir.cwd();
+    try cwd.symLink(io, "real.txt", link, .{});
+
+    try testz.expectEqual(try safewrite.write(alloc, io, link, "new\n"), .atomic);
+
+    const lst = try cwd.statFile(io, link, .{ .follow_symlinks = false });
+    try testz.expectEqual(lst.kind, .sym_link);
+    const got = try s.read(target);
+    defer alloc.free(got);
+    try testz.expectEqualStr(got, "new\n");
+}
+
+pub fn safeWriteKeepsHardLinksTogetherByWritingInPlaceTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try SaveScratch.init(io, alloc);
+    defer s.deinit();
+    const a = try s.put("a.txt", "old\n");
+    defer alloc.free(a);
+    const b = try s.join("b.txt");
+    defer alloc.free(b);
+    const cwd = std.Io.Dir.cwd();
+    try cwd.hardLink(a, cwd, b, io, .{});
+
+    try testz.expectEqual(try safewrite.write(alloc, io, a, "new\n"), .in_place);
+
+    // The other name sees the new text: still one file.
+    const got = try s.read(b);
+    defer alloc.free(got);
+    try testz.expectEqualStr(got, "new\n");
+}
+
+pub fn safeWriteCreatesANewFileTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try SaveScratch.init(io, alloc);
+    defer s.deinit();
+    const p = try s.join("fresh.txt");
+    defer alloc.free(p);
+
+    _ = try safewrite.write(alloc, io, p, "hello\n");
+
+    const got = try s.read(p);
+    defer alloc.free(got);
+    try testz.expectEqualStr(got, "hello\n");
+}
+
 pub fn diskWatchReloadsCleanAndWarnsDirtyOnceTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     _ = alloc;
@@ -7017,7 +7151,7 @@ pub fn editorBareCommandsAskWithTheFileDialogTest(_: std.Io, alloc: std.mem.Allo
         else => return error.TestUnexpectedResult,
     }
     switch (try keys.feed(&ed, ":saveas out.md<cr>")) {
-        .write => |p| try testz.expectEqualStr(p.?, "out.md"),
+        .write => |w| try testz.expectEqualStr(w.path.?, "out.md"),
         else => return error.TestUnexpectedResult,
     }
     switch (try keys.feed(&ed, ":wsopen! x.zoe-workspace<cr>")) {
@@ -8271,12 +8405,15 @@ pub fn readOnlyWriteNeedsBangTest(_: std.Io, alloc: std.mem.Allocator) !void {
     }
     try testz.expectEqualStr(ed.status.items, Editor.read_only_write_msg);
     switch (try keys.feed(&ed, ":w!<cr>")) {
-        .write => |p| try testz.expectTrue(p == null),
+        .write => |w| {
+            try testz.expectTrue(w.path == null);
+            try testz.expectTrue(w.force);
+        },
         else => try testz.fail(),
     }
     // `:w <name>` writes a copy, which is allowed.
     switch (try keys.feed(&ed, ":w copy.txt<cr>")) {
-        .write => |p| try testz.expectEqualStr(p.?, "copy.txt"),
+        .write => |w| try testz.expectEqualStr(w.path.?, "copy.txt"),
         else => try testz.fail(),
     }
     // An untouched read-only buffer: `:wq` / `:x` just quit.

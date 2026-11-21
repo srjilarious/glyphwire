@@ -2630,3 +2630,133 @@ pub fn embeddedShellJobIgnoresInputWhileBlurredTest(_: std.Io, alloc: std.mem.Al
     try waitForPanelText(&reporter, panel, "got:ok");
     try testz.expectTrue(!try panelHasText(&reporter, panel, "host"));
 }
+
+fn expectFile(io: std.Io, alloc: std.mem.Allocator, path: []const u8, expected: []const u8) !void {
+    const got = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1 << 16));
+    defer alloc.free(got);
+    try testz.expectEqualStr(got, expected);
+}
+
+fn waitForFile(io: std.Io, alloc: std.mem.Allocator, path: []const u8, expected: []const u8) !void {
+    var attempts: usize = 0;
+    while (attempts < 500) : (attempts += 1) {
+        const got = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1 << 16)) catch null;
+        if (got) |g| {
+            defer alloc.free(g);
+            if (std.mem.eql(u8, g, expected)) return;
+        }
+        std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+    }
+    return error.TimedOutWaitingForFile;
+}
+
+fn pressLetter(reporter: *glyphwire.Client, key: glyphwire.Key, text: []const u8) !void {
+    try reporter.reportKey(key, true);
+    try reporter.reportText(text);
+    try reporter.reportKey(key, false);
+}
+
+/// zoe's `:w` on a file something else changed since zoe read it stops
+/// and asks before writing (review G5): n leaves the other program's
+/// text on disk, and y then writes zoe's.
+pub fn zoeAsksBeforeOverwritingAFileChangedOnDiskTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const cwd = std.Io.Dir.cwd();
+
+    var ctx = try glyphwire.Context.init(alloc, 100, 30, 0);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-zoe-save-e2e-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
+
+    // A scratch home: zoe's config, backups and session memory all land
+    // under it, and it is zoe's cwd so the sidebar has one file in it.
+    const base = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-zoe-save-e2e-{d}", .{std.Thread.getCurrentId()});
+    defer alloc.free(base);
+    cwd.deleteTree(io, base) catch {};
+    try cwd.createDirPath(io, base);
+    defer cwd.deleteTree(io, base) catch {};
+    const file = try std.fs.path.join(alloc, &.{ base, "notes.txt" });
+    defer alloc.free(file);
+    try cwd.writeFile(io, .{ .sub_path = file, .data = "one\n" });
+
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    const zoe_path = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/zoe", .{cwd_buf[0..cwd_len]});
+    defer alloc.free(zoe_path);
+
+    var env = std.process.Environ.Map.init(alloc);
+    defer env.deinit();
+    try helpers.putSessionEnv(&env, socket_path);
+    try env.put("HOME", base);
+    try env.put("XDG_STATE_HOME", base);
+    try env.put("XDG_CONFIG_HOME", base);
+    try env.put("XDG_RUNTIME_DIR", base);
+    try env.put("GLYPHWIRE_CONFIG_DIR", base);
+
+    var child = try spawnChecked(io, .{
+        .argv = &.{ zoe_path, "notes.txt" },
+        .environ_map = &env,
+        .cwd = .{ .path = base },
+    });
+    defer child.kill(io);
+
+    var reporter = try helpers.connectReporter(io, alloc, socket_path);
+    defer reporter.deinit();
+
+    // zoe draws in a context of its own, which this test has no token
+    // for, so what it checks is the file. The context appearing (and a
+    // moment for zoe to subscribe and read the file) is the cue to type.
+    try waitForContextCount(&reporter, 2);
+    std.Io.sleep(io, .fromMilliseconds(500), .awake) catch {};
+
+    // A plain edit and `:w` first: the file as zoe left it is written
+    // without a question. This is also what shows zoe is taking keys.
+    try insertAtStart(&reporter, "x");
+    try typeCommand(&reporter, ":w");
+    try waitForFile(io, alloc, file, "xone\n");
+
+    // Another edit, then another program writes the file (a different
+    // size, so the stamp moves whatever the mtime resolution).
+    try insertAtStart(&reporter, "y");
+    try cwd.writeFile(io, .{ .sub_path = file, .data = "from elsewhere\n" });
+
+    // `:w` asks instead of writing...
+    try typeCommand(&reporter, ":w");
+    std.Io.sleep(io, .fromMilliseconds(500), .awake) catch {};
+    try expectFile(io, alloc, file, "from elsewhere\n");
+    // ...and n leaves it alone.
+    try pressLetter(&reporter, .n, "n");
+    std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
+    try expectFile(io, alloc, file, "from elsewhere\n");
+
+    // Asked again, y: zoe's text goes over it.
+    try typeCommand(&reporter, ":w");
+    std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
+    try expectFile(io, alloc, file, "from elsewhere\n");
+    try pressLetter(&reporter, .y, "y");
+    try waitForFile(io, alloc, file, "yxone\n");
+}
+
+/// `i<text><Escape>` in zoe, with the cursor at the start of the line.
+fn insertAtStart(reporter: *glyphwire.Client, text: []const u8) !void {
+    try pressLetter(reporter, .i, "i");
+    try reporter.reportText(text);
+    try reporter.reportKey(.escape, true);
+    try reporter.reportKey(.escape, false);
+}
+
+/// A `:` command and Enter.
+fn typeCommand(reporter: *glyphwire.Client, command: []const u8) !void {
+    try reporter.reportText(command);
+    try reporter.reportKey(.enter, true);
+    try reporter.reportKey(.enter, false);
+}

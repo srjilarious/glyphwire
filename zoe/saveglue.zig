@@ -12,6 +12,17 @@
 //! edit. Last, the bookkeeping: the buffer clean, its backup gone, the
 //! disk stamp current, the language servers told.
 //!
+//! The write itself is `safewrite.write`: a temporary file renamed over
+//! the old one, so a failed save never leaves half a file behind.
+//!
+//! Before writing a buffer to its own file, the save checks that the
+//! file is still the one zoe last read or wrote (`diskwatch.changedSince`).
+//! If something else changed it, the save stops and asks "changed on
+//! disk: overwrite? (y/n)" on the status line (`Overwrite`, `overwriteKey`).
+//! The `!` forms (`:w!`, `:wq!`) skip the question. `:wa` writes what it
+//! can at once and then asks about each changed file in turn; `:wq` and
+//! `:wqa` quit once every answer was y.
+//!
 //! Which fixups apply is per buffer, most specific first: `:set trim=…`
 //! / `:set finalnewline=…` on the buffer, then the buffer's language in
 //! `config.language_settings`, then the global `config` setting
@@ -25,32 +36,94 @@ const Editor = editor.Editor;
 
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
+const glyphwire = @import("glyphwire");
 const diskglue = @import("diskglue.zig");
+const diskwatch = @import("diskwatch.zig");
+const safewrite = @import("safewrite.zig");
 const backupglue = @import("backupglue.zig");
 const lspglue = @import("lspglue.zig");
 const syntaxglue = @import("syntaxglue.zig");
 const Slot = ui.Slot;
 
+/// What a save may skip. Both are the `!` forms' doing.
+pub const Force = struct {
+    /// Write a read-only buffer.
+    read_only: bool = false,
+    /// Write over a file that changed on disk without asking.
+    changed: bool = false,
+};
+
+/// How a save ended. `asked` means it is waiting on the overwrite
+/// question; the buffer is still modified.
+pub const Result = enum { written, failed, asked };
+
+/// What happens after the overwrite question is answered.
+pub const Then = enum { none, quit };
+
+/// The saves waiting on "changed on disk: overwrite? (y/n)". While
+/// `queue` is not empty the keyboard is the question's (`Modal.overwrite`).
+pub const Overwrite = struct {
+    /// The buffers still to ask about; the first is the one on the
+    /// status line now. Not owned: the question takes every key and
+    /// click, so nothing can close them while they wait.
+    queue: std.ArrayList(*Slot) = .empty,
+    /// `:wq` / `:wqa`: quit once the queue is done, if every answer was y.
+    then: Then = .none,
+    /// An n (or a write that failed) since the queue started, which
+    /// cancels `then`.
+    declined: bool = false,
+
+    pub fn deinit(self: *Overwrite, alloc: std.mem.Allocator) void {
+        self.queue.deinit(alloc);
+    }
+
+    pub fn pending(self: *const Overwrite) bool {
+        return self.queue.items.len > 0;
+    }
+};
+
 /// Writes the focused buffer: to `target` (`:w <name>`, which also
-/// renames it) or to its own file. `force` is the `!` form: a read-only
-/// buffer is only written with it.
-pub fn save(self: *Ui, target: ?[]const u8, force: bool) void {
-    _ = saveSlot(self, self.buf, target, force);
+/// renames it) or to its own file. `then` is what to do once it is
+/// written, if it has to ask first.
+pub fn save(self: *Ui, target: ?[]const u8, force: Force, then: Then) Result {
+    const r = saveSlot(self, self.buf, target, force);
+    if (r == .asked) self.overwrite.then = then;
+    return r;
 }
 
 /// `save` for any buffer, so `:wa` can write the ones not on screen.
-/// True when the file was written; otherwise the reason is on that
-/// buffer's status line.
-pub fn saveSlot(self: *Ui, slot: *Slot, target: ?[]const u8, force: bool) bool {
+/// On `failed` the reason is on that buffer's status line; on `asked`
+/// the buffer is queued in `Ui.overwrite` and the question is up.
+pub fn saveSlot(self: *Ui, slot: *Slot, target: ?[]const u8, force: Force) Result {
     const dest = target orelse slot.ed.path orelse {
         slot.ed.setStatus("E32: No file name", .{});
-        return false;
+        return .failed;
     };
     // `:w <name>` is let through: it writes a different file.
-    if (target == null and !force and slot.ed.buf.format.read_only) {
+    if (target == null and !force.read_only and slot.ed.buf.format.read_only) {
         slot.ed.setStatus(Editor.read_only_write_msg, .{});
-        return false;
+        return .failed;
     }
+    if (!force.changed and writesOwnFile(slot, target) and
+        diskwatch.changedSince(slot.doc.disk, diskglue.diskStamp(self, dest)))
+    {
+        ask(self, slot) catch return .failed;
+        return .asked;
+    }
+    return if (writeSlot(self, slot, target, dest)) .written else .failed;
+}
+
+/// Whether a save to `target` writes the buffer's own file, the only one
+/// zoe has a disk stamp for.
+fn writesOwnFile(slot: *Slot, target: ?[]const u8) bool {
+    const t = target orelse return true;
+    const own = slot.ed.path orelse return false;
+    return std.mem.eql(u8, t, own);
+}
+
+/// The write and its bookkeeping, once every check has passed. True
+/// when the file was written.
+fn writeSlot(self: *Ui, slot: *Slot, target: ?[]const u8, dest: []const u8) bool {
     // The other views of this document follow the fixup through the
     // journal, like any other edit.
     if (slot.ed.applySaveFixups(saveFixupsFor(self, slot)) catch false) {
@@ -63,8 +136,8 @@ pub fn saveSlot(self: *Ui, slot: *Slot, target: ?[]const u8, force: bool) bool {
     const bytes = fileformat.encode(self.alloc, text, slot.ed.buf.format.line_ending) catch return false;
     defer self.alloc.free(bytes);
 
-    std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = dest, .data = bytes }) catch {
-        slot.ed.setStatus("E212: Can't open file for writing: {s}", .{dest});
+    _ = safewrite.write(self.alloc, self.io, dest, bytes) catch |err| {
+        slot.ed.setStatus("E212: Can't write \"{s}\": {s}", .{ dest, @errorName(err) });
         return false;
     };
     // A file that mixed line endings has just been normalised.
@@ -111,30 +184,39 @@ pub fn saveSlot(self: *Ui, slot: *Slot, target: ?[]const u8, force: bool) bool {
 /// skipped and named on the status line, and the rest are still written
 /// (vim's E141 / E505). True when nothing modified is left behind, which
 /// is what `:wqa` needs before it may quit.
-pub fn saveAll(self: *Ui) bool {
+pub fn saveAll(self: *Ui, then: Then) bool {
     var written: usize = 0;
     var failed: ?*Slot = null;
     var failures: usize = 0;
+    var asked: usize = 0;
     for (self.group_list.items, 0..) |g, gi| {
         for (g.buffers.items, 0..) |slot, si| {
             if (!slot.ed.buf.dirty) continue;
             if (shownEarlier(self, slot, gi, si)) continue;
-            const ok = if (slot.ed.path == null) blk: {
+            const r: Result = if (slot.ed.path == null) blk: {
                 slot.ed.setStatus("E141: No file name for buffer", .{});
-                break :blk false;
+                break :blk .failed;
             } else if (slot.ed.buf.format.read_only) blk: {
                 slot.ed.setStatus("E505: \"{s}\" is read-only (:w! it on its own)", .{slot.ed.path.?});
-                break :blk false;
-            } else saveSlot(self, slot, null, false);
-            if (ok) {
-                written += 1;
-            } else {
-                failures += 1;
-                if (failed == null) failed = slot;
+                break :blk .failed;
+            } else saveSlot(self, slot, null, .{});
+            switch (r) {
+                .written => written += 1,
+                .asked => asked += 1,
+                .failed => {
+                    failures += 1;
+                    if (failed == null) failed = slot;
+                },
             }
         }
     }
     self.status_dirty = true;
+    // The question is on the status line and has the last word; `:wqa`
+    // quits after it only if nothing else was left behind.
+    if (asked > 0) {
+        self.overwrite.then = if (failures == 0) then else .none;
+        return false;
+    }
     if (failed) |f| {
         // The first failure's reason, on the line that is shown, with how
         // many more there were.
@@ -153,6 +235,56 @@ pub fn saveAll(self: *Ui) bool {
         self.buf.ed.setStatus("{d} file{s} written", .{ written, if (written == 1) "" else "s" });
     }
     return true;
+}
+
+/// Queues `slot` for the overwrite question, asking now if it is first.
+fn ask(self: *Ui, slot: *Slot) !void {
+    for (self.overwrite.queue.items) |s| if (s == slot) return;
+    try self.overwrite.queue.append(self.alloc, slot);
+    if (self.overwrite.queue.items.len == 1) {
+        self.overwrite.declined = false;
+        askFirst(self);
+    }
+}
+
+/// Puts the question about the first queued buffer on the focused
+/// status line, which is the one on screen whichever buffer it is about.
+fn askFirst(self: *Ui) void {
+    const slot = self.overwrite.queue.items[0];
+    self.buf.ed.setStatus("\"{s}\" changed on disk since it was read: overwrite? (y/n)", .{slot.ed.path orelse "[No Name]"});
+    self.status_dirty = true;
+}
+
+/// The answer to the overwrite question: y writes the file as the buffer
+/// has it, n leaves both alone, Escape is n. Any other key asks again.
+/// Then the next queued buffer is asked about, and after the last one
+/// a `:wq` / `:wqa` quits if every answer was y.
+pub fn overwriteKey(self: *Ui, k: glyphwire.KeyEvent) !void {
+    self.status_dirty = true;
+    // The same key comes again as `text`, which must not reach the
+    // editor once the question is gone.
+    if (!k.ctrl() and k.key.isLetter()) self.swallow_text = .any;
+    const answer: u8 = if (k.key == .escape) 'n' else if (k.ctrl() or k.alt()) 0 else k.key.letter() orelse 0;
+    const slot = self.overwrite.queue.items[0];
+    switch (answer) {
+        // The read-only check was passed (or forced) when it was asked.
+        'y' => if (saveSlot(self, slot, null, .{ .read_only = true, .changed = true }) != .written) {
+            self.overwrite.declined = true;
+        },
+        'n' => {
+            self.overwrite.declined = true;
+            slot.ed.setStatus("\"{s}\" not written", .{slot.ed.path orelse "[No Name]"});
+        },
+        else => return askFirst(self),
+    }
+    _ = self.overwrite.queue.orderedRemove(0);
+    // What the answer did, on the line that is shown.
+    if (slot != self.buf) self.buf.ed.setStatus("{s}", .{slot.ed.status.items});
+    if (self.overwrite.pending()) return askFirst(self);
+
+    const then = self.overwrite.then;
+    self.overwrite.then = .none;
+    if (then == .quit and !self.overwrite.declined) self.quitChecked(false);
 }
 
 /// Whether `slot`'s document already came up in an earlier group or tab

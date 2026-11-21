@@ -289,9 +289,9 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:[range]s/pat/rep/[flags]` | Substitute (see below) |
 | `:[range]s` | Repeat the last substitution on `range`, without its flags |
 | `:{a},{b}` `:'<,'>` | Jump to the range's last line |
-| `:w [path]` | Write (with a path: save as). A read-only buffer refuses a bare `:w` (E45) |
-| `:w!` | Write a read-only buffer anyway |
-| `:wa` (`:wall`) | Write every modified buffer; ones with no name or read-only are skipped and reported |
+| `:w [path]` | Write (with a path: save as). A read-only buffer refuses a bare `:w` (E45); a file changed on disk since zoe read it asks `overwrite? (y/n)` first |
+| `:w!` | Write a read-only buffer, or a file changed on disk, without asking |
+| `:wa` (`:wall`) | Write every modified buffer; ones with no name or read-only are skipped and reported, changed-on-disk ones asked about in turn |
 | `:q` `:q!` `:wq` `:x` `:wq!` `:x!` | Quit / write and quit (`:q` keeps unsaved changes in their backups; `:q!` throws them away) |
 | `:qa` `:qa!` (`:qall`, `:quitall`) | Same as `:q` / `:q!`: zoe quits as a whole, and checks every buffer either way |
 | `:wqa` `:xa` (`:wqall`, `:xall`) | `:wa`, then quit if every write landed |
@@ -353,7 +353,10 @@ pattern becomes the one `n` repeats.
 Files changed outside zoe are noticed within about a second. A buffer with
 no unsaved edits reloads in place, keeping its cursor and scroll; one with
 edits is left alone and the status line shows `W11` once per change, so
-`:e!` (take the disk's) or `:w` (keep yours) is a deliberate choice. A
+`:e!` (take the disk's) or `:w` then `y` (keep yours) is a deliberate
+choice. Saves are atomic: a temporary file renamed over the old one, with
+its mode and owner (hard-linked files, and ones in a directory you can't
+write, are written in place). A
 file deleted (or moved away) puts a red ✘ in front of its tab's name and leaves
 the buffer as it was; `:w` writes it back and clears the mark.
 `file_watch` in `zoe.conf.lua` picks what notices: `"poll"` (the default,

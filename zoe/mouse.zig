@@ -147,6 +147,8 @@ pub fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
             return;
         },
         .jump, .recover => {},
+        // A click could close a tab the question is waiting on.
+        .overwrite => return,
     };
 
     // A middle click on a tab closes it, the browser way, with the

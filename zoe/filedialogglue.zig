@@ -205,7 +205,7 @@ fn accept(self: *Ui, path: []const u8) !void {
     switch (self.file_dialog.kind) {
         .open_file => try self.openFile(path),
         // The dialog already asked before replacing a file.
-        .save_as => saveglue.save(self, path, true),
+        .save_as => _ = saveglue.save(self, path, .{ .read_only = true, .changed = true }, .none),
         .add_folder => try workspaceglue.addFolder(self, path),
         .open_workspace => {
             if (self.file_dialog.force) backupglue.discardBackups(self) else if (!backupglue.hotExitReady(self)) return;

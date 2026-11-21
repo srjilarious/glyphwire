@@ -350,7 +350,8 @@ pub fn main(init: std.process.Init) !void {
             .grep,
             .file_dialog,
             => {},
-            .write, .write_quit, .edit => |dest| try headlessSave(io, &ed, dest, init.environ_map.get("HOME")),
+            .write, .write_quit => |w| try headlessSave(alloc, io, &ed, w.path, init.environ_map.get("HOME")),
+            .edit => |dest| try headlessSave(alloc, io, &ed, dest, init.environ_map.get("HOME")),
         }
     }
 
@@ -485,7 +486,7 @@ fn runUi(
 
 /// The headless `:w` -- the UI has its own, since it also refreshes the
 /// statusline.
-fn headlessSave(io: std.Io, ed: *zoe.Editor, raw_target: ?[]const u8, home: ?[]const u8) !void {
+fn headlessSave(alloc: std.mem.Allocator, io: std.Io, ed: *zoe.Editor, raw_target: ?[]const u8, home: ?[]const u8) !void {
     var home_buf: [std.fs.max_path_bytes]u8 = undefined;
     const target = if (raw_target) |t| homepath.expandHome(t, home, &home_buf) else null;
     const dest = target orelse ed.path orelse {
@@ -500,7 +501,9 @@ fn headlessSave(io: std.Io, ed: *zoe.Editor, raw_target: ?[]const u8, home: ?[]c
     const bytes = try zoe.fileformat.encode(ed.alloc, text, ed.buf.format.line_ending);
     defer ed.alloc.free(bytes);
 
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = dest, .data = bytes }) catch {
+    // No "changed on disk?" question here: the headless driver reads
+    // the file, runs its keys and writes it in one go.
+    _ = zoe.safewrite.write(alloc, io, dest, bytes) catch {
         ed.setStatus("E212: Can't open file for writing: {s}", .{dest});
         return;
     };

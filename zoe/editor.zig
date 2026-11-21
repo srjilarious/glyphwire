@@ -137,12 +137,22 @@ pub const Mods = glyphwire.Mods;
 /// What the host must do on zoe's behalf, since the editor itself does no
 /// IO. Returned by every `feed*` call; `.none` for the overwhelming
 /// majority of keystrokes.
+/// What `Outcome.write` and `Outcome.write_quit` ask for.
+pub const Write = struct {
+    /// Null means "the file it was opened from" (`Editor.path`). A
+    /// non-null path borrows `Editor.cmd_arg` and stays valid until the
+    /// next input is fed.
+    path: ?[]const u8,
+    /// The `!` form. The read-only check has already been made here
+    /// (E45); what is left for the host is the other thing `!` skips,
+    /// the "changed on disk: overwrite?" question.
+    force: bool,
+};
+
 pub const Outcome = union(enum) {
     none,
-    /// `:w [path]` -- write the buffer out. A null path means "the file
-    /// it was opened from" (`Editor.path`). A non-null path borrows
-    /// `Editor.cmd_arg` and stays valid until the next input is fed.
-    write: ?[]const u8,
+    /// `:w [path]` -- write the buffer out (see `Write`).
+    write: Write,
     /// The editor yanked or deleted text and it should go on the system
     /// clipboard -- an explicit `y` (visual mode, or the `y` operator), a
     /// visual-mode `d`/`x`/`c`, or any normal-mode delete (`x`, `dd`,
@@ -162,7 +172,7 @@ pub const Outcome = union(enum) {
     /// (the editor reports E37 and returns `.none` instead).
     quit: struct { force: bool },
     /// `:wq` / `:x` -- write, then quit if the write succeeded.
-    write_quit: ?[]const u8,
+    write_quit: Write,
     /// `:wa` -- write every modified buffer that has a file name. The
     /// buffers are `zoe/ui.zig`'s, like `buffer_step`'s.
     write_all,
@@ -3825,7 +3835,7 @@ pub const Editor = struct {
         }
         // `:saveas <path>` is `:w <path>`; bare, it asks where.
         if (eq(u8, name, "saveas") or eq(u8, name, "sav")) {
-            return if (arg_opt) |a| .{ .write = a } else .{ .file_dialog = .{ .kind = .save_as } };
+            return if (arg_opt) |a| .{ .write = .{ .path = a, .force = false } } else .{ .file_dialog = .{ .kind = .save_as } };
         }
         if (eq(u8, name, "set")) {
             // The one option that is the host's: which language the
@@ -3846,9 +3856,9 @@ pub const Editor = struct {
         // through.
         if (eq(u8, name, "w") or eq(u8, name, "write")) {
             if (arg_opt == null and self.refuseReadOnlyWrite()) return .none;
-            return .{ .write = arg_opt };
+            return .{ .write = .{ .path = arg_opt, .force = false } };
         }
-        if (eq(u8, name, "w!") or eq(u8, name, "write!")) return .{ .write = arg_opt };
+        if (eq(u8, name, "w!") or eq(u8, name, "write!")) return .{ .write = .{ .path = arg_opt, .force = true } };
         // The all-buffer forms. Only the UI sees every buffer, so these
         // just name what was asked; the E37 / E45 checks are its.
         if (eq(u8, name, "wa") or eq(u8, name, "wall")) return .write_all;
@@ -3915,10 +3925,10 @@ pub const Editor = struct {
             // plain `:q`.
             if (arg_opt == null and self.buf.format.read_only and !self.buf.dirty) return .{ .quit = .{ .force = false } };
             if (arg_opt == null and self.refuseReadOnlyWrite()) return .none;
-            return .{ .write_quit = arg_opt };
+            return .{ .write_quit = .{ .path = arg_opt, .force = false } };
         }
         if (eq(u8, name, "q!") or eq(u8, name, "quit!")) return .{ .quit = .{ .force = true } };
-        if (eq(u8, name, "wq!") or eq(u8, name, "x!")) return .{ .write_quit = arg_opt };
+        if (eq(u8, name, "wq!") or eq(u8, name, "x!")) return .{ .write_quit = .{ .path = arg_opt, .force = true } };
         if (eq(u8, name, "q") or eq(u8, name, "quit")) {
             if (self.buf.dirty and !self.hot_exit) {
                 self.setStatus("E37: No write since last change (add ! to override)", .{});

@@ -399,6 +399,10 @@ pub const Modal = enum {
     /// A backup that no longer matches its file, asking r/d/s before the
     /// buffer takes anything else.
     recover,
+    /// A save whose file changed on disk, asking y/n before it writes
+    /// (`saveglue.overwriteKey`). Clicks are ignored while it is up: the
+    /// buffers it waits on must not be closed under it.
+    overwrite,
 };
 
 /// The host reports a key before the text it types, in the same frame;
@@ -895,6 +899,8 @@ pub const Ui = struct {
     theme_source: themepicker.Source,
 
     backups: backupglue.Backups = .{},
+    /// Saves waiting on "changed on disk: overwrite? (y/n)".
+    overwrite: saveglue.Overwrite = .{},
     langs: syntaxglue.Languages,
 
     /// tree-sitter syntax highlighting: the config, the grammar registry
@@ -1550,6 +1556,7 @@ pub const Ui = struct {
         // Before the context goes: the shell draws on a layer inside it,
         // and this is what tells it to leave.
         self.shell.deinit();
+        self.overwrite.deinit(self.alloc);
         // Each server gets `shutdown`/`exit` and then, if it has not gone,
         // a kill -- bounded, so quitting zoe never waits on a language
         // server that has stopped listening. See `lsp.Server.deinit`.
@@ -1661,7 +1668,7 @@ pub const Ui = struct {
             // E32.
             .save => {
                 if (self.buf.ed.path == null) return self.performUi(.saveAs);
-                saveglue.save(self, null, false);
+                _ = saveglue.save(self, null, .{}, .none);
                 self.status_dirty = true;
             },
             // The file finder, in every mode -- the chord every editor
@@ -2129,6 +2136,7 @@ pub const Ui = struct {
         if (self.finder.isOpen()) return .finder;
         if (self.jump_labels.shown != null) return .jump;
         if (backupglue.recoverPending(self)) return .recover;
+        if (self.overwrite.pending()) return .overwrite;
         return null;
     }
 
@@ -2187,6 +2195,10 @@ pub const Ui = struct {
                     .finder => return self.finderKey(k),
                     .jump => return jumpglue.jumpKey(self, k),
                     .recover => if (!isModifierKey(k.key)) return backupglue.recoverKey(self, k),
+                    .overwrite => {
+                        if (!isModifierKey(k.key)) try saveglue.overwriteKey(self, k);
+                        return;
+                    },
                 };
 
                 // The key after Ctrl+W. A modifier pressed on the way to
@@ -2294,7 +2306,7 @@ pub const Ui = struct {
                     .grep => return grepglue.grepText(self, t.text),
                     .pick => return pickglue.pickText(self, t.text),
                     .theme_picker => return theming.pickerText(self, t.text),
-                    .ext_list, .recover => return,
+                    .ext_list, .recover, .overwrite => return,
                     .palette => return self.palette.text(t.text),
                     .finder => return self.finder.text(t.text),
                     .jump => return jumpglue.jumpText(self, t.text),
@@ -2317,7 +2329,7 @@ pub const Ui = struct {
                     .grep => return grepglue.grepText(self, t.text),
                     .pick => return pickglue.pickText(self, t.text),
                     .theme_picker => return theming.pickerText(self, t.text),
-                    .ext_list, .recover => return,
+                    .ext_list, .recover, .overwrite => return,
                     .palette => return self.palette.text(t.text),
                     .finder => return self.finder.text(t.text),
                     // Not a label typed: the jump ends, and the paste
@@ -2469,7 +2481,7 @@ pub const Ui = struct {
     /// was, the way it leaves every other file. Otherwise every buffer's
     /// unsaved edits must be backed up (`hotExitReady`) -- or, with
     /// backups off, there must be none -- and the workspace is saved.
-    fn quitChecked(self: *Ui, force: bool) void {
+    pub fn quitChecked(self: *Ui, force: bool) void {
         if (force) {
             backupglue.discardBackups(self);
         } else {
@@ -2484,20 +2496,23 @@ pub const Ui = struct {
         switch (outcome) {
             .none => {},
             // The editor has already refused a plain `:w` on a read-only
-            // buffer (E45), so whatever arrives here is let through.
-            .write => |target| saveglue.save(self, self.expandArg(target, &home_buf), true),
-            .write_quit => |target| {
-                saveglue.save(self, self.expandArg(target, &home_buf), true);
-                if (self.buf.ed.buf.dirty) return;
-                self.quitChecked(false);
+            // buffer (E45), so whatever arrives here is let through. The
+            // `!` is still the editor's to pass on: it also skips the
+            // "changed on disk" question.
+            .write => |w| _ = saveglue.save(self, self.expandArg(w.path, &home_buf), .{ .read_only = true, .changed = w.force }, .none),
+            // Quits now if the write landed, or after the overwrite
+            // question if it asked one and got a y.
+            .write_quit => |w| {
+                const r = saveglue.save(self, self.expandArg(w.path, &home_buf), .{ .read_only = true, .changed = w.force }, .quit);
+                if (r == .written) self.quitChecked(false);
             },
             // `:q` already quits zoe, not a tab, and already checks every
             // buffer (`hotExitReady`), so `:qa` is the same command under
             // the name people type when they have several open.
             .quit => |q| self.quitChecked(q.force),
             .quit_all => |q| self.quitChecked(q.force),
-            .write_all => _ = saveglue.saveAll(self),
-            .write_quit_all => if (saveglue.saveAll(self)) self.quitChecked(false),
+            .write_all => _ = saveglue.saveAll(self, .none),
+            .write_quit_all => if (saveglue.saveAll(self, .quit)) self.quitChecked(false),
             // `:e <path>` opens a tab; a bare `:e` re-reads this one.
             .edit => |target| {
                 if (self.expandArg(target, &home_buf)) |t| try self.openFile(t) else try diskglue.reloadCurrent(self);

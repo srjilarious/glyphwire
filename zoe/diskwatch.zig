@@ -64,6 +64,16 @@ pub fn gone(known: ?Stamp, current: ?Stamp) bool {
     return known != null and current == null;
 }
 
+/// Whether a save should ask before overwriting: the file on disk is not
+/// the one zoe last read or wrote (`known`). A file that appeared under a
+/// buffer zoe never had on disk counts (someone else created it). A file
+/// that is gone does not: writing it back is what `:w` is for.
+pub fn changedSince(known: ?Stamp, current: ?Stamp) bool {
+    const now = current orelse return false;
+    const was = known orelse return true;
+    return !now.eql(was);
+}
+
 /// What to do about one buffer's file. `known` is the stamp zoe last
 /// read or wrote (null for a buffer that never had one on disk), `warned`
 /// the changed stamp already reported for a modified buffer, `current`

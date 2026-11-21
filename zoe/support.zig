@@ -35,6 +35,7 @@ pub const diag = @import("diag.zig");
 pub const hover = @import("hover.zig");
 pub const complete = @import("complete.zig");
 pub const diskwatch = @import("diskwatch.zig");
+pub const safewrite = @import("safewrite.zig");
 pub const inotify = @import("applib").inotify;
 pub const cmdhistory = @import("cmdhistory.zig");
 pub const pathmenu = @import("pathmenu.zig");

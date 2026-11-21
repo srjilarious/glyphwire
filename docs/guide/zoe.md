@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.35.1. Every key is in the
+This page covers `zoe` 0.36.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -202,6 +202,20 @@ after a save puts the whitespace back. `:set trim=off` or
 `RO` on the status line, no edits, and `:w` refused unless it is `:w!`.
 A file you can't write opens read-only by itself. `:set noro` makes it
 editable again.
+
+## Saving safely
+
+A save writes a new file next to the old one and renames it into place,
+so a crash or a full disk mid-save leaves the old file whole. The file
+keeps its mode and owner, and a symlink stays a symlink. A file with more
+than one hard link, or one in a directory you can't create files in, is
+written in place as before.
+
+If something else changed the file since zoe read it, `:w` and Ctrl+S
+stop and ask `changed on disk since it was read: overwrite? (y/n)`. `n`
+(or Escape) keeps the other version on disk; `:e!` then loads it. `:w!`
+writes without asking. `:wa` writes the rest first and asks about each
+changed file in turn, and `:wq` / `:wqa` quit once every answer was `y`.
 
 ## Language servers
 
