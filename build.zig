@@ -211,7 +211,7 @@ const apps = [_]App{
     // with `lua` (salacommander.conf.lua).
     .{
         .name = "salacommander",
-        .version = "0.20.0",
+        .version = "0.21.0",
         .root = "salacommander/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "dividerconf", "applib", "zargunaught", "salacommander_support" },
         .lua = true,

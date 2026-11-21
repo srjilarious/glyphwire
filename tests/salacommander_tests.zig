@@ -1915,9 +1915,12 @@ pub fn openActionUserEntriesBeatDefaultsTest(_: std.Io, _: std.mem.Allocator) !v
     try testz.expectEqualStr(openaction.resolve(&user, "/tmp/shot.jpg").?, "gw-view --interactive {sel}");
 }
 
-pub fn openActionBuildsArgvTest(_: std.Io, _: std.mem.Allocator) !void {
+pub fn openActionBuildsArgvTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var buf: [openaction.max_args][]const u8 = undefined;
-    const argv = try openaction.buildArgv(&buf, "gw-read {sel}", "/tmp/a b.cbz");
+    const argv = try openaction.buildArgv(arena, &buf, "gw-read {sel}", "/tmp/a b.cbz");
     try testz.expectEqual(argv.len, 2);
     try testz.expectEqualStr(argv[0], "gw-read");
     // The path is one argument, spaces and all: there is no shell to
@@ -1925,17 +1928,25 @@ pub fn openActionBuildsArgvTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectEqualStr(argv[1], "/tmp/a b.cbz");
 
     // A template that never says {sel} gets the path appended.
-    const appended = try openaction.buildArgv(&buf, "zathura --mode fullscreen", "/tmp/x.pdf");
+    const appended = try openaction.buildArgv(arena, &buf, "zathura --mode fullscreen", "/tmp/x.pdf");
     try testz.expectEqual(appended.len, 4);
     try testz.expectEqualStr(appended[3], "/tmp/x.pdf");
 
     // {sel} can sit anywhere; the rest of the words keep their order.
-    const middle = try openaction.buildArgv(&buf, "gw-view {sel} --loop", "/tmp/x.png");
+    const middle = try openaction.buildArgv(arena, &buf, "gw-view {sel} --loop", "/tmp/x.png");
     try testz.expectEqual(middle.len, 3);
     try testz.expectEqualStr(middle[1], "/tmp/x.png");
     try testz.expectEqualStr(middle[2], "--loop");
 
-    try testz.expectError(openaction.buildArgv(&buf, "   ", "/tmp/x.png"), error.EmptyCommand);
+    // Quotes keep a word whole, the way gw-shell reads them, and a
+    // quoted '{sel}' is the literal text.
+    const quoted = try openaction.buildArgv(arena, &buf, "\"/opt/My Viewer/run\" --title '{sel}' {sel}", "/tmp/x.png");
+    try testz.expectEqual(quoted.len, 4);
+    try testz.expectEqualStr(quoted[0], "/opt/My Viewer/run");
+    try testz.expectEqualStr(quoted[2], "{sel}");
+    try testz.expectEqualStr(quoted[3], "/tmp/x.png");
+
+    try testz.expectError(openaction.buildArgv(arena, &buf, "   ", "/tmp/x.png"), error.EmptyCommand);
 }
 
 pub fn configReadsOpenActionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
@@ -2005,16 +2016,18 @@ pub fn configReadsTerminalOpenActionsTest(_: std.Io, alloc: std.mem.Allocator) !
     try testz.expectTrue(def.config.operation_questions == .pane);
 }
 
-pub fn terminalCommandGoesBehindGwShellTest(_: std.Io, _: std.mem.Allocator) !void {
+pub fn terminalCommandGoesBehindGwShellTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
     var buf: [openaction.max_args][]const u8 = undefined;
-    const argv = try openaction.buildCommand(&buf, "vim -R {sel}", "/tmp/a b.txt", true);
+    const argv = try openaction.buildCommand(arena_state.allocator(), &buf, "vim -R {sel}", "/tmp/a b.txt", true);
     try testz.expectEqual(argv.len, 6);
     try testz.expectEqualStr(argv[0], "gw-shell");
     try testz.expectEqualStr(argv[1], "--run");
     try testz.expectEqualStr(argv[2], "--");
     try testz.expectEqualStr(argv[3], "vim");
     try testz.expectEqualStr(argv[5], "/tmp/a b.txt");
-    const plain = try openaction.buildCommand(&buf, "zoe", "/tmp/x", false);
+    const plain = try openaction.buildCommand(arena_state.allocator(), &buf, "zoe", "/tmp/x", false);
     try testz.expectEqual(plain.len, 2);
     try testz.expectEqualStr(plain[0], "zoe");
 }

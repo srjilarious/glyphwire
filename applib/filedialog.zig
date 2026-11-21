@@ -736,7 +736,7 @@ pub const Dialog = struct {
                 .{ .text = std.fs.path.basename(path), .fg = s.text_fg },
                 .{ .text = "? y/n" },
             }, .{ .layer = self.footer_layer, .row = 1, .col = 0, .fg = s.error_fg, .max_cols = cols, .pad = true });
-        } else if (p.message) |msg| {
+        } else if (p.message.text()) |msg| {
             try b.writeSpans(&.{ .{ .text = " " }, .{ .text = msg } }, .{ .layer = self.footer_layer, .row = 1, .col = 0, .fg = s.error_fg, .max_cols = cols, .pad = true });
         } else {
             const hint = switch (p.mode) {

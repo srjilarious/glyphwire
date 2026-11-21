@@ -33,6 +33,7 @@ const LineEdit = @import("lineedit.zig").LineEdit;
 const entries_mod = @import("entries.zig");
 const homepath = @import("homepath.zig");
 const fuzzy = @import("fuzzy.zig");
+const StatusMessage = @import("statusmessage.zig").StatusMessage;
 
 pub const Mode = enum { open_file, pick_dir, save_file };
 
@@ -139,8 +140,8 @@ pub const Picker = struct {
     /// `save_file`'s existing file, waiting on yes or no. Owned.
     pending_replace: ?[]u8 = null,
     /// The last thing that went wrong (an unreadable folder, a typed
-    /// path that isn't there), shown until the next key. Owned.
-    message: ?[]u8 = null,
+    /// path that isn't there), shown until the next key.
+    message: StatusMessage = .{},
 
     pub fn init(alloc: std.mem.Allocator, io: std.Io, opts: Options) !Picker {
         var p: Picker = .{
@@ -182,7 +183,6 @@ pub const Picker = struct {
         self.alloc.free(self.dir);
         if (self.home) |h| self.alloc.free(h);
         if (self.pending_replace) |r| self.alloc.free(r);
-        if (self.message) |m| self.alloc.free(m);
         self.* = undefined;
     }
 
@@ -233,15 +233,12 @@ pub const Picker = struct {
     }
 
     pub fn clearMessage(self: *Picker) void {
-        if (self.message) |m| self.alloc.free(m);
-        self.message = null;
+        _ = self.message.clear();
     }
 
-    /// Replaces `message`. Allocation failure just leaves it empty: a
-    /// note that can't be shown is no reason to fail the key.
+    /// Replaces `message`.
     pub fn setMessage(self: *Picker, comptime fmt: []const u8, args: anytype) void {
-        self.clearMessage();
-        self.message = std.fmt.allocPrint(self.alloc, fmt, args) catch null;
+        self.message.set(fmt, args);
     }
 
     /// The filter in force, or `all_files` when there are none.

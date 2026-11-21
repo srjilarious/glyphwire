@@ -543,6 +543,9 @@ pub fn editArgv(arena: std.mem.Allocator, environ: ?*const std.process.Environ.M
             try cmd.print(arena, " {s}={s}", .{ name, value });
         }
     }
+    // Split on plain spaces, not `applib.wordsplit` like `openaction`:
+    // sudo splits `SUDO_EDITOR` on whitespace itself and honours no
+    // quotes, so a quoted word here could never reach the editor whole.
     var words = std.mem.tokenizeScalar(u8, editor, ' ');
     var any = false;
     while (words.next()) |word| {

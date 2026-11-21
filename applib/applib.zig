@@ -47,6 +47,8 @@
 //!   `fullscreen` opening a program's own context: title, caret, theme,
 //!                size (gwmd, gw-read, salacommander, zoe, gw-hist), and
 //!                keeping its title current (zoe, salacommander)
+//!   `statusmessage` a one-line status message in a fixed buffer
+//!                (gwmd, gw-read, salacommander, the file picker)
 //!   `cli`        exit with a message, connect client + listener
 //!                (gwmd, gw-read, gw-grep, gw-hist, gmux, salacommander,
 //!                zoe, glyphwire-probe)
@@ -131,6 +133,8 @@ pub const fileops = @import("fileops.zig");
 pub const trash = @import("trash.zig");
 pub const pathcomplete = @import("pathcomplete.zig");
 pub const tabstrip = @import("tabstrip.zig");
+pub const statusmessage = @import("statusmessage.zig");
+pub const StatusMessage = statusmessage.StatusMessage;
 pub const syntax = @import("syntax.zig");
 pub const theme = @import("glyphwire").theme;
 

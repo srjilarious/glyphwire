@@ -68,8 +68,9 @@
 --     -- What runs when a file is activated (Enter, double-click),
 --     -- keyed by its extension: lowercased, with or without a leading
 --     -- dot ("md", ".md" and "*.md" are the same key). The value is a
---     -- command, split on spaces -- there is no shell here, so no
---     -- pipes, no quoting, no globs. The word {sel} becomes the file's
+--     -- command split into words the way gw-shell splits a line, so
+--     -- "quoted words" stay whole -- but there is no shell here, so no
+--     -- pipes, no $VARS, no globs. The word {sel} becomes the file's
 --     -- absolute path; a command without one gets the path appended.
 --     --
 --     -- A glyphwire client named here runs in this session: it opens

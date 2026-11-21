@@ -86,6 +86,7 @@ const glyphwire = @import("glyphwire");
 const pane_mod = @import("pane.zig");
 const actions = @import("actions.zig");
 const fileops = @import("applib").fileops;
+const StatusMessage = @import("applib").StatusMessage;
 const attrs = @import("attrs.zig");
 const attrdialog = @import("attrdialog.zig");
 const form_mod = @import("form.zig");
@@ -260,7 +261,7 @@ pub const Ui = struct {
     find: typefind.Prefix = .{},
 
     /// A transient bar message; cleared on the next key.
-    message: ?[]u8 = null,
+    message: StatusMessage = .{},
     pane_dirty: [2]PaneDirty = .{ .full, .full },
     /// The context title: `salacommander` and the active pane's
     /// directory, which glyphwire-host shows in the window title.
@@ -535,7 +536,7 @@ pub const Ui = struct {
         // The listener will get a `layout` for this too, but reading the
         // bounds back now keeps the first frame off guessed geometry.
         try self.readBounds();
-        if (self.dirs.start_error) |err| try self.setMessage("dir_watch: inotify unavailable ({t}), polling", .{err});
+        if (self.dirs.start_error) |err| self.setMessage("dir_watch: inotify unavailable ({t}), polling", .{err});
         return self;
     }
 
@@ -564,7 +565,6 @@ pub const Ui = struct {
         self.keymap.deinit(alloc);
         self.menu_keymap.deinit(alloc);
         self.cfg.deinit(alloc);
-        if (self.message) |m| alloc.free(m);
         // Anything still running keeps its own context and outlives us;
         // only the bookkeeping goes.
         self.launcher.deinit();
@@ -623,14 +623,14 @@ pub const Ui = struct {
                 .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } }
             else
                 .none;
-            var batch = self.listener.batch(timeout);
+            var events = self.listener.drain(timeout);
             while (!self.quit) {
-                const ev = try batch.next() orelse break;
+                const ev = try events.next() orelse break;
                 try self.handleEvent(ev);
             }
             // Nothing arrived: the timeout was the auto-scroll's beat (or
             // the reap poll's, where this does nothing).
-            if (batch.taken == 0) try self.autoScroll();
+            if (events.taken == 0) try self.autoScroll();
         }
     }
 
@@ -836,14 +836,14 @@ pub const Ui = struct {
     fn typeToFind(self: *Ui, text: []const u8) !void {
         if (!self.find.extend(&self.panes[self.active], text)) return;
         self.markDirty(self.active, .bg);
-        try self.setMessage("find: {s}", .{self.find.text()});
+        self.setMessage("find: {s}", .{self.find.text()});
     }
 
     /// Backspace over the prefix. Emptying it is the same as dropping it.
     fn findBackspace(self: *Ui) void {
         if (!self.find.backspace(&self.panes[self.active])) return self.clearFind();
         self.markDirty(self.active, .bg);
-        self.setMessage("find: {s}", .{self.find.text()}) catch {};
+        self.setMessage("find: {s}", .{self.find.text()});
     }
 
     /// Drops the prefix. Called by everything that moves the cursor or
@@ -876,21 +876,21 @@ pub const Ui = struct {
             .activate => try self.activate(i),
             .openSystem => try self.openSystem(i),
             .upToParentDir => {
-                _ = p.upToParentDir() catch |err| try self.setMessage("can't go up: {t}", .{err});
+                _ = p.upToParentDir() catch |err| self.setMessage("can't go up: {t}", .{err});
             },
             .historyBack => {
                 const moved = p.back() catch |err| blk: {
-                    try self.setMessage("can't go back: {t}", .{err});
+                    self.setMessage("can't go back: {t}", .{err});
                     break :blk true;
                 };
-                if (!moved) try self.setMessage("nothing further back", .{});
+                if (!moved) self.setMessage("nothing further back", .{});
             },
             .historyForward => {
                 const moved = p.forward() catch |err| blk: {
-                    try self.setMessage("can't go forward: {t}", .{err});
+                    self.setMessage("can't go forward: {t}", .{err});
                     break :blk true;
                 };
-                if (!moved) try self.setMessage("nothing further forward", .{});
+                if (!moved) self.setMessage("nothing further forward", .{});
             },
             .showHistory => try self.openHistory(),
             .editPath => try self.beginPathEdit(),
@@ -968,7 +968,7 @@ pub const Ui = struct {
             .viewSmall => p.view = .small,
             .viewLarge => p.view = .large,
             .toggleView => p.view = if (p.view == .small) .large else .small,
-            .toggleHidden => p.setShowHidden(!p.show_hidden) catch |err| try self.setMessage("reread failed: {t}", .{err}),
+            .toggleHidden => p.setShowHidden(!p.show_hidden) catch |err| self.setMessage("reread failed: {t}", .{err}),
             .refresh => try self.reloadBoth(),
             .operations => try self.toggleOps(),
             .quit => try self.requestQuit(),
@@ -1074,7 +1074,7 @@ pub const Ui = struct {
     fn otherPaneToSameDir(self: *Ui) !void {
         const i = self.active;
         const path = self.panes[i].path;
-        self.panes[1 - i].load(path) catch |err| try self.setMessage("{s}: {t}", .{ path, err });
+        self.panes[1 - i].load(path) catch |err| self.setMessage("{s}: {t}", .{ path, err });
         self.markDirty(1 - i, .full);
     }
 
@@ -1132,7 +1132,7 @@ pub const Ui = struct {
     fn tabShown(self: *Ui, i: usize) !void {
         self.shown_serial[i] += 1;
         const p = &self.panes[i];
-        p.reload() catch |err| try self.setMessage("{s}: {t}", .{ p.path, err });
+        p.reload() catch |err| self.setMessage("{s}: {t}", .{ p.path, err });
         self.markDirty(i, .full);
     }
 
@@ -1205,7 +1205,7 @@ pub const Ui = struct {
         self.endPathEdit();
         self.clearFind();
         self.shell.open(self.panes[self.active].path, .{ .cols = self.win.cols, .rows = self.win.rows }) catch |err| {
-            try self.setMessage("can't start gw-shell: {t}", .{err});
+            self.setMessage("can't start gw-shell: {t}", .{err});
             return;
         };
         self.bar_dirty = true;
@@ -1215,7 +1215,7 @@ pub const Ui = struct {
         const p = &self.panes[i];
         const result = p.enter() catch |err| {
             const name = if (p.current()) |e| e.name else "..";
-            try self.setMessage("{s}: {t}", .{ name, err });
+            self.setMessage("{s}: {t}", .{ name, err });
             return;
         };
         switch (result) {
@@ -1247,7 +1247,7 @@ pub const Ui = struct {
                 return self.setMessage("{s}: {s} ({s} edits it as root)", .{ name, opspane.errorText(err), chord.format(&kbuf) });
             }
         }
-        try self.setMessage("{s}: {s}", .{ name, opspane.errorText(err) });
+        self.setMessage("{s}: {s}", .{ name, opspane.errorText(err) });
     }
 
     /// Opens a file with whatever `open_actions` says (see
@@ -1258,9 +1258,11 @@ pub const Ui = struct {
         defer self.alloc.free(user);
         const action = openaction.resolveAction(user, path) orelse return self.openExternal(path);
 
+        var arena: std.heap.ArenaAllocator = .init(self.alloc);
+        defer arena.deinit();
         var argv_buf: [openaction.max_args][]const u8 = undefined;
-        const argv = openaction.buildCommand(&argv_buf, action.command, path, action.terminal) catch |err| {
-            try self.setMessage("open_actions \"{s}\": {t}", .{ action.command, err });
+        const argv = openaction.buildCommand(arena.allocator(), &argv_buf, action.command, path, action.terminal) catch |err| {
+            self.setMessage("open_actions \"{s}\": {t}", .{ action.command, err });
             return;
         };
         // Named in the bar for the program, not for the gw-shell that
@@ -1323,7 +1325,7 @@ pub const Ui = struct {
             }
             if (done.launched.land) |l| self.landOn(l);
             var msg_buf: [640]u8 = undefined;
-            if (self.launcher.exitMessage(done, &msg_buf)) |msg| try self.setMessage("{s}", .{msg});
+            if (self.launcher.exitMessage(done, &msg_buf)) |msg| self.setMessage("{s}", .{msg});
         }
     }
 
@@ -1363,11 +1365,11 @@ pub const Ui = struct {
             .stdout = .ignore,
             .stderr = .ignore,
         }) catch |err| {
-            try self.setMessage("couldn't run xdg-open ({t})", .{err});
+            self.setMessage("couldn't run xdg-open ({t})", .{err});
             return;
         };
         _ = child.wait(self.io) catch {};
-        try self.setMessage("opening {s}", .{std.fs.path.basename(path)});
+        self.setMessage("opening {s}", .{std.fs.path.basename(path)});
     }
 
     // ── F4: edit ────────────────────────────────────────────────────────
@@ -1440,8 +1442,10 @@ pub const Ui = struct {
             defer self.alloc.free(prefixed);
             return self.editAsRoot(prefixed, path, land);
         }
+        var arena: std.heap.ArenaAllocator = .init(self.alloc);
+        defer arena.deinit();
         var argv_buf: [openaction.max_args][]const u8 = undefined;
-        const argv = openaction.buildCommand(&argv_buf, template, path, terminal) catch |err| {
+        const argv = openaction.buildCommand(arena.allocator(), &argv_buf, template, path, terminal) catch |err| {
             return self.setMessage("editor \"{s}\": {t}", .{ template, err });
         };
         const name = argv[if (terminal) openaction.terminal_prefix.len else 0];
@@ -1501,7 +1505,7 @@ pub const Ui = struct {
         const i = self.active;
         const p = &self.panes[i];
         const result = if (target.name) |name| p.reveal(target.dir, name) else p.load(target.dir);
-        result catch |err| try self.setMessage("{s}: {t}", .{ target.dir, err });
+        result catch |err| self.setMessage("{s}: {t}", .{ target.dir, err });
         self.markDirty(i, .full);
         self.bar_dirty = true;
         self.shell.setCwd(p.path);
@@ -1604,7 +1608,7 @@ pub const Ui = struct {
         // `load` reorders `recent`, so the path can't be borrowed from it.
         const path = try self.alloc.dupe(u8, p.history.recent.items[idx]);
         defer self.alloc.free(path);
-        p.load(path) catch |err| try self.setMessage("{s}: {t}", .{ path, err });
+        p.load(path) catch |err| self.setMessage("{s}: {t}", .{ path, err });
         self.markDirty(i, .full);
         self.bar_dirty = true;
         self.shell.setCwd(p.path);
@@ -1699,7 +1703,7 @@ pub const Ui = struct {
                 const p = &self.panes[i];
                 const path = try self.resolveTyped(p.path, typed);
                 defer self.alloc.free(path);
-                p.load(path) catch |err| try self.setMessage("{s}: {t}", .{ typed, err });
+                p.load(path) catch |err| self.setMessage("{s}: {t}", .{ typed, err });
                 self.markDirty(i, .full);
                 self.bar_dirty = true;
             },
@@ -1818,9 +1822,9 @@ pub const Ui = struct {
             switch (err) {
                 // Cancelled at the password, or sudo said why in the bar.
                 error.NotRun => {},
-                error.PathAlreadyExists => try self.setMessage("{s} already exists", .{typed}),
-                error.InvalidName => try self.setMessage("can't rename to {s}: a name only, no '/'", .{typed}),
-                else => try self.setMessage("rename {s}: {t}", .{ e.original, err }),
+                error.PathAlreadyExists => self.setMessage("{s} already exists", .{typed}),
+                error.InvalidName => self.setMessage("can't rename to {s}: a name only, no '/'", .{typed}),
+                else => self.setMessage("rename {s}: {t}", .{ e.original, err }),
             }
             return;
         };
@@ -1831,7 +1835,7 @@ pub const Ui = struct {
         self.endNameEdit();
         try self.reloadBoth();
         if (p.rowOf(new_name)) |row| p.setCursor(row);
-        try self.setMessage("renamed to {s}", .{new_name});
+        self.setMessage("renamed to {s}", .{new_name});
     }
 
     /// The followed directories (`dirs`) that came due: re-read them in
@@ -1860,19 +1864,19 @@ pub const Ui = struct {
                 // Type-to-find's prefix was typed against the old listing.
                 if (i == self.active) self.clearFind();
                 const climbed = p.climbToExisting() catch |e| {
-                    try self.setMessage("{s}: {t}", .{ gone, e });
+                    self.setMessage("{s}: {t}", .{ gone, e });
                     return;
                 };
-                try self.setMessage("{s} is gone{s}", .{ gone, if (climbed) "" else ", and so is every folder above it" });
+                self.setMessage("{s} is gone{s}", .{ gone, if (climbed) "" else ", and so is every folder above it" });
             },
-            else => try self.setMessage("{s}: {t}", .{ p.path, err }),
+            else => self.setMessage("{s}: {t}", .{ p.path, err }),
         };
         self.markDirty(i, .full);
     }
 
     fn reloadBoth(self: *Ui) !void {
         for (&self.panes, 0..) |*p, i| {
-            p.reload() catch |err| try self.setMessage("{s}: {t}", .{ p.path, err });
+            p.reload() catch |err| self.setMessage("{s}: {t}", .{ p.path, err });
             self.markDirty(i, .full);
         }
     }
@@ -2290,7 +2294,7 @@ pub const Ui = struct {
         defer alloc.free(line);
 
         try self.client.setClipboard(line);
-        try self.setMessage("copied {d} path{s}", .{ sel.len, if (sel.len == 1) "" else "s" });
+        self.setMessage("copied {d} path{s}", .{ sel.len, if (sel.len == 1) "" else "s" });
     }
 
     // ── File clipboard ──────────────────────────────────────────────────
@@ -2314,7 +2318,7 @@ pub const Ui = struct {
         defer alloc.free(what);
         var kbuf: [48]u8 = undefined;
         const key = if (self.keymap.chordFor(.pasteFiles)) |chord| chord.format(&kbuf) else "paste";
-        try self.setMessage("{s} {s}; {s} in another folder {s} it", .{ if (cut) "cut" else "copied", what, key, if (cut) "moves" else "copies" });
+        self.setMessage("{s} {s}; {s} in another folder {s} it", .{ if (cut) "cut" else "copied", what, key, if (cut) "moves" else "copies" });
     }
 
     /// Ctrl+V: whatever files are on the clipboard, ours or a desktop
@@ -2346,7 +2350,7 @@ pub const Ui = struct {
     }
 
     fn refuseRemoteClipboard(self: *Ui) !void {
-        try self.setMessage("files can't go through the clipboard from a remote machine; F5/F6 copy and move", .{});
+        self.setMessage("files can't go through the clipboard from a remote machine; F5/F6 copy and move", .{});
     }
 
     // ── File operations ─────────────────────────────────────────────────
@@ -2395,7 +2399,7 @@ pub const Ui = struct {
             s.exe = exe.?;
         }
         const job = self.ops.submit(s) catch |err| {
-            try self.setMessage("{s}: couldn't queue it ({t})", .{ s.kind.label(), err });
+            self.setMessage("{s}: couldn't queue it ({t})", .{ s.kind.label(), err });
             return false;
         };
         var buf: [256]u8 = undefined;
@@ -2404,7 +2408,7 @@ pub const Ui = struct {
         if (c.unfinished() > 1) {
             var kbuf: [48]u8 = undefined;
             const key = if (self.keymap.chordFor(.operations)) |chord| chord.format(&kbuf) else "";
-            try self.setMessage("queued: {s} ({d} waiting; {s} shows them)", .{ what, c.unfinished() - 1, key });
+            self.setMessage("queued: {s} ({d} waiting; {s} shows them)", .{ what, c.unfinished() - 1, key });
         }
         self.bar_dirty = true;
         self.ops_pane.queueChanged();
@@ -2481,14 +2485,14 @@ pub const Ui = struct {
         const made = if (as_root) self.runSudoSingle(&.{ "mkdir", path }) else fileops.makeDir(self.io, path);
         made catch |err| {
             if (err == error.NotRun) return;
-            try self.setMessage("mkdir {s}: {t}", .{ typed, err });
+            self.setMessage("mkdir {s}: {t}", .{ typed, err });
             return;
         };
         try self.reloadBoth();
         // `a/b/c` creates `a` here; land on that.
         const first = typed[0 .. std.mem.indexOfScalar(u8, typed, '/') orelse typed.len];
         if (p.rowOf(first)) |row| p.setCursor(row);
-        try self.setMessage("created {s}", .{typed});
+        self.setMessage("created {s}", .{typed});
     }
 
     // ── F1: the file operations menu, chmod and chown ───────────────────
@@ -2501,7 +2505,7 @@ pub const Ui = struct {
         var menu = attrdialog.Menu.init(&self.menu_keymap);
         menu.load();
         if (menu.entries.len == 0) {
-            try self.setMessage("menu_keys binds nothing without modifiers", .{});
+            self.setMessage("menu_keys binds nothing without modifiers", .{});
             return;
         }
         const pick = try self.runModal(MenuModal{ .ui = self, .menu = &menu });
@@ -2612,7 +2616,7 @@ pub const Ui = struct {
         switch (outcome) {
             .result => |r| return r,
             .failed => |why| {
-                try self.setMessage("sudo: {s}", .{why});
+                self.setMessage("sudo: {s}", .{why});
                 return null;
             },
         }
@@ -2644,11 +2648,11 @@ pub const Ui = struct {
             defer d.deinit(self.alloc);
             if (try self.runDialog(&d) != .ok) return false;
 
-            try self.setMessage("checking the password...", .{});
+            self.setMessage("checking the password...", .{});
             self.renderBar() catch {};
             switch (try sudo.checkPassword(self.io, self.alloc, d.inputText())) {
                 .ok => {
-                    try self.setMessage("", .{});
+                    self.setMessage("", .{});
                     return true;
                 },
                 .rejected => |w| {
@@ -2657,7 +2661,7 @@ pub const Ui = struct {
                 },
             }
         }
-        try self.setMessage("sudo: {s}", .{why.?});
+        self.setMessage("sudo: {s}", .{why.?});
         return false;
     }
 
@@ -2679,7 +2683,7 @@ pub const Ui = struct {
 
     fn hookProgress(ctx: *anyopaque, kind: fileops.Kind, index: usize, total: usize, path: []const u8) void {
         const self: *Ui = @ptrCast(@alignCast(ctx));
-        self.setMessage("{s} {d}/{d}: {s}", .{ kind.label(), index + 1, total, std.fs.path.basename(path) }) catch return;
+        self.setMessage("{s} {d}/{d}: {s}", .{ kind.label(), index + 1, total, std.fs.path.basename(path) });
         // Drawn now: the loop that would normally flush it is blocked
         // until the operation finishes.
         self.renderBar() catch {};
@@ -2737,7 +2741,7 @@ pub const Ui = struct {
         if (r.failed > 0) w.print(", {d} failed", .{r.failed}) catch {};
         if (r.first_error) |e| w.print(" ({s})", .{opspane.errorText(e)}) catch {};
         if (r.cancelled) w.writeAll(", cancelled") catch {};
-        try self.setMessage("{s}", .{w.buffered()});
+        self.setMessage("{s}", .{w.buffered()});
     }
 
     // ── Background operations ───────────────────────────────────────────
@@ -2800,7 +2804,7 @@ pub const Ui = struct {
         if (r.failed > 0) w.print(", {d} failed", .{r.failed}) catch {};
         if (r.first_error) |e| w.print(" ({s})", .{opspane.errorText(e)}) catch {};
         if (r.cancelled) w.writeAll(", cancelled") catch {};
-        try self.setMessage("{s}: {s}", .{ what, w.buffered() });
+        self.setMessage("{s}: {s}", .{ what, w.buffered() });
     }
 
     /// Puts `job`'s question up as the dialog a synchronous operation
@@ -2835,7 +2839,7 @@ pub const Ui = struct {
         switch (try self.runDialog(&d)) {
             .wait => {
                 self.quit_when_idle = true;
-                try self.setMessage("quitting once the operations finish", .{});
+                self.setMessage("quitting once the operations finish", .{});
             },
             .stop_quit => {
                 self.ops.cancelAll();
@@ -3373,7 +3377,7 @@ pub const Ui = struct {
             .cell_h = self.cell.h,
             .keymap = &self.keymap,
             .held = self.held,
-            .message = self.message,
+            .message = self.message.text(),
             .terminal = self.terminalHasKeys(),
             .ops = &self.ops,
         });
@@ -3393,18 +3397,13 @@ pub const Ui = struct {
         return homepath.displayPath(buf, path, self.home, max_cols);
     }
 
-    fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) !void {
-        if (self.message) |m| self.alloc.free(m);
-        self.message = try std.fmt.allocPrint(self.alloc, fmt, args);
+    fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
+        self.message.set(fmt, args);
         self.bar_dirty = true;
     }
 
     fn clearMessage(self: *Ui) void {
-        if (self.message) |m| {
-            self.alloc.free(m);
-            self.message = null;
-            self.bar_dirty = true;
-        }
+        if (self.message.clear()) self.bar_dirty = true;
     }
 };
 

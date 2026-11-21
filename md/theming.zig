@@ -107,8 +107,8 @@ fn followWindow(self: *Ui) !void {
 /// where from: `theme: window (nord)`.
 pub fn status(self: *Ui) !void {
     switch (self.theme_source) {
-        .named => try self.setMessage("theme: {s}", .{self.th.name()}),
-        .window, .config => |src| try self.setMessage("theme: {t} ({s})", .{ src, self.th.name() }),
+        .named => self.setMessage("theme: {s}", .{self.th.name()}),
+        .window, .config => |src| self.setMessage("theme: {t} ({s})", .{ src, self.th.name() }),
     }
 }
 
@@ -193,7 +193,7 @@ fn outcome(self: *Ui, o: palette.Outcome) !void {
                     t.panel_style = before.panelStyle();
                     break :blk applyTheme(self, t);
                 } else followWindow(self);
-                restored catch |err| try self.setMessage("theme switch failed ({t})", .{err});
+                restored catch |err| self.setMessage("theme switch failed ({t})", .{err});
                 self.theme_source = p.before_source;
             }
             end(self);
@@ -212,7 +212,7 @@ fn preview(self: *Ui) void {
     const choice = &p.choices[id];
     const applied = if (choice.theme) |t| applyTheme(self, t) else followWindow(self);
     applied catch |err| {
-        self.setMessage("theme switch failed ({t})", .{err}) catch {};
+        self.setMessage("theme switch failed ({t})", .{err});
     };
 }
 

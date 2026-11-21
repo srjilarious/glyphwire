@@ -1913,12 +1913,12 @@ pub const Ui = struct {
             else
                 .none;
             const parsing = render_ui.highlightPending(self);
-            var batch = if (parsing) self.listener.pollBatch() else self.listener.batch(timeout);
+            var events = if (parsing) self.listener.pollDrain() else self.listener.drain(timeout);
             // Input time runs from the first event's arrival, not from
             // the start of the wait.
             var t_input: ?std.Io.Timestamp = null;
             while (!self.quit) {
-                const ev = try batch.next() orelse break;
+                const ev = try events.next() orelse break;
                 if (t_input == null) t_input = self.prof.now();
                 // The editor's own entry points turn a refused edit into
                 // a status line (`Editor.feedKey`); this catches the rest

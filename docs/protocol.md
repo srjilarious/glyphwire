@@ -244,10 +244,10 @@ Rules (both encodings):
   message with no `id` is a notification.
 - `params` is an object in every message that takes parameters. Positional
   (array) params are not used.
-- JSON-RPC **batch arrays are not supported.** Section 6.17's `batch`
+- JSON-RPC **batch arrays are not supported.** Section 6.19's `batch`
   method is a different, glyphwire-specific mechanism.
-- A response **MUST** carry `result`. See 3.4 for why it never carries
-  `error`.
+- A response carries exactly one of `result` (the request succeeded) or
+  `error` (it was refused; the shape and names are in 3.4).
 
 **Whether a method is a request or a notification is fixed per method** and
 is listed in section 6. This matters more than it looks:
@@ -258,8 +258,8 @@ is listed in section 6. This matters more than it looks:
   the host sends **no response**. A client that waits for one hangs
   forever. There is no generic acknowledgement.
 
-To flush pending notifications, issue a genuine request (section 3.2), not
-a notification with an `id` bolted on.
+To flush pending notifications, issue a genuine request, `sync` being the
+cheapest (section 3.2), not a notification with an `id` bolted on.
 
 ### 3.2 Ordering and concurrency
 
@@ -273,9 +273,10 @@ a notification with an `id` bolted on.
   notification on that connection has been applied, **a request acts as a
   flush.** A client that has sent a burst of drawing notifications and
   needs them applied — before exiting, or before reading state on another
-  connection — **SHOULD** issue any request and await its response. The
-  reference client uses `get_property{property:"revision"}` for this on
-  close.
+  connection — **SHOULD** issue a request and await its response. `sync`
+  (section 6.18) exists for exactly this: it is open to every connection,
+  attached to a context or not, and answers `{}`. The reference client
+  sends it on close.
 - Everything a host sends one connection (responses and notifications)
   arrives in the order the host produced it.
 - A client that stops reading **MUST NOT** delay the host or any other
@@ -2156,7 +2157,7 @@ messages on a side channel have none of these properties.
 **Why JSON-RPC over `Content-Length`.** Both halves are debuggable with
 tools people already have — `nc -U`, `jq` — and neither needs
 newline-escaping. The cost is bytes, and the answer to the cost is
-`batch` (6.17) plus a raw side channel for the one payload that would
+`batch` (6.19) plus a raw side channel for the one payload that would
 actually hurt (2.3).
 
 **Why MessagePack as well.** Profiling zoe put the remaining per-frame

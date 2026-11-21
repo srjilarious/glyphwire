@@ -388,9 +388,9 @@ const Ui = struct {
             try self.render();
             // Every notification wakes this, so it can block outright.
             // Everything already queued folds into the same redraw.
-            var batch = self.listener.batch(.none);
+            var events = self.listener.drain(.none);
             while (!self.quit) {
-                const ev = try batch.next() orelse break;
+                const ev = try events.next() orelse break;
                 try self.handleEvent(ev);
             }
         }

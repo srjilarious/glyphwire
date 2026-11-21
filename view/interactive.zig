@@ -233,9 +233,9 @@ pub const Ui = struct {
     pub fn run(self: *Ui) !void {
         while (!self.quit) {
             try self.flush();
-            var batch = self.listener.batch(.none);
+            var events = self.listener.drain(.none);
             while (!self.quit) {
-                const ev = try batch.next() orelse break;
+                const ev = try events.next() orelse break;
                 try self.handleEvent(ev);
             }
         }

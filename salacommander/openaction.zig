@@ -17,10 +17,10 @@
 //! caller then falls back to `xdg-open`, which is what every file did
 //! before this table existed.
 //!
-//! A template is a plain command, split on spaces (there is no shell
-//! here, and no quoting): the word `{sel}` becomes the activated file's
-//! absolute path, and a template without one gets the path appended as
-//! its last argument.
+//! A template is a plain command, split into words with gw-shell's
+//! quoting rules (there is no shell here, so no pipes and no `$`): the
+//! word `{sel}` becomes the activated file's absolute path, and a
+//! template without one gets the path appended as its last argument.
 //!
 //! A glyphwire client opens its own context when it connects, so it
 //! needs nothing from us but a start. A plain terminal program (vim,
@@ -32,6 +32,7 @@
 //! one, hence the flag.
 
 const std = @import("std");
+const wordsplit = @import("applib").wordsplit;
 
 /// One `open_actions` mapping.
 pub const Action = struct {
@@ -107,7 +108,7 @@ pub fn resolveAction(user: []const Action, path: []const u8) ?Resolved {
     return .{ .command = a.command orelse return null, .terminal = a.terminal };
 }
 
-pub const ArgvError = error{ TooManyArgs, EmptyCommand };
+pub const ArgvError = error{ TooManyArgs, EmptyCommand, OutOfMemory };
 
 /// What a terminal action runs in front of its own command: gw-shell's
 /// one-shot mode, which gives it a PTY-backed context of its own and
@@ -115,10 +116,10 @@ pub const ArgvError = error{ TooManyArgs, EmptyCommand };
 pub const terminal_prefix = [_][]const u8{ "gw-shell", "--run", "--" };
 
 /// `buildArgv`, behind `terminal_prefix` when `terminal` is set.
-pub fn buildCommand(out: *[max_args][]const u8, template: []const u8, path: []const u8, terminal: bool) ArgvError![]const []const u8 {
-    if (!terminal) return buildArgv(out, template, path);
+pub fn buildCommand(arena: std.mem.Allocator, out: *[max_args][]const u8, template: []const u8, path: []const u8, terminal: bool) ArgvError![]const []const u8 {
+    if (!terminal) return buildArgv(arena, out, template, path);
     var inner: [max_args][]const u8 = undefined;
-    const argv = try buildArgv(&inner, template, path);
+    const argv = try buildArgv(arena, &inner, template, path);
     if (argv.len + terminal_prefix.len > max_args) return error.TooManyArgs;
     @memcpy(out[0..terminal_prefix.len], &terminal_prefix);
     @memcpy(out[terminal_prefix.len..][0..argv.len], argv);
@@ -128,20 +129,22 @@ pub fn buildCommand(out: *[max_args][]const u8, template: []const u8, path: []co
 /// Splits `template` into an argv in `out`, with the word `{sel}`
 /// replaced by `path`. A template that never mentions `{sel}` gets the
 /// path appended, so `open_actions = { pdf = "zathura" }` does the
-/// obvious thing. Only a whole word is a placeholder -- there is no
-/// substitution inside `--file={sel}`, which would need quoting rules
-/// this deliberately doesn't have.
-pub fn buildArgv(out: *[max_args][]const u8, template: []const u8, path: []const u8) ArgvError![]const []const u8 {
+/// obvious thing. Words split the way gw-shell splits a line
+/// (`applib.wordsplit`, no `$` or `~` expansion), so a quoted
+/// `"my viewer"` is one word. Only a whole, unquoted word is a
+/// placeholder: there is no substitution inside `--file={sel}`, and
+/// `'{sel}'` is the literal text. The words are allocated in `arena`.
+pub fn buildArgv(arena: std.mem.Allocator, out: *[max_args][]const u8, template: []const u8, path: []const u8) ArgvError![]const []const u8 {
+    const words = try wordsplit.splitArgs(arena, template);
     var n: usize = 0;
     var saw_sel = false;
-    var it = std.mem.tokenizeScalar(u8, template, ' ');
-    while (it.next()) |word| {
+    for (words) |word| {
         if (n == max_args) return error.TooManyArgs;
-        if (std.mem.eql(u8, word, "{sel}")) {
+        if (!word.quoted and std.mem.eql(u8, word.text, "{sel}")) {
             out[n] = path;
             saw_sel = true;
         } else {
-            out[n] = word;
+            out[n] = word.text;
         }
         n += 1;
     }

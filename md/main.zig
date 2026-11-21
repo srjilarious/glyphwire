@@ -123,7 +123,7 @@ pub fn main(init: std.process.Init) !void {
     if (ui.page == null) {
         // Nothing to show: say why on the terminal rather than leaving an
         // empty window up.
-        cli.fail(io, "gwmd: {s}\n", .{ui.message orelse "could not open file"});
+        cli.fail(io, "gwmd: {s}\n", .{ui.message.text() orelse "could not open file"});
     }
     try ui.run();
 }

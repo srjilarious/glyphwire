@@ -191,7 +191,7 @@ pub fn typedPathNavigatesOrPicksTest(io: std.Io, alloc: std.mem.Allocator) !void
     p.name.clear();
     try typeText(&p, "nope/x");
     try testz.expectEqual(try p.activate(false), .none);
-    try testz.expectTrue(p.message != null);
+    try testz.expectTrue(p.message.text() != null);
 }
 
 pub fn saveAsksBeforeReplacingTest(io: std.Io, alloc: std.mem.Allocator) !void {
@@ -244,7 +244,7 @@ pub fn saveEnterGoesWhereLastTouchedTest(io: std.Io, alloc: std.mem.Allocator) !
     p.name.clear();
     try typeText(&p, "missing/out.txt");
     try testz.expectEqual(try p.activate(false), .none);
-    try testz.expectTrue(p.message != null);
+    try testz.expectTrue(p.message.text() != null);
 }
 
 pub fn unreadableStartFallsBackTest(io: std.Io, alloc: std.mem.Allocator) !void {

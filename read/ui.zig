@@ -63,6 +63,7 @@ const quiz_mod = @import("gw_yomi").quiz;
 const chat_mod = @import("gw_yomi").chat;
 const define_mod = @import("gw_yomi").define;
 const LineEdit = @import("applib").LineEdit;
+const StatusMessage = @import("applib").StatusMessage;
 const zoom = @import("glyphwire").zoom;
 
 const Direction = config_mod.Direction;
@@ -561,8 +562,8 @@ pub const Ui = struct {
     page_dirty: bool = true,
     status_dirty: bool = true,
     /// A transient message shown in place of the page name -- a failed
-    /// load, an out-of-range jump. Owned, cleared on the next keystroke.
-    message: ?[]u8 = null,
+    /// load, an out-of-range jump. Cleared on the next keystroke.
+    message: StatusMessage = .{},
 
     pub fn init(
         alloc: std.mem.Allocator,
@@ -846,7 +847,6 @@ pub const Ui = struct {
         // A quit mid-build: abandon it rather than let it finish
         // unobserved -- there is no reader left to hand the result to.
         if (self.dict_build) |*b| b.deinit();
-        if (self.message) |m| alloc.free(m);
         switch (self.pending) {
             .goto_prompt => |*buf| buf.deinit(alloc),
             else => {},
@@ -928,9 +928,9 @@ pub const Ui = struct {
                 .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } }
             else
                 .none;
-            var batch = self.listener.batch(timeout);
+            var events = self.listener.drain(timeout);
             while (!self.quit) {
-                const ev = try batch.next() orelse break;
+                const ev = try events.next() orelse break;
                 try self.handleEvent(ev);
             }
         }
@@ -1080,7 +1080,7 @@ pub const Ui = struct {
     fn stepBlock(self: *Ui, delta: i64) void {
         const o = &(self.ocr orelse return);
         if (o.order.items.len == 0) {
-            self.setMessage("no OCR text on this page", .{}) catch {};
+            self.setMessage("no OCR text on this page", .{});
             self.status_dirty = true;
             return;
         }
@@ -1162,7 +1162,7 @@ pub const Ui = struct {
         self.page_dirty = false;
 
         const entry = self.ensureLoaded(self.page) catch |err| {
-            try self.setMessage("page {d} failed to load ({t})", .{ self.page + 1, err });
+            self.setMessage("page {d} failed to load ({t})", .{ self.page + 1, err });
             self.status_dirty = true;
             return;
         };
@@ -1829,23 +1829,23 @@ pub const Ui = struct {
         self.dialog_dirty = true;
         self.status_dirty = true;
         if (self.studying and self.study == null) {
-            self.setMessage("study mode on, but the learner log is off (learn = false)", .{}) catch {};
+            self.setMessage("study mode on, but the learner log is off (learn = false)", .{});
         } else if (self.studying and self.dict == null) {
-            self.setMessage("study mode on -- set a dictionary to see unfamiliar words", .{}) catch {};
+            self.setMessage("study mode on -- set a dictionary to see unfamiliar words", .{});
         } else {
-            self.setMessage("study mode {s}", .{if (self.studying) "on" else "off"}) catch {};
+            self.setMessage("study mode {s}", .{if (self.studying) "on" else "off"});
         }
     }
 
     /// `K` / `U`: the lookup panel's word is known / not known.
     fn markLookup(self: *Ui, known: bool) void {
         const s = if (self.study) |*st| st else {
-            self.setMessage("the learner log is off (learn = false)", .{}) catch {};
+            self.setMessage("the learner log is off (learn = false)", .{});
             self.status_dirty = true;
             return;
         };
         const lk = self.lookup orelse {
-            self.setMessage("look a word up first, then mark it", .{}) catch {};
+            self.setMessage("look a word up first, then mark it", .{});
             self.status_dirty = true;
             return;
         };
@@ -1853,7 +1853,7 @@ pub const Ui = struct {
         const key = learn.vocabKey(self.alloc, term) catch return;
         defer self.alloc.free(key);
         s.record(self.bubbleEvent(.{ .id = "", .ts = 0, .device = "", .kind = .mark, .item = key, .known = known }));
-        self.setMessage("{s} marked {s}", .{ term, if (known) "known" else "not known" }) catch {};
+        self.setMessage("{s} marked {s}", .{ term, if (known) "known" else "not known" });
         self.status_dirty = true;
         self.dialog_dirty = true;
     }
@@ -2509,7 +2509,7 @@ pub const Ui = struct {
             },
             else => if (self.cropping()) {
                 try c.writeText(crop_hint, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
-            } else if (self.message) |m| {
+            } else if (self.message.text()) |m| {
                 try c.writeText(m, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
             } else {
                 const name = self.book.pages.items[@min(self.page, self.book.count() -| 1)].name;
@@ -2739,17 +2739,12 @@ pub const Ui = struct {
         self.pan.col = @min(self.pan.col, self.layout.max_pan_col);
     }
 
-    fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) !void {
-        if (self.message) |m| self.alloc.free(m);
-        self.message = std.fmt.allocPrint(self.alloc, fmt, args) catch null;
+    fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
+        self.message.set(fmt, args);
     }
 
     fn clearMessage(self: *Ui) void {
-        if (self.message) |m| {
-            self.alloc.free(m);
-            self.message = null;
-            self.status_dirty = true;
-        }
+        if (self.message.clear()) self.status_dirty = true;
     }
 
     // ── Input ───────────────────────────────────────────────────────────
@@ -2904,7 +2899,7 @@ pub const Ui = struct {
                     // A follow-up out cancels just that question; the
                     // translation and the earlier turns stay.
                     if (!self.cancelFollowUp()) self.clearAi();
-                    try self.setMessage("AI request cancelled", .{});
+                    self.setMessage("AI request cancelled", .{});
                     self.status_dirty = true;
                 },
                 .quiz => if (action == .cancel) self.clearAi(),
@@ -3125,7 +3120,7 @@ pub const Ui = struct {
         self.pending = .none;
 
         if (n == 0 or n > self.book.count()) {
-            self.setMessage("no page {s}", .{typed[0..len]}) catch {};
+            self.setMessage("no page {s}", .{typed[0..len]});
             self.status_dirty = true;
             return;
         }
@@ -3558,7 +3553,7 @@ pub const Ui = struct {
     /// missing API key, waits on the first-send confirmation, or sends.
     fn startAi(self: *Ui) void {
         if (!self.conf.ai_lookup) {
-            self.setMessage("AI lookup is off -- set ai_lookup = true in read.conf.lua", .{}) catch {};
+            self.setMessage("AI lookup is off -- set ai_lookup = true in read.conf.lua", .{});
             self.status_dirty = true;
             return;
         }
@@ -3571,7 +3566,7 @@ pub const Ui = struct {
         // answered does `a` again fetch the translation.
         const kind: @FieldType(AiPanel, "kind") = if (self.studying and !self.quizAnswered()) .quiz else .translate;
         self.openAi(o, kind) catch |err| {
-            self.setMessage("AI lookup failed ({t})", .{err}) catch {};
+            self.setMessage("AI lookup failed ({t})", .{err});
             self.status_dirty = true;
         };
     }
@@ -3920,7 +3915,7 @@ pub const Ui = struct {
     /// `i`: opens the question field under the translation.
     fn startFollowUp(self: *Ui) void {
         const ch = self.openPanelChat() orelse {
-            self.setMessage("a follow-up needs an AI translation showing -- press a first", .{}) catch {};
+            self.setMessage("a follow-up needs an AI translation showing -- press a first", .{});
             self.status_dirty = true;
             return;
         };
@@ -4089,7 +4084,7 @@ pub const Ui = struct {
             for (points) |p| st.record(self.bubbleEvent(chat_mod.explainEvent(p)));
             if (points.len > 0) {
                 self.dialog_dirty = true;
-                self.setMessage("{d} study point{s} logged", .{ points.len, if (points.len == 1) "" else "s" }) catch {};
+                self.setMessage("{d} study point{s} logged", .{ points.len, if (points.len == 1) "" else "s" });
                 self.status_dirty = true;
             }
         }
@@ -4166,7 +4161,7 @@ pub const Ui = struct {
     }
 
     fn cardMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
-        self.setMessage(fmt, args) catch {};
+        self.setMessage(fmt, args);
         self.status_dirty = true;
     }
 

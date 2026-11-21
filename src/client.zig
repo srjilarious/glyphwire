@@ -411,8 +411,10 @@ pub const Client = struct {
     /// every prior notification has been applied, and any later lock
     /// acquisition by another connection's dispatch thread is guaranteed
     /// (standard mutex acquire/release semantics) to observe them.
+    /// The round trip is `sync`, which any connection may send, attached
+    /// to a context or not.
     pub fn deinit(self: *Client) void {
-        _ = self.getRevision() catch {};
+        self.sync() catch {};
         self.decoder.deinit(self.alloc);
         self.stream.close(self.io);
     }
@@ -708,6 +710,13 @@ pub const Client = struct {
     /// `get_property(layer, "revision")` -- a request. Cheap: use this to
     /// decide whether `getCells` is worth calling again, rather than
     /// fetching the full grid every frame regardless of whether it changed.
+    /// Waits until the host has applied everything sent before it on this
+    /// connection: `sync`, a request with an empty answer.
+    pub fn sync(self: *Client) !void {
+        var parsed = try self.request(protocol.NoParams, "sync", protocol.NoParams{});
+        parsed.deinit();
+    }
+
     pub fn getRevision(self: *Client) !u64 {
         var parsed = try self.request(protocol.RevisionResult, "get_property", .{ .property = "revision" });
         defer parsed.deinit();
@@ -3124,36 +3133,37 @@ pub const InputListener = struct {
     /// first event, then take whatever else is already queued, so the
     /// whole burst is handled before the next frame is drawn.
     ///
-    ///     var batch = listener.batch(timeout);
+    ///     var events = listener.drain(timeout);
     ///     while (!self.quit) {
-    ///         const ev = try batch.next() orelse break;
+    ///         const ev = try events.next() orelse break;
     ///         try self.handleEvent(ev);
     ///     }
     ///
     /// The caller keeps its own stop condition (a `quit` set mid-burst
     /// leaves the rest queued) and owns each event as with `next`.
-    pub fn batch(self: *InputListener, timeout: std.Io.Timeout) Batch {
+    /// (Not to be confused with `Client.Batch`, which sends messages.)
+    pub fn drain(self: *InputListener, timeout: std.Io.Timeout) Drain {
         return .{ .listener = self, .timeout = timeout };
     }
 
-    /// `batch` that doesn't wait for the first event either: for a loop
+    /// `drain` that doesn't wait for the first event either: for a loop
     /// that has work of its own pending (a parse step) and only wants
     /// what has already arrived.
-    pub fn pollBatch(self: *InputListener) Batch {
+    pub fn pollDrain(self: *InputListener) Drain {
         return .{ .listener = self, .timeout = .none, .waited = true };
     }
 
-    /// The iterator `batch` / `pollBatch` return. `next` blocks (up to
+    /// The iterator `drain` / `pollDrain` return. `next` blocks (up to
     /// `timeout`) only on its first call; after that it polls, and null
     /// means the queue is empty. `taken` counts the events handed out,
     /// so a caller can tell a timeout (0) from a burst.
-    pub const Batch = struct {
+    pub const Drain = struct {
         listener: *InputListener,
         timeout: std.Io.Timeout,
         waited: bool = false,
         taken: usize = 0,
 
-        pub fn next(self: *Batch) !?Event {
+        pub fn next(self: *Drain) !?Event {
             const ev = if (self.waited)
                 self.listener.pollNext()
             else blk: {

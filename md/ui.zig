@@ -47,6 +47,7 @@
 const std = @import("std");
 const glyphwire = @import("glyphwire");
 const homepath = @import("applib").homepath;
+const StatusMessage = @import("applib").StatusMessage;
 const inotify = @import("applib").inotify;
 const fullscreen = @import("applib").fullscreen;
 const lineedit = @import("applib").lineedit;
@@ -206,7 +207,7 @@ pub const Ui = struct {
     forward: std.ArrayList(Visit) = .empty,
 
     /// A transient statusline message; cleared on the next keystroke.
-    message: ?[]u8 = null,
+    message: StatusMessage = .{},
     status_dirty: bool = true,
     quit: bool = false,
     /// Every key, by action: `actions.defaults` under `config.keys`.
@@ -354,7 +355,6 @@ pub const Ui = struct {
         for (self.forward.items) |v| alloc.free(v.path);
         self.back.deinit(alloc);
         self.forward.deinit(alloc);
-        if (self.message) |m| alloc.free(m);
         self.keymap.deinit(alloc);
         self.find_keymap.deinit(alloc);
         self.query.deinit(alloc);
@@ -379,9 +379,9 @@ pub const Ui = struct {
             // `next` returns as no event); the poll's beat ends it on time.
             self.armDiskCheck();
             const timeout: std.Io.Timeout = if (self.disk_due) |due| .{ .deadline = due } else .none;
-            var batch = self.listener.batch(timeout);
+            var events = self.listener.drain(timeout);
             while (!self.quit) {
-                const ev = try batch.next() orelse break;
+                const ev = try events.next() orelse break;
                 try self.handleEvent(ev);
             }
             if (self.diskCheckDue()) try self.checkDisk();
@@ -479,13 +479,13 @@ pub const Ui = struct {
 
         // A directory means its README, the way a forge shows one.
         const file = (try self.pickFile(abs)) orelse {
-            try self.setMessage("{s}: no such file", .{path});
+            self.setMessage("{s}: no such file", .{path});
             return null;
         };
         errdefer self.alloc.free(file);
 
         const source = std.Io.Dir.cwd().readFileAlloc(self.io, file, self.alloc, .limited(64 * 1024 * 1024)) catch |err| {
-            try self.setMessage("{s}: {t}", .{ path, err });
+            self.setMessage("{s}: {t}", .{ path, err });
             self.alloc.free(file);
             return null;
         };
@@ -882,7 +882,7 @@ pub const Ui = struct {
         var right_buf: [64]u8 = undefined;
 
         const name = if (self.page) |*p| p.displayName() else "gwmd";
-        const left: []const u8 = if (self.message) |m|
+        const left: []const u8 = if (self.message.text()) |m|
             std.fmt.bufPrint(&left_buf, " {s}", .{m}) catch " …"
         else if (self.shownLink()) |li|
             std.fmt.bufPrint(&left_buf, " {s}  →  {s}", .{ name, self.lay.?.links[li].href }) catch " …"
@@ -907,7 +907,7 @@ pub const Ui = struct {
             .layer = self.status_layer,
             .row = 0,
             .col = 0,
-            .fg = if (self.message != null) fg_code else fg_status,
+            .fg = if (self.message.text() != null) fg_code else fg_status,
             .bg = bg_status,
             .max_cols = left_max,
             .pad = true,
@@ -1013,7 +1013,7 @@ pub const Ui = struct {
     fn stepFocus(self: *Ui, delta: i64) !void {
         const n = self.tab_order.len;
         if (n == 0) {
-            try self.setMessage("no links on this page", .{});
+            self.setMessage("no links on this page", .{});
             return;
         }
         const next: usize = if (self.focus) |f|
@@ -1098,7 +1098,7 @@ pub const Ui = struct {
     /// one column in (see `renderStatus`), and isn't shown at all while a
     /// message has the line.
     fn onStatusName(self: *const Ui, col: usize) bool {
-        if (self.message != null) return false;
+        if (self.message.text() != null) return false;
         const p = &(self.page orelse return false);
         const w = glyphwire.stringWidth(p.displayName());
         return col >= 1 and col < 1 + w;
@@ -1108,7 +1108,7 @@ pub const Ui = struct {
     fn copyPath(self: *Ui) !void {
         const p = &(self.page orelse return);
         try self.client.setClipboard(p.path);
-        try self.setMessage("copied {s}", .{p.path});
+        self.setMessage("copied {s}", .{p.path});
     }
 
     // ── Following links ─────────────────────────────────────────────────
@@ -1120,7 +1120,7 @@ pub const Ui = struct {
         switch (target) {
             .anchor => |slug| {
                 const row = self.anchorRow(slug) orelse {
-                    try self.setMessage("no heading #{s} on this page", .{slug});
+                    self.setMessage("no heading #{s} on this page", .{slug});
                     return;
                 };
                 try self.pushVisit(&self.back);
@@ -1161,11 +1161,11 @@ pub const Ui = struct {
             .stdout = .ignore,
             .stderr = .ignore,
         }) catch |err| {
-            try self.setMessage("couldn't run xdg-open ({t})", .{err});
+            self.setMessage("couldn't run xdg-open ({t})", .{err});
             return;
         };
         _ = child.wait(self.io) catch {};
-        try self.setMessage("opening {s}", .{target});
+        self.setMessage("opening {s}", .{target});
     }
 
     fn pushVisit(self: *Ui, list: *std.ArrayList(Visit)) !void {
@@ -1180,7 +1180,7 @@ pub const Ui = struct {
 
     fn goBack(self: *Ui) !void {
         const v = self.back.pop() orelse {
-            try self.setMessage("nothing to go back to", .{});
+            self.setMessage("nothing to go back to", .{});
             return;
         };
         defer self.alloc.free(v.path);
@@ -1356,7 +1356,7 @@ pub const Ui = struct {
         self.find = .{ .col = 0, .layout = undefined };
         try self.drawFindBar();
         if (self.find == null) {
-            try self.setMessage("window too narrow for the find bar", .{});
+            self.setMessage("window too narrow for the find bar", .{});
         }
     }
 
@@ -1382,7 +1382,7 @@ pub const Ui = struct {
         self.current = search.firstFrom(self.hit_rows.items, self.find_anchor);
         try self.redrawHits();
         if (self.current == null) self.scrollTo(self.find_anchor) else self.revealCurrent();
-        if (self.currentImageAlt()) |alt| try self.setMessage("image: {s}", .{alt});
+        if (self.currentImageAlt()) |alt| self.setMessage("image: {s}", .{alt});
         try self.drawFindBar();
     }
 
@@ -1390,13 +1390,13 @@ pub const Ui = struct {
     /// the hits, `n` searches for the last query again from the screen.
     fn stepHit(self: *Ui, delta: i64) !void {
         if (self.query.isEmpty()) {
-            try self.setMessage("nothing to find yet: / to search", .{});
+            self.setMessage("nothing to find yet: / to search", .{});
             return;
         }
         if (self.results.hits.items.len == 0 and self.find == null) try self.runSearch();
         const n = self.results.hits.items.len;
         if (n == 0) {
-            try self.setMessage("no matches for {s}", .{self.query.text()});
+            self.setMessage("no matches for {s}", .{self.query.text()});
             try self.drawFindBar();
             return;
         }
@@ -1409,9 +1409,9 @@ pub const Ui = struct {
         const alt = self.currentImageAlt();
         if (self.find == null) {
             if (alt) |a| {
-                try self.setMessage("{s}  {d} of {d}  image: {s}", .{ self.query.text(), self.current.? + 1, n, a });
-            } else try self.setMessage("{s}  {d} of {d}", .{ self.query.text(), self.current.? + 1, n });
-        } else if (alt) |a| try self.setMessage("image: {s}", .{a});
+                self.setMessage("{s}  {d} of {d}  image: {s}", .{ self.query.text(), self.current.? + 1, n, a });
+            } else self.setMessage("{s}  {d} of {d}", .{ self.query.text(), self.current.? + 1, n });
+        } else if (alt) |a| self.setMessage("image: {s}", .{a});
         try self.drawFindBar();
     }
 
@@ -1440,7 +1440,7 @@ pub const Ui = struct {
             .close => try self.closeFind(),
             .toggleCase => {
                 self.search_opts.case = self.search_opts.case.next();
-                try self.setMessage("case: {s}", .{switch (self.search_opts.case) {
+                self.setMessage("case: {s}", .{switch (self.search_opts.case) {
                     .smart => "smart (sensitive once the query has a capital)",
                     .sensitive => "sensitive",
                     .insensitive => "insensitive",
@@ -1449,7 +1449,7 @@ pub const Ui = struct {
             },
             .toggleFuzzy => {
                 self.search_opts.fuzzy = !self.search_opts.fuzzy;
-                try self.setMessage("fuzzy {s}", .{if (self.search_opts.fuzzy) "on" else "off"});
+                self.setMessage("fuzzy {s}", .{if (self.search_opts.fuzzy) "on" else "off"});
                 try self.queryChanged();
             },
         }
@@ -1564,7 +1564,7 @@ pub const Ui = struct {
             .none => {},
             .gone => {
                 self.disk = null;
-                try self.setMessage("{s}: deleted on disk", .{p.displayName()});
+                self.setMessage("{s}: deleted on disk", .{p.displayName()});
             },
             .reload => {
                 // Taken first, so a read that fails (the file caught
@@ -1586,17 +1586,12 @@ pub const Ui = struct {
         self.scrollTo(keep);
     }
 
-    pub fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) !void {
-        if (self.message) |m| self.alloc.free(m);
-        self.message = try std.fmt.allocPrint(self.alloc, fmt, args);
+    pub fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
+        self.message.set(fmt, args);
         self.status_dirty = true;
     }
 
     fn clearMessage(self: *Ui) void {
-        if (self.message) |m| {
-            self.alloc.free(m);
-            self.message = null;
-            self.status_dirty = true;
-        }
+        if (self.message.clear()) self.status_dirty = true;
     }
 };

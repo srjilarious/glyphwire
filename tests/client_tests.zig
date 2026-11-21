@@ -584,14 +584,14 @@ pub fn inputListenerBatchWaitsOnceThenPollsTest(_: std.Io, alloc: std.mem.Alloca
     // Nothing queued: a poll batch is empty at once, and a waiting batch
     // gives up after its timeout.
     {
-        var batch = listener.pollBatch();
-        try testz.expectTrue((try batch.next()) == null);
-        try testz.expectEqual(batch.taken, 0);
+        var events = listener.pollDrain();
+        try testz.expectTrue((try events.next()) == null);
+        try testz.expectEqual(events.taken, 0);
     }
     {
-        var batch = listener.batch(.{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } });
-        try testz.expectTrue((try batch.next()) == null);
-        try testz.expectEqual(batch.taken, 0);
+        var events = listener.drain(.{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } });
+        try testz.expectTrue((try events.next()) == null);
+        try testz.expectEqual(events.taken, 0);
     }
 
     var reporter = try helpers.connectReporter(io, alloc, socket_path);
@@ -599,12 +599,12 @@ pub fn inputListenerBatchWaitsOnceThenPollsTest(_: std.Io, alloc: std.mem.Alloca
     try reporter.reportText("x");
 
     // The first `next` waits for it; the second only polls.
-    var batch = listener.batch(.{ .duration = .{ .raw = .fromMilliseconds(2000), .clock = .awake } });
-    const ev = (try batch.next()) orelse return error.TestUnexpectedResult;
+    var events = listener.drain(.{ .duration = .{ .raw = .fromMilliseconds(2000), .clock = .awake } });
+    const ev = (try events.next()) orelse return error.TestUnexpectedResult;
     defer ev.deinit(alloc);
     try testz.expectEqualStr(ev.text.text, "x");
-    try testz.expectTrue((try batch.next()) == null);
-    try testz.expectEqual(batch.taken, 1);
+    try testz.expectTrue((try events.next()) == null);
+    try testz.expectEqual(events.taken, 1);
 }
 
 /// A minimal byte stream `pngDimensions` accepts -- see core_tests.zig's

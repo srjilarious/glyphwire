@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.20.0.
+This page covers `salacommander` 0.21.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -240,8 +240,10 @@ gw-read and images to gw-view.
   a terminal editor or viewer has to be marked `terminal = true`; left
   unmarked, it gets no screen.
 - chmod/chown (F1), F7 and F2 still run in the foreground.
-- Open actions are single commands split on spaces: no pipes, quoting or
-  globs.
+- Open actions are single commands: quotes keep a word whole, as in
+  gw-shell, but there are no pipes, `$VARS` or globs. The editor run as
+  root (Super+F4) is still split on plain spaces, since sudo splits it
+  that way itself.
 - With two salacommanders open, the last one to quit decides the saved
   session.
 - Some desktops (KWin among them) grab Super chords; rebind the root

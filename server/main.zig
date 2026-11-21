@@ -23,9 +23,10 @@ pub fn main(init: std.process.Init) !void {
     const cols = if (args.len >= 3) try std.fmt.parseInt(usize, args[2], 10) else 80;
     const rows = if (args.len >= 4) try std.fmt.parseInt(usize, args[3], 10) else 24;
 
-    // Scrollback is a per-layer creation parameter (see layer.zig); until
-    // `create_context` exists over the wire, this default stands in for
-    // what a real shell would specify when allocating its root context.
+    // Scrollback is a per-layer creation parameter (see layer.zig). The
+    // root context is made here, before any client connects, so nothing
+    // can ask for its size; contexts a client makes with `create_context`
+    // choose their own.
     const default_scrollback_rows = 1000;
     var ctx = try glyphwire.Context.init(init.gpa, cols, rows, default_scrollback_rows);
     defer ctx.deinit();
