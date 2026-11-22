@@ -1309,14 +1309,14 @@ pub fn panesSigSeesAnUnfocusedPaneTest(_: std.Io, alloc: std.mem.Allocator) !voi
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try session.layoutPanes(null, null);
 
     // The root pane has focus; the change lands in the other one.
-    const before = hs.redraw.panesSig(&session);
+    const before = hs.redraw.panesSig(&session, glyphwire.root_tree_handle);
     const other = session.contextPtr(session.panePtr(made.pane).?.top()).?;
     try other.root.writeText("x", glyphwire.default_style.fg, glyphwire.default_style.bg);
-    try testz.expectTrue(hs.redraw.panesSig(&session) != before);
+    try testz.expectTrue(hs.redraw.panesSig(&session, glyphwire.root_tree_handle) != before);
 }
 
 // ── Window title ───────────────────────────────────────────────────────

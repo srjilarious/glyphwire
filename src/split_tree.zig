@@ -243,6 +243,21 @@ pub fn SplitTree(comptime Child: type, comptime limits: Limits) type {
             try self.layoutNode(alloc, root, rect, gap, placer, dividers, 0);
         }
 
+        /// `layout`, from `root` instead of the tree's own root: for a
+        /// store whose nodes make up several separate trees (the
+        /// session's pane forest, one tree per host window).
+        pub fn layoutFrom(
+            self: *Self,
+            alloc: std.mem.Allocator,
+            root: Handle,
+            rect: CellRect,
+            gap: usize,
+            placer: anytype,
+            dividers: ?*std.ArrayList(Divider),
+        ) !void {
+            try self.layoutNode(alloc, root, rect, gap, placer, dividers, 0);
+        }
+
         fn layoutNode(
             self: *Self,
             alloc: std.mem.Allocator,

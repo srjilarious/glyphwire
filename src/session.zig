@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The `Session`: the one object the server holds. It owns every
-//! `Context`, the pane tree that divides the window between them, and the
-//! window-level state no single context owns: which pane and context have
-//! focus, the keyboard input state, the window prefix and its managers,
-//! and the profiler snapshot.
+//! `Context`, the pane forest that divides the host's windows between
+//! them (one tree per window, see `TreeHandle`), and the state no single
+//! context owns: which pane and context have focus, the keyboard input
+//! state, the window prefix and its managers, and the profiler snapshot.
 
 const std = @import("std");
 const core = @import("core.zig");
@@ -152,6 +152,43 @@ pub const ProfileSnapshot = struct {
 
 pub const PaneHandle = enum(u32) { _ };
 
+/// One top-level tree of panes. The session lays panes out over a
+/// *forest*: each tree has its own root split and its own size in cells,
+/// and its rects are relative to that tree alone. glyphwire-host shows
+/// each tree in an OS window of its own; nothing on the wire says so, and
+/// a headless server just keeps the trees. A manager needs the trees to
+/// know which panes share a rect space (two panes in two trees can both
+/// sit at row 0, col 0).
+pub const TreeHandle = enum(u32) { _ };
+
+/// The tree that always exists: the root pane's, and the one the host's
+/// main window shows. Every window-scope message that names no tree means
+/// this one, which is what keeps a manager written before the forest
+/// working unchanged.
+pub const root_tree_handle: TreeHandle = @enumFromInt(0);
+
+/// One tree of the forest. See `TreeHandle`.
+pub const PaneTree = struct {
+    /// The split that fills the tree, or null. Null on the root tree
+    /// means the root pane is the whole tree (no layout installed); on
+    /// any other tree it means the tree is empty.
+    root: ?SplitHandle = null,
+    /// The tree's size in cells: the rect its panes are laid out over.
+    cols: usize,
+    rows: usize,
+};
+
+pub const TreeError = error{
+    UnknownTree,
+    /// `destroy_tree` on a tree that still reaches a live pane.
+    TreeNotEmpty,
+    /// `destroy_tree` on the root tree, which has no lifecycle.
+    RootTreeImmutable,
+    /// `create_tree` or `set_root_split` named a split that is already
+    /// another tree's root.
+    SplitInOtherTree,
+};
+
 /// The pane that always exists: the whole window when no pane split tree
 /// has been installed, and a leaf of that tree once one has. Holds the
 /// session's root context, can't be destroyed, and is what focus falls
@@ -206,6 +243,8 @@ pub const PaneDividerRect = PaneSplitTree.Divider;
 /// One pane's laid-out rect, as carried by a `pane_layout` notification.
 pub const PaneBounds = struct {
     pane: PaneHandle,
+    /// The tree the rect is in; the rect is relative to that tree.
+    tree: TreeHandle = root_tree_handle,
     row: usize,
     col: usize,
     cols: usize,
@@ -245,6 +284,9 @@ pub const Pane = struct {
     /// The window-manager connection that created this pane, for culling
     /// on disconnect. Zero for the root pane, which has no lifecycle.
     owner: ConnId = 0,
+    /// The tree the last `layoutPanes` placed this pane in. Only
+    /// meaningful while `mapped`.
+    tree: TreeHandle = root_tree_handle,
 
     pub fn deinit(self: *Pane, alloc: std.mem.Allocator) void {
         self.stack.deinit(alloc);
@@ -306,12 +348,22 @@ pub const Session = struct {
     /// exists and holds the root context.
     panes: std.AutoHashMap(PaneHandle, Pane),
     next_pane_handle: u32 = 1,
-    /// Pane split containers. Empty, and its `root` null, for every
+    /// Pane split containers, for every tree of the forest: split handles
+    /// are unique across all of them, so a split or a pane moves from
+    /// one tree to another with an ordinary child edit. The store's own
+    /// `root` is unused; each tree's root is in `trees`. Empty for every
     /// session that never installs a window layout -- which is all of
-    /// them until a multiplexer runs. A null `root` means the root pane
-    /// simply *is* the window, which is the single-program case and the
-    /// default.
+    /// them until a multiplexer runs.
     pane_tree: PaneSplitTree,
+    /// The forest's trees (see `TreeHandle`). `root_tree_handle` always
+    /// exists; a null root there means the root pane simply *is* the
+    /// window, which is the single-program case and the default.
+    trees: std.AutoArrayHashMapUnmanaged(TreeHandle, PaneTree),
+    next_tree_handle: u32 = 1,
+    /// Bumped whenever a tree is created or destroyed, so the host can
+    /// open and close windows to match without walking `trees` every
+    /// frame.
+    trees_gen: std.atomic.Value(u64) = .init(0),
     /// The pane the manager has raised over the whole window, if any
     /// (`set_overlay_pane`): laid out at the full window rect whatever the
     /// tree says, composited after every other pane, and hit first by the
@@ -321,6 +373,8 @@ pub const Session = struct {
     /// is how the manager takes the keyboard for a mode of its own while
     /// still never seeing a keystroke meant for a program.
     overlay_pane: ?PaneHandle = null,
+    /// The tree `overlay_pane` is raised over.
+    overlay_tree: TreeHandle = root_tree_handle,
     /// Cells of gap between two children of a pane split.
     pane_divider_cells: usize = 1,
 
@@ -331,12 +385,6 @@ pub const Session = struct {
     /// `build_info` constants.
     host_info: version.Info = .{},
 
-    /// The window size in cells -- the rect the pane tree is laid out
-    /// over. Kept here rather than read off the root context, because
-    /// once panes exist the root context is a *pane's* size, not the
-    /// window's.
-    window_cols: usize,
-    window_rows: usize,
 
     /// The pane raw input goes to. A window with one pane always focuses
     /// it; a multiplexer moves this on every focus change.
@@ -486,6 +534,13 @@ pub const Session = struct {
         try root_pane.stack.append(alloc, root_context_handle);
         try panes.put(root_pane_handle, root_pane);
 
+        // The root tree is sized from the root context rather than read off
+        // it later, because once panes exist the root context is a
+        // *pane's* size, not the window's.
+        var trees: std.AutoArrayHashMapUnmanaged(TreeHandle, PaneTree) = .empty;
+        errdefer trees.deinit(alloc);
+        try trees.put(alloc, root_tree_handle, .{ .cols = root.root.width, .rows = root.root.height });
+
         return .{
             .alloc = alloc,
             .contexts = contexts,
@@ -493,8 +548,7 @@ pub const Session = struct {
             .pane_tree = PaneSplitTree.init(alloc),
             .input = .{},
             .theme = root.theme,
-            .window_cols = root.root.width,
-            .window_rows = root.root.height,
+            .trees = trees,
         };
     }
 
@@ -510,6 +564,7 @@ pub const Session = struct {
         while (pit.next()) |p| p.deinit(self.alloc);
         self.panes.deinit();
         self.pane_tree.deinit(self.alloc);
+        self.trees.deinit(self.alloc);
         self.clipboard.deinit(self.alloc);
         self.clearClipboardFiles();
         self.clipboard_files.deinit(self.alloc);
@@ -904,8 +959,9 @@ pub const Session = struct {
         context: ContextHandle,
     } {
         const handle: PaneHandle = @enumFromInt(self.next_pane_handle);
+        const size = self.mainTree();
 
-        var pane: Pane = .{ .owner = owner, .rect = .{ .cols = self.window_cols, .rows = self.window_rows } };
+        var pane: Pane = .{ .owner = owner, .rect = .{ .cols = size.cols, .rows = size.rows } };
         errdefer pane.deinit(self.alloc);
 
         // The base context is created directly rather than through
@@ -913,7 +969,7 @@ pub const Session = struct {
         const ctx = try self.alloc.create(Context);
         errdefer self.alloc.destroy(ctx);
         const root = self.rootContext();
-        ctx.* = try Context.init(self.alloc, self.window_cols, self.window_rows, scrollback_rows);
+        ctx.* = try Context.init(self.alloc, size.cols, size.rows, scrollback_rows);
         errdefer ctx.deinit();
         ctx.theme = self.theme;
         ctx.cell_px_w = root.cell_px_w;
@@ -976,21 +1032,27 @@ pub const Session = struct {
         self.republish();
     }
 
-    /// `set_overlay_pane`: raises `handle` over the whole window, or with
-    /// null lowers whichever pane is raised (see `overlay_pane`). Mapped at
-    /// once rather than at the next `layoutPanes`, so a `focus_pane` right
-    /// behind it -- the manager taking the keyboard -- finds it on screen
-    /// even inside one `batch`. Lowering it unmaps it and moves focus off
-    /// it, the same rescue an unmapped tree pane gets.
-    pub fn setOverlayPane(self: *Session, handle: ?PaneHandle) PaneError!void {
+    /// `set_overlay_pane`: raises `handle` over the whole of tree `tree`
+    /// (null: the tree holding the focused pane, which is the window the
+    /// user is looking at), or with a null `handle` lowers whichever pane
+    /// is raised (see `overlay_pane`). Mapped at once rather than at the
+    /// next `layoutPanes`, so a `focus_pane` right behind it -- the
+    /// manager taking the keyboard -- finds it on screen even inside one
+    /// `batch`. Lowering it unmaps it and moves focus off it, the same
+    /// rescue an unmapped tree pane gets.
+    pub fn setOverlayPane(self: *Session, handle: ?PaneHandle, tree: ?TreeHandle) (PaneError || TreeError)!void {
         if (handle) |h| {
             if (h == root_pane_handle) return PaneError.RootPaneImmutable;
+            const t = tree orelse self.focusedTree();
+            const size = self.trees.get(t) orelse return TreeError.UnknownTree;
             const pane = self.panes.getPtr(h) orelse return PaneError.UnknownPane;
             if (self.overlay_pane) |old| if (old != h) {
                 if (self.panes.getPtr(old)) |p| p.mapped = false;
             };
-            pane.rect = .{ .cols = self.window_cols, .rows = self.window_rows };
+            pane.rect = .{ .cols = size.cols, .rows = size.rows };
+            pane.tree = t;
             pane.mapped = true;
+            self.overlay_tree = t;
         } else if (self.overlay_pane) |old| {
             if (self.panes.getPtr(old)) |p| p.mapped = false;
         }
@@ -1021,12 +1083,18 @@ pub const Session = struct {
     /// The raised overlay pane covers the whole window, so it is the
     /// answer everywhere while it is up.
     pub fn paneAt(self: *Session, row: usize, col: usize) ?PaneHandle {
+        return self.paneAtIn(root_tree_handle, row, col);
+    }
+
+    /// `paneAt` in tree `tree`'s cells: what a click in that tree's
+    /// window resolves through.
+    pub fn paneAtIn(self: *Session, tree: TreeHandle, row: usize, col: usize) ?PaneHandle {
         if (self.overlay_pane) |h| {
-            if (self.panes.getPtr(h)) |p| if (p.mapped and p.rect.contains(row, col)) return h;
+            if (self.panes.getPtr(h)) |p| if (p.mapped and p.tree == tree and p.rect.contains(row, col)) return h;
         }
         var it = self.panes.iterator();
         while (it.next()) |e| {
-            if (!e.value_ptr.mapped) continue;
+            if (!e.value_ptr.mapped or e.value_ptr.tree != tree) continue;
             if (e.value_ptr.rect.contains(row, col)) return e.key_ptr.*;
         }
         return null;
@@ -1045,6 +1113,9 @@ pub const Session = struct {
     /// in it, and a nested split is a handle its creator may still want.
     pub fn destroyPaneSplit(self: *Session, handle: SplitHandle) PaneSplitError!void {
         if (!self.pane_tree.destroy(self.alloc, handle)) return PaneSplitError.UnknownPaneSplit;
+        for (self.trees.values()) |*t| {
+            if (t.root == handle) t.root = null;
+        }
         _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
     }
 
@@ -1081,14 +1152,145 @@ pub const Session = struct {
         PaneSplitTree.laidOutExtents(split, self.pane_divider_cells, out);
     }
 
-    /// window-scope `set_root_split`: which split fills the window. Null tears
-    /// the layout down, leaving the root pane as the whole window again.
-    pub fn setRootPaneSplit(self: *Session, handle: ?SplitHandle) PaneSplitError!void {
+    /// window-scope `set_root_split`: which split fills tree `tree`. Null
+    /// tears that tree's layout down: on the root tree that leaves the
+    /// root pane as the whole window again, on any other it leaves the
+    /// tree empty (ready for `destroyTree`).
+    pub fn setRootPaneSplit(self: *Session, tree: TreeHandle, handle: ?SplitHandle) (PaneSplitError || TreeError)!void {
+        const t = self.trees.getPtr(tree) orelse return TreeError.UnknownTree;
         if (handle) |h| {
             if (!self.pane_tree.contains(h)) return PaneSplitError.UnknownPaneSplit;
+            if (self.treeRootedAt(h)) |other| if (other != tree) return TreeError.SplitInOtherTree;
         }
-        self.pane_tree.root = handle;
+        t.root = handle;
         _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
+    }
+
+    // ── Trees ───────────────────────────────────────────────────────────
+
+    /// The root tree: the root pane's, the host's main window.
+    pub fn mainTree(self: *const Session) PaneTree {
+        return self.trees.get(root_tree_handle).?;
+    }
+
+    /// Whether tree `tree` has a layout installed: a root split on it.
+    /// False for an unknown tree.
+    pub fn hasPaneLayout(self: *const Session, tree: TreeHandle) bool {
+        const t = self.trees.get(tree) orelse return false;
+        return t.root != null;
+    }
+
+    /// The tree holding the focused pane: the window the user is in.
+    pub fn focusedTree(self: *Session) TreeHandle {
+        const pane = self.panes.getPtr(self.focused_pane.load(.monotonic)) orelse return root_tree_handle;
+        if (!pane.mapped) return root_tree_handle;
+        if (!self.trees.contains(pane.tree)) return root_tree_handle;
+        return pane.tree;
+    }
+
+    /// The tree whose root is split `handle`, if any.
+    fn treeRootedAt(self: *const Session, handle: SplitHandle) ?TreeHandle {
+        var it = self.trees.iterator();
+        while (it.next()) |e| {
+            if (e.value_ptr.root == handle) return e.key_ptr.*;
+        }
+        return null;
+    }
+
+    /// `create_tree`: a new top-level tree with `root` (or nothing yet)
+    /// filling it. It starts the size of the first pane `root` reaches,
+    /// as that pane was last laid out, so a pane torn off into a window
+    /// of its own keeps its shape until the host sizes the window;
+    /// with no such pane, the main tree's size.
+    pub fn createTree(self: *Session, root: ?SplitHandle) !TreeHandle {
+        if (root) |h| {
+            if (!self.pane_tree.contains(h)) return PaneSplitError.UnknownPaneSplit;
+            if (self.treeRootedAt(h) != null) return TreeError.SplitInOtherTree;
+        }
+        var size = self.mainTree();
+        if (root) |h| if (self.firstPaneUnder(h, 0)) |pane| if (pane.rect.cols > 0 and pane.rect.rows > 0) {
+            size.cols = pane.rect.cols;
+            size.rows = pane.rect.rows;
+        };
+        const handle: TreeHandle = @enumFromInt(self.next_tree_handle);
+        try self.trees.put(self.alloc, handle, .{ .root = root, .cols = size.cols, .rows = size.rows });
+        self.next_tree_handle += 1;
+        _ = self.trees_gen.fetchAdd(1, .monotonic);
+        _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
+        return handle;
+    }
+
+    /// `destroy_tree`: drops an empty tree. One that still reaches a live
+    /// pane is refused: those panes' programs would vanish from every
+    /// window while still running. The manager moves them out (or closes
+    /// them) first.
+    pub fn destroyTree(self: *Session, tree: TreeHandle) TreeError!void {
+        if (tree == root_tree_handle) return TreeError.RootTreeImmutable;
+        const t = self.trees.get(tree) orelse return TreeError.UnknownTree;
+        if (t.root) |h| if (self.firstPaneUnder(h, 0) != null) return TreeError.TreeNotEmpty;
+        _ = self.trees.orderedRemove(tree);
+        if (self.overlay_tree == tree) {
+            if (self.overlay_pane) |h| if (self.panes.getPtr(h)) |p| {
+                p.mapped = false;
+            };
+            self.overlay_pane = null;
+            self.overlay_tree = root_tree_handle;
+        }
+        _ = self.trees_gen.fetchAdd(1, .monotonic);
+        _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
+    }
+
+    /// The first live pane split `handle` reaches, depth first, or null.
+    fn firstPaneUnder(self: *Session, handle: SplitHandle, depth: usize) ?*Pane {
+        if (depth >= max_pane_split_depth) return null;
+        const split = self.pane_tree.node(handle) orelse return null;
+        for (split.children.items) |child| switch (child.target) {
+            .pane => |p| if (self.panes.getPtr(p)) |pane| return pane,
+            .split => |s| if (self.firstPaneUnder(s, depth + 1)) |pane| return pane,
+        };
+        return null;
+    }
+
+    /// The panes tree `tree` reaches through its root, depth first, into
+    /// `out`. Empty for an unknown or empty tree (and for the root tree
+    /// with no layout, whose only pane is the root pane).
+    pub fn panesInTree(self: *Session, tree: TreeHandle, out: *std.ArrayList(PaneHandle)) !void {
+        const t = self.trees.get(tree) orelse return;
+        const root = t.root orelse return;
+        try self.collectPanes(root, out, 0);
+    }
+
+    fn collectPanes(self: *Session, handle: SplitHandle, out: *std.ArrayList(PaneHandle), depth: usize) !void {
+        if (depth >= max_pane_split_depth) return;
+        const split = self.pane_tree.node(handle) orelse return;
+        for (split.children.items) |child| switch (child.target) {
+            .pane => |p| if (self.panes.contains(p)) try out.append(self.alloc, p),
+            .split => |s| try self.collectPanes(s, out, depth + 1),
+        };
+    }
+
+    /// Tree `tree` changed size (its window was resized): re-lay-out,
+    /// which resizes every pane's contexts in it to their new rects.
+    pub fn resizeTree(self: *Session, tree: TreeHandle, cols: usize, rows: usize) !void {
+        const t = self.trees.getPtr(tree) orelse return TreeError.UnknownTree;
+        if (cols == t.cols and rows == t.rows) return;
+        t.cols = cols;
+        t.rows = rows;
+        _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
+        try self.layoutPanes(null, null);
+    }
+
+    /// The trees other than the root tree, in creation order, into `out`.
+    /// What the host compares its open windows against.
+    pub fn extraTrees(self: *const Session, out: []TreeHandle) []TreeHandle {
+        var n: usize = 0;
+        for (self.trees.keys()) |k| {
+            if (k == root_tree_handle) continue;
+            if (n >= out.len) break;
+            out[n] = k;
+            n += 1;
+        }
+        return out[0..n];
     }
 
     /// Recomputes every pane's rect from the tree, mirrors it onto every
@@ -1114,17 +1316,38 @@ pub const Session = struct {
         placed: ?*std.ArrayList(PaneBounds),
         dividers: ?*std.ArrayList(PaneDividerRect),
     ) !void {
+        return self.layoutPanesIn(placed, dividers, root_tree_handle);
+    }
+
+    /// `layoutPanes`, collecting the divider bands of tree `divider_tree`
+    /// only: each host window draws and hit-tests its own tree's bands,
+    /// in that tree's cells. Every tree is laid out either way.
+    pub fn layoutPanesIn(
+        self: *Session,
+        placed: ?*std.ArrayList(PaneBounds),
+        dividers: ?*std.ArrayList(PaneDividerRect),
+        divider_tree: TreeHandle,
+    ) !void {
         var it = self.panes.valueIterator();
         while (it.next()) |p| p.mapped = false;
 
-        const full: CellRect = .{ .cols = self.window_cols, .rows = self.window_rows };
-        if (self.pane_tree.root != null) {
-            const placer: PanePlacer = .{ .session = self, .placed = placed };
-            try self.pane_tree.layout(self.alloc, full, self.pane_divider_cells, placer, dividers);
-        } else {
-            try self.applyPaneRect(root_pane_handle, full, placed);
+        var tit = self.trees.iterator();
+        while (tit.next()) |e| {
+            const tree = e.key_ptr.*;
+            const t = e.value_ptr.*;
+            const full: CellRect = .{ .cols = t.cols, .rows = t.rows };
+            if (t.root) |root| {
+                const placer: PanePlacer = .{ .session = self, .placed = placed, .tree = tree };
+                const bands = if (tree == divider_tree) dividers else null;
+                try self.pane_tree.layoutFrom(self.alloc, root, full, self.pane_divider_cells, placer, bands);
+            } else if (tree == root_tree_handle) {
+                try self.applyPaneRect(root_pane_handle, full, tree, placed);
+            }
         }
-        if (self.overlay_pane) |h| try self.applyPaneRect(h, full, placed);
+        if (self.overlay_pane) |h| {
+            const t = self.trees.get(self.overlay_tree) orelse self.mainTree();
+            try self.applyPaneRect(h, .{ .cols = t.cols, .rows = t.rows }, self.overlay_tree, placed);
+        }
 
         // Every context follows its pane. A context whose pane went
         // unmapped keeps its last size: it is still live, just not shown,
@@ -1153,8 +1376,22 @@ pub const Session = struct {
     /// class of "keystrokes went nowhere" bug from every future manager.
     fn rescueFocus(self: *Session) void {
         const current = self.focused_pane.load(.monotonic);
+        // The tree focus was in, so it stays in the same window when it
+        // can: a pane closing in one window shouldn't send the keyboard
+        // to another.
+        var was_in: ?TreeHandle = null;
         if (self.panes.getPtr(current)) |pane| {
             if (pane.mapped) return;
+            was_in = pane.tree;
+        }
+        if (was_in) |tree| {
+            var tit = self.panes.iterator();
+            while (tit.next()) |e| {
+                if (!e.value_ptr.mapped or e.value_ptr.tree != tree) continue;
+                if (self.overlay_pane == e.key_ptr.*) continue;
+                self.focused_pane.store(e.key_ptr.*, .monotonic);
+                return;
+            }
         }
         var it = self.panes.iterator();
         while (it.next()) |e| {
@@ -1173,9 +1410,10 @@ pub const Session = struct {
     const PanePlacer = struct {
         session: *Session,
         placed: ?*std.ArrayList(PaneBounds),
+        tree: TreeHandle,
 
         pub fn place(self: PanePlacer, target: PaneSplitChild.Target, rect: CellRect) !void {
-            try self.session.applyPaneRect(target.pane, rect, self.placed);
+            try self.session.applyPaneRect(target.pane, rect, self.tree, self.placed);
         }
     };
 
@@ -1183,13 +1421,15 @@ pub const Session = struct {
     /// An unknown handle
     /// (a stale child the manager hasn't cleaned up) is skipped rather
     /// than failing the whole walk.
-    fn applyPaneRect(self: *Session, handle: PaneHandle, rect: CellRect, placed: ?*std.ArrayList(PaneBounds)) !void {
+    fn applyPaneRect(self: *Session, handle: PaneHandle, rect: CellRect, tree: TreeHandle, placed: ?*std.ArrayList(PaneBounds)) !void {
         const pane = self.panes.getPtr(handle) orelse return;
         pane.rect = rect;
+        pane.tree = tree;
         pane.mapped = true;
         const out = placed orelse return;
         try out.append(self.alloc, .{
             .pane = handle,
+            .tree = tree,
             .row = rect.row,
             .col = rect.col,
             .cols = rect.cols,
@@ -1493,10 +1733,21 @@ pub const Session = struct {
         for (culled_panes.items) |h| self.destroyPane(h) catch {};
 
         if (culled_panes.items.len > 0) {
-            // The tree still names panes that no longer exist; without a
-            // manager to fix it, drop it so the root pane fills the
-            // window again rather than leaving holes on screen.
-            self.pane_tree.root = null;
+            // The trees still name panes that no longer exist; without a
+            // manager to fix them, drop them so the root pane fills the
+            // main window again rather than leaving holes on screen. The
+            // other trees held only the manager's panes, so they go too,
+            // and the host closes their windows.
+            self.trees.getPtr(root_tree_handle).?.root = null;
+            var i: usize = self.trees.count();
+            while (i > 0) {
+                i -= 1;
+                const k = self.trees.keys()[i];
+                if (k == root_tree_handle) continue;
+                self.trees.orderedRemoveAt(i);
+                _ = self.trees_gen.fetchAdd(1, .monotonic);
+            }
+            self.overlay_tree = root_tree_handle;
             _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
             self.layoutPanes(null, null) catch {};
         }
@@ -1508,11 +1759,7 @@ pub const Session = struct {
     /// during the resize is caught up too, rather than showing a stale
     /// grid when it next comes forward.
     pub fn resizeWindow(self: *Session, cols: usize, rows: usize) !void {
-        if (cols == self.window_cols and rows == self.window_rows) return;
-        self.window_cols = cols;
-        self.window_rows = rows;
-        _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
-        try self.layoutPanes(null, null);
+        return self.resizeTree(root_tree_handle, cols, rows);
     }
 
     /// Applies new cell pixel metrics to every context (see

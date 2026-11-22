@@ -134,7 +134,7 @@ pub const Band = struct {
 };
 
 /// Divider geometry for both trees, plus the in-progress drag. One per
-/// `App`.
+/// host window, for that window's pane tree (`tree`).
 pub const Panes = struct {
     app: *App,
 
@@ -154,6 +154,11 @@ pub const Panes = struct {
     pane_gen: u64 = 0,
     layer_gen: u64 = 0,
     built: bool = false,
+
+    /// The pane tree this cache is for: its window's. Each host window
+    /// has a `Panes` of its own (`windows.View`), since each tree's bands
+    /// are in that tree's cells.
+    tree: glyphwire.TreeHandle = glyphwire.root_tree_handle,
 
     /// The divider currently being pulled.
     ///
@@ -217,7 +222,7 @@ pub const Panes = struct {
         {
             var it = server.session.panes.valueIterator();
             while (it.next()) |pane| {
-                if (!pane.mapped) continue;
+                if (!pane.mapped or pane.tree != self.tree) continue;
                 const ctx = server.session.contextPtr(pane.top()) orelse continue;
                 layer_gen +%= ctx.layout_gen;
             }
@@ -231,7 +236,7 @@ pub const Panes = struct {
         // actually overlap -- a pane's contents stop at its rect -- but
         // ordering it this way keeps the intent obvious.)
         self.pane_scratch.clearRetainingCapacity();
-        server.session.layoutPanes(null, &self.pane_scratch) catch return;
+        server.session.layoutPanesIn(null, &self.pane_scratch, self.tree) catch return;
         for (self.pane_scratch.items) |d| {
             self.bands.append(alloc, .{
                 .level = .pane,
@@ -244,7 +249,7 @@ pub const Panes = struct {
 
         var it = server.session.panes.valueIterator();
         while (it.next()) |pane| {
-            if (!pane.mapped) continue;
+            if (!pane.mapped or pane.tree != self.tree) continue;
             const ctx_handle = pane.top();
             const ctx = server.session.contextPtr(ctx_handle) orelse continue;
             self.layer_scratch.clearRetainingCapacity();
@@ -317,7 +322,7 @@ pub const Panes = struct {
         defer session_lock.unlock();
         const h = server.session.overlay_pane orelse return null;
         const pane = server.session.panePtr(h) orelse return null;
-        if (!pane.mapped) return null;
+        if (!pane.mapped or pane.tree != self.tree) return null;
         return pane.top();
     }
 
@@ -341,7 +346,7 @@ pub const Panes = struct {
 
         var it = server.session.panes.valueIterator();
         while (it.next()) |pane| {
-            if (!pane.mapped) continue;
+            if (!pane.mapped or pane.tree != self.tree) continue;
             const ctx_handle = pane.top();
             const ctx = server.session.contextPtr(ctx_handle) orelse continue;
             const origin = geometry.contextOrigin(ctx);

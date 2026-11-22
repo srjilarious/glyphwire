@@ -302,7 +302,7 @@ pub fn reportFontStepAlwaysResizesAndCatchesUpBackgroundContextsTest(io: std.Io,
     };
 
     // Same cell count as before: still announced.
-    try srv.reportFontStep(alloc, 11, 22, 80, 24);
+    try srv.reportFontStep(alloc, glyphwire.root_tree_handle, 11, 22, 80, 24);
     {
         const body = try readOneFrame(io, alloc, &stream, &decoder);
         defer alloc.free(body);
@@ -319,7 +319,7 @@ pub fn reportFontStepAlwaysResizesAndCatchesUpBackgroundContextsTest(io: std.Io,
     // which is the one this connection draws into.
     const top = try srv.session.createContext(glyphwire.root_pane_handle, null, null, 0);
 
-    try srv.reportFontStep(alloc, 8, 16, 100, 30);
+    try srv.reportFontStep(alloc, glyphwire.root_tree_handle, 8, 16, 100, 30);
     {
         const body = try readOneFrame(io, alloc, &stream, &decoder);
         defer alloc.free(body);
@@ -642,7 +642,7 @@ pub fn inputReachesOnlyTheFocusedPanesClientTest(io: std.Io, alloc: std.mem.Allo
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.session.layoutPanes(null, null);
 
     const t_a = try std.Thread.spawn(.{}, acceptOnce, .{ &srv, alloc });
@@ -738,7 +738,7 @@ pub fn paneLayoutSendsEachClientItsOwnSizeTest(io: std.Io, alloc: std.mem.Alloca
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.applyPaneLayout(alloc);
 
     const body = try readOneFrame(io, alloc, &stream, &decoder);
@@ -902,7 +902,7 @@ pub fn thePrefixSurvivesAFocusChangeWithAModifierHeldTest(io: std.Io, alloc: std
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.session.layoutPanes(null, null);
 
     srv.session.window_prefix = .{ .key = .b, .ctrl = true, .alt = false, .shift = false };
@@ -954,7 +954,7 @@ pub fn aStaleModifierInAPanesContextDoesNotKillThePrefixTest(io: std.Io, alloc: 
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.session.layoutPanes(null, null);
 
     srv.session.window_prefix = .{ .key = .b, .ctrl = true, .alt = false, .shift = false };
@@ -1073,7 +1073,7 @@ pub fn focusedCellClampedPinsAPointerOutsideThePaneTest(io: std.Io, alloc: std.m
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.session.layoutPanes(null, null);
     try srv.session.focusPane(made.pane);
     srv.ctx = srv.session.focusedContext();
@@ -1129,7 +1129,7 @@ pub fn copyRequestReachesOnlyTheFocusedPanesClientTest(io: std.Io, alloc: std.me
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.session.layoutPanes(null, null);
 
     const t_a = try std.Thread.spawn(.{}, acceptOnce, .{ &srv, alloc });
@@ -1306,7 +1306,7 @@ fn splitIntoTwoPanes(srv: *glyphwire.server.Server) !glyphwire.PaneHandle {
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.session.layoutPanes(null, null);
     return made.pane;
 }
@@ -1761,7 +1761,7 @@ pub fn selectionsAcrossPanesStayOneTest(io: std.Io, alloc: std.mem.Allocator) !v
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try srv.session.setRootPaneSplit(split);
+    try srv.session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try srv.session.layoutPanes(null, null);
 
     // Select "left" in the left (root) pane, then move focus right.

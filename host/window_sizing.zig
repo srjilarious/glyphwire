@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const host_eng = @import("host_eng");
+const glyphwire = @import("glyphwire");
 
 const app_mod = @import("app.zig");
 const config = @import("config.zig");
@@ -24,14 +25,13 @@ pub const WindowSizing = struct {
     font_size: f32,
     initial_font_size: f32,
 
-    /// A grid size the framebuffer now implies but that hasn't been
-    /// committed yet -- held until the window has stopped changing size
-    /// for `geometry.resize_settle_ms`, so a drag-resize reflows the grid
-    /// (and broadcasts one `resize`) once at the end. Null when the live
-    /// framebuffer already matches the committed grid. `pending_elapsed_ms`
-    /// counts frame delta since the size last changed.
-    pending_grid: ?geometry.GridSize = null,
-    pending_elapsed_ms: f64 = 0,
+    // The resize still settling is per window: `windows.View.pending_grid`
+    // is a grid size the framebuffer now implies but that hasn't been
+    // committed yet -- held until the window has stopped changing size
+    // for `geometry.resize_settle_ms`, so a drag-resize reflows the grid
+    // (and broadcasts one `resize`) once at the end. Null when the live
+    // framebuffer already matches the committed grid. Its
+    // `pending_elapsed_ms` counts frame delta since the size last changed.
 
     /// Font file/size passed to `App.init` -- what `applyFontSize` needs to
     /// repeat the startup `measureFontFileIndexed` at a new size.
@@ -76,18 +76,18 @@ pub const WindowSizing = struct {
         const cols = target.cols;
         const rows = target.rows;
         const committed: geometry.GridSize = .{ .cols = geometry.grid_cols, .rows = geometry.grid_rows };
-        self.pending_elapsed_ms += delta_ms;
+        self.app.view.pending_elapsed_ms += delta_ms;
 
-        switch (geometry.resizeSettleStep(committed, target, self.pending_grid, self.pending_elapsed_ms)) {
-            .settled => self.pending_grid = null,
+        switch (geometry.resizeSettleStep(committed, target, self.app.view.pending_grid, self.app.view.pending_elapsed_ms)) {
+            .settled => self.app.view.pending_grid = null,
             .wait => {},
             .restart => {
-                self.pending_grid = target;
-                self.pending_elapsed_ms = 0;
+                self.app.view.pending_grid = target;
+                self.app.view.pending_elapsed_ms = 0;
             },
             .commit => {
-                self.pending_grid = null;
-                self.app.server.reportResize(self.app.alloc, cols, rows) catch |err| {
+                self.app.view.pending_grid = null;
+                self.app.server.reportTreeResize(self.app.alloc, self.app.view.tree, cols, rows) catch |err| {
                     std.log.err("glyphwire-host: reportResize({d}x{d}) failed: {t}", .{ cols, rows, err });
                     return;
                 };
@@ -111,15 +111,15 @@ pub const WindowSizing = struct {
         const server = self.app.server;
         const session_lock = server.lockSession();
         defer session_lock.unlock();
-        return geometry.rightGutterPx(server.ctx.window_scrollbar, server.session.pane_tree.root != null);
+        return geometry.rightGutterPx(server.ctx.window_scrollbar, server.session.hasPaneLayout(self.app.view.tree));
     }
 
     /// A bounded wait, in ms, while a resize is still settling -- null
     /// otherwise. `App.idleTimeoutMs` folds this in so the frame loop
     /// wakes to commit a settled resize even with no pending OS event.
     pub fn settleTimeoutMs(self: *const WindowSizing) ?f64 {
-        if (self.pending_grid == null) return null;
-        return @max(4.0, @as(f64, @floatFromInt(geometry.resize_settle_ms)) - self.pending_elapsed_ms);
+        if (self.app.view.pending_grid == null) return null;
+        return @max(4.0, @as(f64, @floatFromInt(geometry.resize_settle_ms)) - self.app.view.pending_elapsed_ms);
     }
 
     /// Ctrl+- / Ctrl++ step the font size by `font_size_step` (clamped to
@@ -194,6 +194,7 @@ pub const WindowSizing = struct {
         // `core.PropertyName.cell_position`).
         self.app.server.reportFontStep(
             self.app.alloc,
+            self.app.view.tree,
             @intCast(geometry.cell_w),
             @intCast(geometry.cell_h),
             fit.grid.cols,
@@ -204,8 +205,8 @@ pub const WindowSizing = struct {
         geometry.grid_cols = fit.grid.cols;
         geometry.grid_rows = fit.grid.rows;
         // A half-settled drag resize was measured against the old cells.
-        self.pending_grid = null;
-        self.pending_elapsed_ms = 0;
+        self.app.view.pending_grid = null;
+        self.app.view.pending_elapsed_ms = 0;
     }
 
     /// Resizes the OS window so its framebuffer is at least `target` --

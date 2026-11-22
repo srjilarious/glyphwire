@@ -71,6 +71,7 @@
 --     --   resizeLeft H, resizeRight L, resizeUp K, resizeDown J,
 --     --   rotateForward }, rotateBackward {, quit q,
 --     --   commandPalette P, layoutMode m, joinPane j,
+--     --   breakPane !, movePaneToWindow M,
 --     --   sendPrefix ctrl+<prefix_key>
 --     keys = {
 --         -- ["-"] = "splitBelow", ["|"] = "splitRight",

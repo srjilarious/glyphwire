@@ -26,6 +26,7 @@ const switcher_mod = @import("switcher.zig");
 const theme_switcher_mod = @import("theme_switcher.zig");
 const remote_confirm_mod = @import("remote_confirm.zig");
 const window_title_mod = @import("window_title.zig");
+const windows_mod = @import("windows.zig");
 const drag_out_mod = @import("drag_out.zig");
 const closing_mod = @import("closing.zig");
 const pane_scope = @import("pane_scope.zig");
@@ -42,7 +43,7 @@ const CursorShape = config.CursorShape;
 /// the IME preedit, the focus highlight) doesn't get a field here: it
 /// calls `App.invalidate` when it changes, so a new overlay can't be
 /// forgotten in the fingerprint.
-const RedrawSig = struct {
+pub const RedrawSig = struct {
     ctx: redraw_mod.ContextSig,
     /// Every mapped pane's on-screen context, the pane layout and which
     /// pane has focus (`redraw.panesSig`). `ctx` is only the focused one, and a change in
@@ -165,9 +166,6 @@ pub const App = struct {
     /// scrollback view back to the live tail (see `update`).
     screen_was_owned: bool = false,
 
-    /// The last drawn frame's redraw fingerprint (see `needsRedraw`).
-    /// Null until the first frame, which always draws.
-    redraw_prev: ?RedrawSig = null,
     /// Change counter for everything the host draws over the grid on its
     /// own; see `invalidate`.
     host_gen: u64 = 0,
@@ -190,7 +188,16 @@ pub const App = struct {
     /// Alt+drag out of the window into other programs. See
     /// `drag_out.zig`.
     drag_out: drag_out_mod.DragOut,
-    panes: panes_mod.Panes,
+    /// The selected window's divider bands (`view.panes`).
+    panes: *panes_mod.Panes,
+    /// One per OS window, the main window's first (`windows.zig`).
+    views: std.ArrayList(*windows_mod.View) = .empty,
+    /// The selected window's (`windowSelected`).
+    view: *windows_mod.View,
+    /// `Session.trees_gen` as of the last `windows.syncTrees`.
+    trees_gen_seen: u64 = 0,
+    /// A tree window's close button: move its panes, or close them.
+    close_prompt: windows_mod.ClosePrompt,
     /// Super+F12's context switcher. Its chord comes from `host.conf.lua`;
     /// `main` sets it after `init`.
     switcher: switcher_mod.Switcher,
@@ -230,8 +237,6 @@ pub const App = struct {
     shutdown_sent: ?*bool = null,
     window_sizing: window_sizing_mod.WindowSizing,
     renderer: render_mod.Renderer,
-    /// The OS window title, following the focused pane's program.
-    window_title: window_title_mod.WindowTitle = .{},
 
     pub fn init(
         alloc: std.mem.Allocator,
@@ -266,7 +271,9 @@ pub const App = struct {
             .table_sort = .{ .app = undefined },
             .outline_toggle = .{ .app = undefined },
             .drag_out = .{ .app = undefined },
-            .panes = .{ .app = undefined },
+            .panes = undefined,
+            .view = undefined,
+            .close_prompt = .{ .app = undefined },
             .switcher = .{ .app = undefined },
             .theme_switcher = .{ .app = undefined },
             .remote_confirm = .{ .app = undefined },
@@ -296,7 +303,15 @@ pub const App = struct {
         app.table_sort.app = app;
         app.outline_toggle.app = app;
         app.drag_out.app = app;
-        app.panes.app = app;
+        app.close_prompt.app = app;
+        // The main window's view, showing the root tree.
+        const main_view = try windows_mod.createView(app, Engine.primary_window, glyphwire.root_tree_handle, .{ .cols = geometry.grid_cols, .rows = geometry.grid_rows });
+        app.views.append(alloc, main_view) catch |err| {
+            alloc.destroy(main_view);
+            return err;
+        };
+        app.view = main_view;
+        app.panes = &main_view.panes;
         app.switcher.app = app;
         app.theme_switcher.app = app;
         app.remote_confirm.app = app;
@@ -322,14 +337,51 @@ pub const App = struct {
     pub fn deinit(self: *App) void {
         self.drag_out.deinit();
         self.closing.deinit();
-        self.panes.deinit();
+        windows_mod.deinitViews(self);
         self.renderer.deinit();
         self.alloc.destroy(self);
+    }
+
+    /// The runner selected another window (`Engine.selectWindow`): point
+    /// the per-window state at its view, its grid into `geometry`, and the
+    /// server's pointer at its tree.
+    pub fn windowSelected(self: *App, eng: *Engine, id: Engine.WindowId) void {
+        _ = eng;
+        const next = windows_mod.viewOf(self, id) orelse return;
+        if (next == self.view) return;
+        self.view.grid = .{ .cols = geometry.grid_cols, .rows = geometry.grid_rows };
+        self.view = next;
+        self.panes = &next.panes;
+        geometry.grid_cols = next.grid.cols;
+        geometry.grid_rows = next.grid.rows;
+        self.server.setPointerTree(next.tree);
+    }
+
+    /// The close button of a window other than the main one: ask what to
+    /// do with its panes (`windows.ClosePrompt`).
+    pub fn windowCloseRequested(self: *App, eng: *Engine, id: Engine.WindowId) void {
+        _ = eng;
+        const v = windows_mod.viewOf(self, id) orelse return;
+        self.close_prompt.ask(v);
+    }
+
+    /// Whether the selected window is the main one, whose tick also runs
+    /// everything there is one of per host.
+    fn isMainWindow(self: *const App) bool {
+        return self.view.id == Engine.primary_window;
     }
 
     pub fn update(self: *App, eng: *Engine, deltaTimeMs: f64) bool {
         const t0: ?std.Io.Timestamp = if (self.profiler.active()) self.profiler.now() else null;
         defer if (t0) |s| self.profiler.recordSince(.update, s);
+
+        // The other windows only handle their own input and size; what
+        // there is one of per host runs on the main window's tick.
+        // While the host closes, none of them takes input any more.
+        if (!self.isMainWindow()) {
+            if (self.closing.phase != .open) return true;
+            return self.updateWindow(eng, deltaTimeMs);
+        }
 
         // A `--screenshot` run quits the frame after `render` has taken
         // the capture, so an automated run terminates on its own.
@@ -361,11 +413,22 @@ pub const App = struct {
             }
         }
 
-        self.syncWindowFocus(eng);
-        self.syncWindowTitle(eng);
+        // Windows for trees the manager made, or closed for trees it
+        // destroyed.
+        windows_mod.syncTrees(self, eng);
         // Another program's copy, into the session clipboard before this
         // frame's keys go out (a paste key may be among them).
         self.selection.syncClipboardFromOs(eng);
+        return self.updateWindow(eng, deltaTimeMs);
+    }
+
+    /// One window's tick: its keys, its mouse, its size. Every window's,
+    /// the main one's included.
+    fn updateWindow(self: *App, eng: *Engine, deltaTimeMs: f64) bool {
+        const main = self.isMainWindow();
+        windows_mod.followOsFocus(self, eng);
+        self.syncWindowFocus();
+        self.syncWindowTitle(eng);
         self.window_sizing.syncWindowSize(eng, deltaTimeMs);
         // After syncWindowSize: a font change commits its own grid for the
         // current framebuffer, and only when it had to grow the window
@@ -390,6 +453,10 @@ pub const App = struct {
         // changed (a client's `set_clipboard`, or a selection copy just
         // above). Main-thread SDL call.
         self.selection.syncClipboardToOs();
+        // Not every window's: a press needs the keyboard, and only one
+        // window has it. Here so the key reaching the session below sees
+        // the dialog's answer first.
+        if (!main) self.acknowledgeDeath(eng);
         const key_pressed = self.keys.reportKeyEvents(eng);
         const text_typed = self.keys.reportTextInput(eng);
         // The scrollbar gets first refusal on the left button: a press or
@@ -404,8 +471,10 @@ pub const App = struct {
         // double-click.
         self.keys.countClicks(eng);
         // The Wayland drag source's listeners, before any mouse handling,
-        // so a press just reported already has its serial.
-        self.drag_out.pump(eng);
+        // so a press just reported already has its serial. The drag
+        // source is the main window's surface's, so Alt+drag out works
+        // there only.
+        if (main) self.drag_out.pump(eng);
         const divider_took_left = self.panes.handleMouse(eng);
         // Then a pane's own scrollbar, which sits inside a pane and so
         // covers the window bar wherever the two overlap.
@@ -415,7 +484,7 @@ pub const App = struct {
         // An Alt+drag out of the window: before the table header and the
         // outline marker, so a draggable row is dragged from anywhere on
         // it. Chrome still gets first refusal.
-        const drag_took_left = !(chrome_took_left or scrollbar_took_left) and self.drag_out.handleMouse(eng);
+        const drag_took_left = main and !(chrome_took_left or scrollbar_took_left) and self.drag_out.handleMouse(eng);
         const chrome_or_bar_took_left = chrome_took_left or scrollbar_took_left or drag_took_left;
         // A click on a sortable table header cycles that column's sort and
         // repaints the table in place; it's consumed so it isn't also
@@ -453,9 +522,13 @@ pub const App = struct {
         self.caret.clearPinForKey(key_pressed or text_typed);
         self.caret.reconcilePin();
 
-        self.caret.tickBlink(deltaTimeMs);
-        if (self.pane_focus.tick(self.server.session.focused_pane.load(.monotonic), self.caret.window_focused, deltaTimeMs))
-            self.invalidate();
+        // One clock each per host, not per window: ticked on the main
+        // window's tick only, or they'd run once per window open.
+        if (main) {
+            self.caret.tickBlink(deltaTimeMs);
+            if (self.pane_focus.tick(self.server.session.focused_pane.load(.monotonic), self.caret.window_focused, deltaTimeMs))
+                self.invalidate();
+        }
         self.preedit.noticeChange(eng);
         // Last, so the OS text-input area follows wherever every path
         // above left the caret. Drives the IME candidate window's
@@ -531,7 +604,7 @@ pub const App = struct {
         // gets pushed onto the session (under `ctx_mutex`, inside
         // `redrawSig`) for `get_property "profile"` to read.
         const cur = self.redrawSig(eng);
-        defer self.redraw_prev = cur;
+        defer self.view.redraw_prev = cur;
 
         // Forced every-frame redraw (Ctrl+Alt+Shift+R) bypasses change
         // detection entirely -- for profiling steady-state draw cost.
@@ -546,7 +619,7 @@ pub const App = struct {
         if (self.screenshot.path != null and !self.screenshot.done and
             self.screenshot.elapsed_ms >= self.screenshot.delay_ms) return true;
 
-        const need = if (self.redraw_prev) |prev| !std.meta.eql(prev, cur) else true;
+        const need = if (self.view.redraw_prev) |prev| !std.meta.eql(prev, cur) else true;
         if (!need) self.profiler.markSkipped();
         return need;
     }
@@ -560,6 +633,12 @@ pub const App = struct {
     /// opens on its own, not on a chord, and waits for an answer whatever
     /// else is up.
     fn handleModalKeys(self: *App, eng: *Engine) bool {
+        if (self.close_prompt.handleKeys(eng)) {
+            self.remote_confirm.consumed = false;
+            self.switcher.consumed = false;
+            self.theme_switcher.consumed = false;
+            return true;
+        }
         if (self.remote_confirm.handleKeys(eng)) {
             self.switcher.consumed = false;
             self.theme_switcher.consumed = false;
@@ -591,12 +670,12 @@ pub const App = struct {
     /// Whether a modal dialog took this frame's key presses (see
     /// `Switcher.consumed`).
     pub fn modalConsumed(self: *const App) bool {
-        return self.remote_confirm.consumed or self.switcher.consumed or self.theme_switcher.consumed;
+        return self.close_prompt.consumed or self.remote_confirm.consumed or self.switcher.consumed or self.theme_switcher.consumed;
     }
 
     /// Whether a modal dialog is open.
     pub fn modalOpen(self: *const App) bool {
-        return self.remote_confirm.open() or self.switcher.open or self.theme_switcher.open;
+        return self.close_prompt.open() or self.remote_confirm.open() or self.switcher.open or self.theme_switcher.open;
     }
 
     /// Mirrors the OS window's keyboard focus onto the caret and puts
@@ -604,8 +683,11 @@ pub const App = struct {
     /// clients hear about the change, not about every frame that follows
     /// it. The caret's own use of the flag is `Caret.shapeFor` (hollow
     /// box) and `Caret.blinkOn` (held still).
-    fn syncWindowFocus(self: *App, eng: *Engine) void {
-        const focused = eng.window_state.focused;
+    fn syncWindowFocus(self: *App) void {
+        // Any of the host's windows: the keyboard is the host's while one
+        // of them has it.
+        var focused = false;
+        for (self.views.items) |v| focused = focused or v.os_focused;
         if (focused == self.caret.window_focused) return;
         self.caret.window_focused = focused;
         self.server.reportFocus(self.alloc, focused) catch |err| {
@@ -613,16 +695,20 @@ pub const App = struct {
         };
     }
 
-    /// Retitles the window when the focused pane's on-screen context has
-    /// a different title from last frame's -- focus moved, a program
-    /// started or exited, or one renamed its context (zoe switching
-    /// buffers, the shell changing directory). See `window_title.zig`.
+    /// Retitles the selected window when the program it shows has a
+    /// different title from last frame's -- focus moved, a program started
+    /// or exited, or one renamed its context (zoe switching buffers, the
+    /// shell changing directory). The program is the focused pane's while
+    /// focus is in this window, else the one this window last had focused
+    /// (`windows.titlePane`). See `window_title.zig`.
     fn syncWindowTitle(self: *App, eng: *Engine) void {
         const server = self.server;
         const next = blk: {
             const session_lock = server.lockSession();
             defer session_lock.unlock();
-            break :blk self.window_title.update(server.session.focusedContext().title.items);
+            const pane = windows_mod.titlePane(self) orelse break :blk null;
+            const ctx = server.session.paneContext(pane) orelse break :blk null;
+            break :blk self.view.window_title.update(ctx.title.items);
         };
         if (next) |title| eng.window.setTitle(title);
     }
@@ -644,15 +730,19 @@ pub const App = struct {
             // "profile"` while we already hold the lock the wire handler
             // reads them under. Inert when profiling is off.
             if (self.profiler.active()) server.session.profile = self.profiler.snapshot();
-            ctx_sig = redraw_mod.contextSig(server.ctx);
-            panes_sig = redraw_mod.panesSig(&server.session);
+            panes_sig = redraw_mod.panesSig(&server.session, self.view.tree);
+            // The focused program and its caret are this window's to draw
+            // only while focus is in it; another window's typing leaves
+            // this one alone.
+            const here = server.session.focusedTree() == self.view.tree;
+            if (here) ctx_sig = redraw_mod.contextSig(server.ctx);
             // The shape actually drawn, not the configured one: a client
             // `set_caret_shape`, or the window losing focus, changes the
             // caret without touching a cell.
             caret_shape = self.caret.shapeFor(server.ctx.caret_shape);
             const root = &server.ctx.root;
             const view: usize = if (scroll_mod.rootOwned(root)) 0 else root.view_scroll;
-            if (self.caret.visible()) {
+            if (here and self.caret.visible()) {
                 if (self.caret.screenCell(root, view)) |cell| {
                     caret_shown = true;
                     caret_row = cell.row;

@@ -145,6 +145,15 @@ pub const DispatchError = error{
     UnknownPane,
     /// `destroy_pane` named the root pane, which has no lifecycle.
     RootPaneImmutable,
+    /// A window-scope message named a pane tree that doesn't exist.
+    UnknownTree,
+    /// `destroy_tree` named a tree that still reaches a live pane.
+    TreeNotEmpty,
+    /// `destroy_tree` named the root tree, which has no lifecycle.
+    RootTreeImmutable,
+    /// `create_tree` / `set_root_split` named a split that is already
+    /// another tree's root.
+    SplitInOtherTree,
     /// `move_context` named a pane's base context, which lives and dies
     /// with its pane.
     BaseContextImmovable,
@@ -490,6 +499,7 @@ pub const PushEvent = enum {
     pane_exit,
     pane_focus,
     split_context_request,
+    close_tree_request,
     window_key_down,
     window_key_up,
     window_text,
@@ -542,6 +552,9 @@ pub const PushEvent = enum {
             // A request to the manager, which is the one connection that
             // can answer it (`Server.requestContextSplit`).
             .split_context_request => .{ .stream = .panes, .delivery = .window_manager },
+            // The same: only the manager can close or merge its tree
+            // (`Server.requestTreeClose`).
+            .close_tree_request => .{ .stream = .panes, .delivery = .window_manager },
             .window_key_down => .{ .stream = .window_keys, .delivery = .window_manager },
             .window_key_up => .{ .stream = .window_keys, .delivery = .window_manager },
             .window_text => .{ .stream = .window_keys, .delivery = .window_manager },
@@ -1231,6 +1244,8 @@ pub const Dispatcher = struct {
         .{ "destroy_pane", notification(.manager, handleDestroyPane) },
         .{ "focus_pane", notification(.manager, handleFocusPane) },
         .{ "set_overlay_pane", notification(.manager, handleSetOverlayPane) },
+        .{ "create_tree", request(.manager, handleCreateTree) },
+        .{ "destroy_tree", notification(.manager, handleDestroyTree) },
         .{ "move_context", notification(.manager, handleMoveContext) },
         .{ "join_pane", request(.manager, handleJoinPane) },
         .{ "spawn_in_pane", request(.manager, handleSpawnInPane) },
@@ -2385,9 +2400,42 @@ pub const Dispatcher = struct {
         const session = try self.requireManager();
         const parsed = try codec.parseParams(protocol.SetOverlayPaneParams, alloc, req.params);
         defer parsed.deinit();
-        session.setOverlayPane(parsed.value.pane) catch |err| return switch (err) {
+        session.setOverlayPane(parsed.value.pane, parsed.value.tree) catch |err| return switch (err) {
             error.RootPaneImmutable => DispatchError.RootPaneImmutable,
+            error.UnknownTree => DispatchError.UnknownTree,
             else => DispatchError.UnknownPane,
+        };
+        return .{ .panes_changed = true };
+    }
+
+    /// `create_tree`: a new top-level pane tree, which glyphwire-host
+    /// shows in a window of its own. Answers its handle.
+    fn handleCreateTree(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
+        const session = try self.requireManager();
+        const parsed = try codec.parseParams(protocol.CreateTreeParams, alloc, req.params);
+        defer parsed.deinit();
+        const tree = session.createTree(parsed.value.split) catch |err| return switch (err) {
+            error.UnknownPaneSplit => DispatchError.UnknownSplit,
+            error.SplitInOtherTree => DispatchError.SplitInOtherTree,
+            else => |e| e,
+        };
+        return .{
+            .response = try self.responseBody(alloc, req, protocol.CreateTreeResult{ .tree = tree }),
+            .panes_changed = true,
+        };
+    }
+
+    /// `destroy_tree`: drops an empty tree, and with it the host window
+    /// that showed it.
+    fn handleDestroyTree(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
+        const session = try self.requireManager();
+        const parsed = try codec.parseParams(protocol.TreeHandleParams, alloc, req.params);
+        defer parsed.deinit();
+        session.destroyTree(parsed.value.tree) catch |err| return switch (err) {
+            error.UnknownTree => DispatchError.UnknownTree,
+            error.TreeNotEmpty => DispatchError.TreeNotEmpty,
+            error.RootTreeImmutable => DispatchError.RootTreeImmutable,
+            error.SplitInOtherTree => DispatchError.SplitInOtherTree,
         };
         return .{ .panes_changed = true };
     }
@@ -2893,7 +2941,11 @@ pub const Dispatcher = struct {
         const scope = try self.splitScope(p.scope);
         switch (scope) {
             .context => self.ctx.setRootSplit(p.split) catch return DispatchError.UnknownSplit,
-            .window => self.session.?.setRootPaneSplit(p.split) catch return DispatchError.UnknownSplit,
+            .window => self.session.?.setRootPaneSplit(p.tree orelse core.root_tree_handle, p.split) catch |err| return switch (err) {
+                error.UnknownTree => DispatchError.UnknownTree,
+                error.SplitInOtherTree => DispatchError.SplitInOtherTree,
+                else => DispatchError.UnknownSplit,
+            },
         }
         return self.splitEdited(alloc, scope);
     }

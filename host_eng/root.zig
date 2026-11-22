@@ -133,13 +133,13 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
                     if (comptime prof) {
                         if (app.profileActive()) {
                             const t0 = app.profileNow();
-                            self.engine.waitEvents(app.idleTimeoutMs(self.engine));
+                            self.engine.waitEvents(self.idleTimeoutMs(app));
                             app.profileWait(t0);
                         } else {
-                            self.engine.waitEvents(app.idleTimeoutMs(self.engine));
+                            self.engine.waitEvents(self.idleTimeoutMs(app));
                         }
                     } else {
-                        self.engine.waitEvents(app.idleTimeoutMs(self.engine));
+                        self.engine.waitEvents(self.idleTimeoutMs(app));
                     }
                 }
             }
@@ -153,7 +153,20 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
             self.lag += delta;
 
             self.engine.pollEvents();
-            self.engine.refreshWindowState();
+            // A close request on a window other than the first is the
+            // app's to answer (glyphwire-host asks what to do with its
+            // panes); the first window's is `gameLoop`'s.
+            if (comptime @hasDecl(AppData, "windowCloseRequested")) {
+                for (self.engine.slots.items) |*slot| {
+                    if (slot.id == Engine.primary_window or !slot.window.close_requested) continue;
+                    slot.window.close_requested = false;
+                    app.windowCloseRequested(self.engine, slot.id);
+                }
+            }
+            for (self.engine.slots.items) |slot| {
+                self.selectWindow(app, slot.id);
+                self.engine.refreshWindowState();
+            }
 
             // The keyboard's repeat clock runs on wall time, read after the
             // drain so no event it just took is stamped later than "now",
@@ -164,34 +177,67 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
             const input_now_ms = @as(f64, @floatFromInt(sdl.SDL_GetTicksNS())) / 1_000_000.0;
             while (self.lag > UpdateStepMs) {
                 self.lag -= UpdateStepMs;
-                self.engine.inputs.update(self.engine.window, self.engine.window_state.scale_factor, &self.engine.viewport, input_now_ms);
-                const keep_running = app.update(self.engine, UpdateStepMs);
-                self.engine.inputs.finishTick();
-                if (!keep_running) return false;
+                // Each window's tick in turn, with its own input. An app
+                // with a `windowSelected` hook keeps per-window state of
+                // its own and swaps it in there.
+                var i: usize = 0;
+                while (i < self.engine.slots.items.len) : (i += 1) {
+                    self.selectWindow(app, self.engine.slots.items[i].id);
+                    self.engine.inputs.update(self.engine.window, self.engine.window_state.scale_factor, &self.engine.viewport, input_now_ms);
+                    const keep_running = app.update(self.engine, UpdateStepMs);
+                    self.engine.inputs.finishTick();
+                    if (!keep_running) return false;
+                }
             }
 
-            if (comptime engOpts.redrawOnDemand) {
-                if (self.drew_once and !app.needsRedraw(self.engine)) return true;
-            }
-            app.render(self.engine);
-            if (comptime prof) {
-                if (app.profileActive()) {
-                    const t0 = app.profileNow();
-                    self.engine.window.swapBuffers();
-                    app.profileSwap(t0);
+            var i: usize = 0;
+            while (i < self.engine.slots.items.len) : (i += 1) {
+                self.selectWindow(app, self.engine.slots.items[i].id);
+                if (comptime engOpts.redrawOnDemand) {
+                    if (self.drew_once and !app.needsRedraw(self.engine)) continue;
+                }
+                app.render(self.engine);
+                if (comptime prof) {
+                    if (app.profileActive()) {
+                        const t0 = app.profileNow();
+                        self.engine.window.swapBuffers();
+                        app.profileSwap(t0);
+                    } else {
+                        self.engine.window.swapBuffers();
+                    }
                 } else {
                     self.engine.window.swapBuffers();
                 }
-            } else {
-                self.engine.window.swapBuffers();
             }
+            self.selectWindow(app, Engine.primary_window);
             self.drew_once = true;
             return true;
         }
 
+        /// Puts window `id`'s state into the engine (`Engine.selectWindow`)
+        /// and tells the app, when it keeps per-window state of its own.
+        fn selectWindow(self: *Self, app: *AppData, id: Engine.WindowId) void {
+            if (self.engine.active_window == id) return;
+            self.engine.selectWindow(id);
+            if (comptime @hasDecl(AppData, "windowSelected")) app.windowSelected(self.engine, id);
+        }
+
+        /// The shortest wait any window's app state asks for (see
+        /// `idleTimeoutMs`), each asked with its own window selected.
+        fn idleTimeoutMs(self: *Self, app: *AppData) ?f64 {
+            var wait: ?f64 = null;
+            for (self.engine.slots.items) |slot| {
+                self.selectWindow(app, slot.id);
+                const w = app.idleTimeoutMs(self.engine) orelse continue;
+                wait = if (wait) |cur| @min(cur, w) else w;
+            }
+            self.selectWindow(app, Engine.primary_window);
+            return wait;
+        }
+
         pub fn gameLoop(self: *Self, app: *AppData) void {
             while (true) {
-                if (self.engine.window.shouldClose()) {
+                if (self.engine.primaryWindow().shouldClose()) {
                     // An app that declares `holdClose` can keep the
                     // window up past a close request, to finish work it
                     // wants to show (glyphwire-host stopping its pane
@@ -199,7 +245,7 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
                     // false from `update`.
                     if (comptime !@hasDecl(AppData, "holdClose")) return;
                     if (!app.holdClose()) return;
-                    self.engine.window.close_requested = false;
+                    self.engine.primaryWindow().close_requested = false;
                 }
                 if (!self.gameLoopCore(app)) return;
             }
@@ -219,6 +265,15 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
 /// which is how host code normally names it.
 pub fn EngineType(comptime engOpts: EngineOptions) type {
     return struct {
+        // ── The selected window ──────────────────────────────────────
+        //
+        // `window`, `window_state`, `viewport`, `projMat` and `inputs` are
+        // one OS window's own state: the *selected* window's
+        // (`active_window`). Everything an app does with them (reading
+        // the keyboard, drawing, sizing) is about whichever window is
+        // selected, so an app written for one window works unchanged and
+        // the runner selects each window in turn (`selectWindow`). The
+        // other windows' state waits in `slots`.
         window: *platform_mod.Window,
         options: EngineInitOptions,
         allocator: std.mem.Allocator,
@@ -231,8 +286,33 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
         audio: void = {},
         manifest: void = {},
 
+        /// Every open window, the first one (`primary_window`) included,
+        /// in the order they opened. The selected window's entry is stale:
+        /// its live state is in the fields above until another window is
+        /// selected.
+        slots: std.ArrayList(WindowSlot) = .empty,
+        /// Which window's state is in the fields above.
+        active_window: WindowId = primary_window,
+        next_window_id: WindowId = primary_window + 1,
+
         const Self = @This();
         pub const Renderer = renderer.Renderer(engOpts.rendererOpts);
+
+        /// An open window, as the engine numbers them. Stable for the
+        /// window's life; never reused.
+        pub const WindowId = u32;
+        /// The window `init` opens. Closing it ends the app (`gameLoop`).
+        pub const primary_window: WindowId = 0;
+
+        /// One window's own state while another is selected.
+        pub const WindowSlot = struct {
+            id: WindowId,
+            window: *platform_mod.Window,
+            window_state: WindowState,
+            viewport: Viewport,
+            projMat: zmath.Mat,
+            inputs: input_mod.InputManager,
+        };
 
         pub fn init(title: [:0]const u8, allocator: std.mem.Allocator, options: EngineInitOptions) !*Self {
             if (comptime engOpts.audioOpts.enabled) @compileError("host_eng does not carry an audio engine");
@@ -330,6 +410,7 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
 
             eng.renderer = try Renderer.init(allocator, &eng.resources, options.renderInitOpts);
             errdefer eng.renderer.deinit();
+            try eng.slots.append(allocator, eng.currentSlot());
             if (options.windowIconPath) |icon_path| {
                 eng.setIconFile(icon_path) catch |err| {
                     std.log.warn("could not set window icon '{s}': {t}", .{ icon_path, err });
@@ -345,39 +426,195 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
             self.renderer.deinit();
             self.resources.deinit();
             stbi.deinit();
-            self.window.destroy();
+            // The first window owns the GL context every other one draws
+            // with, so it goes last.
+            self.saveSelected();
+            var i: usize = self.slots.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (self.slots.items[i].id == primary_window) continue;
+                self.slots.items[i].window.destroy();
+            }
+            self.primaryWindow().destroy();
+            self.slots.deinit(self.allocator);
             sdl.SDL_Quit();
             self.allocator.destroy(self);
+        }
+
+        // ── Windows ──────────────────────────────────────────────────
+
+        /// The selected window's state, as a slot.
+        fn currentSlot(self: *const Self) WindowSlot {
+            return .{
+                .id = self.active_window,
+                .window = self.window,
+                .window_state = self.window_state,
+                .viewport = self.viewport,
+                .projMat = self.projMat,
+                .inputs = self.inputs,
+            };
+        }
+
+        fn slotIndex(self: *const Self, id: WindowId) ?usize {
+            for (self.slots.items, 0..) |slot, i| {
+                if (slot.id == id) return i;
+            }
+            return null;
+        }
+
+        /// Writes the selected window's live state back into its slot.
+        fn saveSelected(self: *Self) void {
+            const i = self.slotIndex(self.active_window) orelse return;
+            self.slots.items[i] = self.currentSlot();
+        }
+
+        /// Makes window `id` the selected one: its state into the engine's
+        /// fields, and the GL context drawing into it. A no-op for the
+        /// window already selected or one that isn't open.
+        pub fn selectWindow(self: *Self, id: WindowId) void {
+            if (id == self.active_window) return;
+            const next = self.slotIndex(id) orelse return;
+            self.saveSelected();
+            const slot = self.slots.items[next];
+            self.window = slot.window;
+            self.window_state = slot.window_state;
+            self.viewport = slot.viewport;
+            self.projMat = slot.projMat;
+            self.inputs = slot.inputs;
+            self.active_window = id;
+            self.window.makeCurrent();
+            // The GL viewport is the context's, not the window's: the
+            // last window drawn left its own size there.
+            self.viewport.apply();
+        }
+
+        /// The first window, whichever window is selected.
+        pub fn primaryWindow(self: *Self) *platform_mod.Window {
+            if (self.active_window == primary_window) return self.window;
+            return self.slots.items[self.slotIndex(primary_window).?].window;
+        }
+
+        /// The ids of every open window, the first one first.
+        pub fn windowIds(self: *const Self, out: []WindowId) []WindowId {
+            const n = @min(out.len, self.slots.items.len);
+            for (self.slots.items[0..n], 0..) |slot, i| out[i] = slot.id;
+            return out[0..n];
+        }
+
+        /// Whether window `id` is open.
+        pub fn hasWindow(self: *const Self, id: WindowId) bool {
+            return self.slotIndex(id) != null;
+        }
+
+        /// Opens another window, `size` in screen coordinates, drawing
+        /// with the first window's GL context. It doesn't take the
+        /// selection: the caller selects it when it wants to draw there.
+        pub fn openWindow(self: *Self, title: [:0]const u8, size: Vec2I) !WindowId {
+            var opts = self.options;
+            opts.windowSize = size;
+            opts.fullscreen = false;
+            opts.resizable = true;
+            const window = try platform_mod.Window.createShared(self.allocator, title, opts, engOpts.inputOpts.textInput, self.primaryWindow());
+            errdefer window.destroy();
+            // Creating a window can leave the context pointing anywhere;
+            // put it back on the selected one.
+            self.window.makeCurrent();
+
+            const ws = WindowState.init(window);
+            const vp = Viewport.init(ws.framebuffer_size, ws.framebuffer_size, self.options.scalePolicy);
+            const fw: f32 = @floatFromInt(ws.framebuffer_size.x);
+            const fh: f32 = @floatFromInt(ws.framebuffer_size.y);
+            var inputs = input_mod.InputManager.init(engOpts.inputOpts);
+            inputs.key_debug = self.inputs.key_debug;
+            const id = self.next_window_id;
+            try self.slots.append(self.allocator, .{
+                .id = id,
+                .window = window,
+                // Its first selection rebuilds the viewport for whatever
+                // size the window manager actually gave it.
+                .window_state = blk: {
+                    var s = ws;
+                    s.resized = true;
+                    // Not until the window manager says so: the app sees
+                    // the keyboard arrive as an edge (`FOCUS_GAINED`).
+                    s.focused = false;
+                    break :blk s;
+                },
+                .viewport = vp,
+                .projMat = zmath.mul(
+                    zmath.scaling(engOpts.gameScale, engOpts.gameScale, 1.0),
+                    zmath.orthographicOffCenterLhGl(0, fw, 0, fh, -0.1, 1000),
+                ),
+                .inputs = inputs,
+            });
+            self.next_window_id += 1;
+            return id;
+        }
+
+        /// Closes window `id`. The first window can't be closed this way
+        /// (`gameLoop` ends the app instead). When `id` is selected, the
+        /// first window is selected in its place.
+        pub fn closeWindow(self: *Self, id: WindowId) void {
+            if (id == primary_window) return;
+            if (self.active_window == id) self.selectWindow(primary_window);
+            const i = self.slotIndex(id) orelse return;
+            const slot = self.slots.orderedRemove(i);
+            slot.window.destroy();
+            self.window.makeCurrent();
+        }
+
+        /// The window an event belongs to: its state and input. The
+        /// selected window's lives in the engine's fields, the rest in
+        /// their slots. Events with no window of their own (quit, the
+        /// clipboard, a wake) belong to the first window.
+        const EventTarget = struct {
+            window: *platform_mod.Window,
+            window_state: *WindowState,
+            inputs: *input_mod.InputManager,
+        };
+
+        fn eventTarget(self: *Self, event: *const sdl.SDL_Event) EventTarget {
+            const id: WindowId = blk: {
+                const handle = sdl.SDL_GetWindowFromEvent(event) orelse break :blk primary_window;
+                for (self.slots.items) |slot| {
+                    if (slot.window.handle == handle) break :blk slot.id;
+                }
+                break :blk primary_window;
+            };
+            if (id == self.active_window) return .{ .window = self.window, .window_state = &self.window_state, .inputs = &self.inputs };
+            const slot = &self.slots.items[self.slotIndex(id).?];
+            return .{ .window = slot.window, .window_state = &slot.window_state, .inputs = &slot.inputs };
         }
 
         pub fn pollEvents(self: *Self) void {
             var event: sdl.SDL_Event = undefined;
             while (sdl.SDL_PollEvent(&event)) {
+                const target = self.eventTarget(&event);
                 switch (event.type) {
-                    sdl.SDL_EVENT_QUIT => self.window.close_requested = true,
-                    sdl.SDL_EVENT_WINDOW_CLOSE_REQUESTED => self.window.close_requested = true,
+                    sdl.SDL_EVENT_QUIT => self.primaryWindow().close_requested = true,
+                    sdl.SDL_EVENT_WINDOW_CLOSE_REQUESTED => target.window.close_requested = true,
                     sdl.SDL_EVENT_WINDOW_RESIZED,
                     sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,
                     sdl.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED,
-                    => self.window_state.resized = true,
+                    => target.window_state.resized = true,
                     // An event-driven key bitset latches where per-frame
                     // polling self-healed, so anything held when the window
                     // loses focus would otherwise stay down forever.
                     sdl.SDL_EVENT_WINDOW_FOCUS_LOST => {
-                        self.window_state.focused = false;
-                        self.inputs.clear();
+                        target.window_state.focused = false;
+                        target.inputs.clear();
                     },
-                    sdl.SDL_EVENT_WINDOW_FOCUS_GAINED => self.window_state.focused = true,
+                    sdl.SDL_EVENT_WINDOW_FOCUS_GAINED => target.window_state.focused = true,
                     // Our own `setClipboard*` comes back as an update too,
                     // with `owner` set: nothing new to read.
                     sdl.SDL_EVENT_CLIPBOARD_UPDATE => {
-                        if (!event.clipboard.owner) self.window_state.clipboard_changed = true;
+                        if (!event.clipboard.owner) target.window_state.clipboard_changed = true;
                     },
                     // `wakeEventLoop`'s nudge from another thread: its only
                     // job was to break the wait above so the loop re-checks
                     // its redraw state -- nothing to handle here.
                     sdl.SDL_EVENT_USER => {},
-                    else => self.inputs.handleEvent(event),
+                    else => target.inputs.handleEvent(event),
                 }
             }
         }

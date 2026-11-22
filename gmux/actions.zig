@@ -56,6 +56,16 @@ pub const Action = enum {
     /// way back from the host switcher's split-out (`v` / `h`). A pane that
     /// ran nothing of its own closes once emptied. Esc cancels.
     joinPane,
+    /// Takes the focused pane out of its window into a new window of its
+    /// own (tmux's `break-pane`), on the host's next frame: what puts a
+    /// pane on another monitor. A pane already alone in its window stays
+    /// where it is, and the main window always keeps one.
+    breakPane,
+    /// Moves the focused pane into the next window, in the order the
+    /// windows opened (the main one first, wrapping back to it), beside
+    /// the pane that last had focus there. A window left with nothing in
+    /// it closes.
+    movePaneToWindow,
 
     /// Whether the command leaves a zoom in place: `zoom` toggles it
     /// itself, `quit` is about to tear everything down, `sendPrefix` is a
@@ -93,6 +103,8 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
         .sendPrefix => "Send Prefix to Pane",
         .layoutMode => "Arrange Panes (Layout Mode)",
         .joinPane => "Join Pane's Programs into Neighbor",
+        .breakPane => "Move Pane to a New Window",
+        .movePaneToWindow => "Move Pane to the Next Window",
         else => null,
     };
 }
@@ -129,4 +141,6 @@ pub const defaults = [_]keybind.Default(Action){
     .{ .chord = "P", .action = .commandPalette },
     .{ .chord = "m", .action = .layoutMode },
     .{ .chord = "j", .action = .joinPane },
+    .{ .chord = "!", .action = .breakPane },
+    .{ .chord = "M", .action = .movePaneToWindow },
 };

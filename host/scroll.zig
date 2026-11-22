@@ -128,7 +128,7 @@ pub const Scroll = struct {
             }
         }
         // Under every layer: the root's own bar (see `rootBarShown`).
-        if (rootBarShown(hit.ctx, server.session.pane_tree.root != null)) {
+        if (rootBarShown(hit.ctx, server.session.hasPaneLayout(self.app.view.tree))) {
             const root = &hit.ctx.root;
             const state = root.scrollbarState();
             if (!state.vertical and !state.horizontal) return null;
@@ -485,7 +485,7 @@ pub const Scroll = struct {
             history_len = server.ctx.root.history_len;
             height = server.ctx.root.height;
             view_scroll = server.ctx.root.view_scroll;
-            enabled = server.ctx.window_scrollbar and server.session.pane_tree.root == null;
+            enabled = server.ctx.window_scrollbar and !server.session.hasPaneLayout(self.app.view.tree);
         }
         // The bar isn't drawn for this context (or under a pane tree) (`core.Context.window_scrollbar`),
         // so a click in its gutter falls through to selection / the grid.

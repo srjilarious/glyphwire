@@ -5783,7 +5783,7 @@ pub fn replacePaneSplitChildKeepsTheSlotsSizeTest(io: std.Io, alloc: std.mem.All
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try session.layoutPanes(null, null);
     try session.movePaneDivider(split, 0, 10);
 
@@ -5820,7 +5820,7 @@ pub fn layoutPanesListsEveryMappedPaneEveryTimeTest(io: std.Io, alloc: std.mem.A
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
 
     var placed: std.ArrayList(glyphwire.PaneBounds) = .empty;
     defer placed.deinit(alloc);
@@ -5879,7 +5879,7 @@ pub fn sessionLayoutPanesSplitsTheWindowAndSetsContextOriginsTest(io: std.Io, al
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
 
     var dividers: std.ArrayList(glyphwire.PaneDividerRect) = .empty;
     defer dividers.deinit(alloc);
@@ -6069,7 +6069,7 @@ pub fn movePaneDividerRebalancesWeightsWithoutChangingSizingModeTest(io: std.Io,
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try session.layoutPanes(null, null);
 
     try session.movePaneDivider(split, 0, 5);
@@ -6098,7 +6098,7 @@ pub fn resizeWindowReflowsEveryPaneTest(io: std.Io, alloc: std.mem.Allocator) !v
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try session.layoutPanes(null, null);
 
     try session.resizeWindow(81, 20);
@@ -6125,7 +6125,7 @@ pub fn paneAtResolvesAWindowCellToItsPaneTest(io: std.Io, alloc: std.mem.Allocat
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
         .{ .target = .{ .pane = made.pane }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
     try session.layoutPanes(null, null);
 
     try testz.expectEqual(session.paneAt(0, 0).?, glyphwire.root_pane_handle);
@@ -6133,6 +6133,214 @@ pub fn paneAtResolvesAWindowCellToItsPaneTest(io: std.Io, alloc: std.mem.Allocat
     try testz.expectEqual(session.paneAt(5, 21).?, made.pane);
     // Column 20 is the divider band: not inside any pane.
     try testz.expectTrue(session.paneAt(5, 20) == null);
+}
+
+// ─── The pane forest ────────────────────────────────────────────────────
+
+/// A root tree split between the root pane and `a`, as a manager leaves
+/// it before tearing `a` off into a tree of its own. Returns the split.
+fn splitRootWith(session: *glyphwire.Session, a: glyphwire.PaneHandle) !glyphwire.SplitHandle {
+    const split = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(split, &.{
+        .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
+        .{ .target = .{ .pane = a }, .size = .{ .weight = 1 } },
+    });
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
+    try session.layoutPanes(null, null);
+    return split;
+}
+
+/// Moving a pane into a new tree is two child edits: the root tree's
+/// split loses it, a fresh split holding it becomes the new tree's root.
+/// The pane keeps the size it had (so a torn-off window opens at the
+/// pane's shape), its rect restarts at the new tree's origin, and its
+/// context follows.
+pub fn createTreeTakesAPaneIntoItsOwnRectSpaceTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 41, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const split = try splitRootWith(&session, a.pane);
+    try testz.expectEqual(session.panePtr(a.pane).?.rect.col, @as(usize, 21));
+
+    try session.setPaneSplitChildren(split, &.{
+        .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 1 } },
+    });
+    const wrapper = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(wrapper, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+    const tree = try session.createTree(wrapper);
+    try testz.expectTrue(tree != glyphwire.root_tree_handle);
+    try testz.expectEqual(session.trees.get(tree).?.cols, @as(usize, 20));
+    try testz.expectEqual(session.trees.get(tree).?.rows, @as(usize, 10));
+
+    var placed: std.ArrayList(glyphwire.PaneBounds) = .empty;
+    defer placed.deinit(alloc);
+    try session.layoutPanes(&placed, null);
+
+    const pane = session.panePtr(a.pane).?;
+    try testz.expectTrue(pane.mapped);
+    try testz.expectEqual(pane.tree, tree);
+    try testz.expectEqual(pane.rect.col, @as(usize, 0));
+    try testz.expectEqual(pane.rect.cols, @as(usize, 20));
+    try testz.expectEqual(session.paneContext(a.pane).?.origin_col, @as(usize, 0));
+    // The root pane now fills the main window on its own.
+    try testz.expectEqual(session.rootPane().rect.cols, @as(usize, 41));
+
+    var saw_tree = false;
+    for (placed.items) |b| {
+        if (b.pane != a.pane) continue;
+        try testz.expectEqual(b.tree, tree);
+        saw_tree = true;
+    }
+    try testz.expectTrue(saw_tree);
+}
+
+/// Two trees' rects overlap, since each starts at 0, 0: a cell only
+/// means something together with its tree.
+pub fn paneAtInResolvesWithinOneTreeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const wrapper = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(wrapper, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+    const tree = try session.createTree(wrapper);
+    try session.layoutPanes(null, null);
+
+    try testz.expectEqual(session.paneAt(0, 0).?, glyphwire.root_pane_handle);
+    try testz.expectEqual(session.paneAtIn(tree, 0, 0).?, a.pane);
+}
+
+/// A tree that still reaches a live pane can't be destroyed; once its
+/// root is gone (the pane moved out), it can. The root tree never can.
+pub fn destroyTreeOnlyWhenEmptyTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const wrapper = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(wrapper, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+    const tree = try session.createTree(wrapper);
+    const gen = session.trees_gen.load(.monotonic);
+
+    try testz.expectError(session.destroyTree(tree), error.TreeNotEmpty);
+    try testz.expectError(session.destroyTree(glyphwire.root_tree_handle), error.RootTreeImmutable);
+    // The same split can't root two trees.
+    try testz.expectError(session.createTree(wrapper), error.SplitInOtherTree);
+
+    try session.destroyPaneSplit(wrapper);
+    try testz.expectTrue(session.trees.get(tree).?.root == null);
+    try session.destroyTree(tree);
+    try testz.expectTrue(!session.trees.contains(tree));
+    try testz.expectTrue(session.trees_gen.load(.monotonic) != gen);
+    try testz.expectError(session.destroyTree(tree), error.UnknownTree);
+}
+
+/// Each tree resizes on its own; the root tree's size is what
+/// `resizeWindow` still means.
+pub fn resizeTreeResizesOnlyThatTreeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const wrapper = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(wrapper, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+    const tree = try session.createTree(wrapper);
+    try session.resizeTree(tree, 70, 30);
+
+    try testz.expectEqual(session.paneContext(a.pane).?.root.width, @as(usize, 70));
+    try testz.expectEqual(session.paneContext(a.pane).?.root.height, @as(usize, 30));
+    try testz.expectEqual(session.mainTree().cols, @as(usize, 40));
+    try testz.expectEqual(session.rootPane().rect.cols, @as(usize, 40));
+}
+
+/// The overlay goes over the tree holding the focused pane, so a
+/// manager's palette comes up in the window the user is in.
+pub fn overlayPaneDefaultsToTheFocusedTreeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const overlay = try session.createPane(1, 0);
+    const wrapper = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(wrapper, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+    const tree = try session.createTree(wrapper);
+    try session.resizeTree(tree, 30, 8);
+    try session.focusPane(a.pane);
+    try testz.expectEqual(session.focusedTree(), tree);
+
+    try session.setOverlayPane(overlay.pane, null);
+    try testz.expectEqual(session.overlay_tree, tree);
+    try testz.expectEqual(session.panePtr(overlay.pane).?.rect.cols, @as(usize, 30));
+    try testz.expectEqual(session.paneAtIn(tree, 0, 0).?, overlay.pane);
+    try testz.expectEqual(session.paneAt(0, 0).?, glyphwire.root_pane_handle);
+}
+
+/// Focus lost to a pane leaving the layout stays in the same tree when
+/// another pane there can take it: closing a pane in one window must not
+/// send the keyboard to another.
+pub fn rescuedFocusStaysInItsTreeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const b = try session.createPane(1, 0);
+    const split = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(split, &.{
+        .{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } },
+        .{ .target = .{ .pane = b.pane }, .size = .{ .weight = 1 } },
+    });
+    _ = try session.createTree(split);
+    try session.layoutPanes(null, null);
+    try session.focusPane(b.pane);
+
+    // `b` leaves the tree; `a` is still there to take focus.
+    try session.setPaneSplitChildren(split, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+    try session.layoutPanes(null, null);
+    try testz.expectEqual(session.focusedPaneHandle(), a.pane);
+}
+
+/// The manager going takes its panes, and every tree but the root with
+/// them: the host closes those windows.
+pub fn reapingTheManagerDropsItsTreesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(7, 0);
+    const wrapper = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(wrapper, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+    const tree = try session.createTree(wrapper);
+
+    var culled_contexts: std.ArrayList(glyphwire.ContextHandle) = .empty;
+    defer culled_contexts.deinit(alloc);
+    var culled_panes: std.ArrayList(glyphwire.PaneHandle) = .empty;
+    defer culled_panes.deinit(alloc);
+    try session.reapConnection(7, &culled_contexts, &culled_panes);
+
+    try testz.expectTrue(!session.trees.contains(tree));
+    try testz.expectTrue(session.trees.contains(glyphwire.root_tree_handle));
+    try testz.expectEqual(session.trees.count(), @as(usize, 1));
 }
 
 // ─── The window prefix ──────────────────────────────────────────────────

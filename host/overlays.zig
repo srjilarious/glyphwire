@@ -152,13 +152,16 @@ pub fn drawLayerDividers(self: *Renderer, eng: *Engine, ctx_handle: glyphwire.Co
 /// order: textured quads (shadow, then frame), then flat fills (title
 /// bar, selection), then text.
 pub fn drawListDialog(self: *Renderer, eng: *Engine) void {
-    const view = self.app.remote_confirm.view() orelse self.app.switcher.view() orelse self.app.theme_switcher.view() orelse return;
+    const view = self.app.close_prompt.view() orelse self.app.remote_confirm.view() orelse self.app.switcher.view() orelse self.app.theme_switcher.view() orelse return;
 
     const server = self.app.server;
     const session_lock = server.lockSession();
     defer session_lock.unlock();
 
     const pane = server.session.panePtr(view.pane) orelse return;
+    // A dialog is centred on a pane, so it shows in that pane's window
+    // and no other.
+    if (pane.tree != self.app.view.tree) return;
     const area: modal_list.Rect = .{ .row = pane.rect.row, .col = pane.rect.col, .rows = pane.rect.rows, .cols = pane.rect.cols };
     const lay = modal_list.layout(area, view) orelse return;
 
@@ -823,7 +826,7 @@ pub fn renderScrollbar(self: *Renderer, eng: *Engine) void {
         height = server.ctx.root.height;
         view_scroll = server.ctx.root.view_scroll;
         owned = scroll.rootOwned(&server.ctx.root);
-        enabled = server.ctx.window_scrollbar and server.session.pane_tree.root == null;
+        enabled = server.ctx.window_scrollbar and !server.session.hasPaneLayout(self.app.view.tree);
     }
     // A pure-TUI context opts the bar out entirely -- see
     // `core.Context.window_scrollbar`. Under a pane tree there is no

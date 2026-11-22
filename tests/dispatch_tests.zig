@@ -4536,9 +4536,66 @@ pub fn setOverlayPaneRaisesAPaneOverTheWindowTest(io: std.Io, alloc: std.mem.All
     try testz.expectEqual(session.focusedPaneHandle(), glyphwire.root_pane_handle);
     try testz.expectEqual(session.paneAt(3, 3).?, glyphwire.root_pane_handle);
 
-    try session.setOverlayPane(made.pane);
+    try session.setOverlayPane(made.pane, null);
     try session.destroyPane(made.pane);
     try testz.expectTrue(session.overlay_pane == null);
+}
+
+/// `create_tree` / `destroy_tree` and `set_root_split`'s `tree` over the
+/// wire: the manager's only, a tree's handle comes back, a split roots
+/// one tree at a time, and a tree still holding a pane won't go.
+pub fn createAndDestroyTreeOverTheWireTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var d = try helpers.attachedConnection(&session, 7);
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_tree","params":{}}
+    ), error.NotWindowManager);
+    try testz.expectTrue(session.claimManager(7, 0) != null);
+
+    const a = try session.createPane(7, 0);
+    const split = try session.createPaneSplit(.row, true);
+    try session.setPaneSplitChildren(split, &.{.{ .target = .{ .pane = a.pane }, .size = .{ .weight = 1 } }});
+
+    // An empty tree, then rooted with `set_root_split`'s `tree`.
+    const made = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_tree","params":{}}
+    );
+    defer if (made.response) |r| alloc.free(r);
+    try testz.expectTrue(made.panes_changed);
+    try testz.expectTrue(std.mem.indexOf(u8, made.response.?, "\"tree\":1") != null);
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":1,"tree":1}}
+    );
+    try testz.expectEqual(session.trees.get(@enumFromInt(1)).?.root.?, split);
+
+    // The same split can't also root the main window's tree.
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":1}}
+    ), error.SplitInOtherTree);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":1,"tree":9}}
+    ), error.UnknownTree);
+
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"destroy_tree","params":{"tree":1}}
+    ), error.TreeNotEmpty);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"destroy_tree","params":{"tree":0}}
+    ), error.RootTreeImmutable);
+
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"set_root_split","params":{"scope":"window","split":null,"tree":1}}
+    );
+    const gone = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"destroy_tree","params":{"tree":1}}
+    );
+    try testz.expectTrue(gone.panes_changed);
+    try testz.expectTrue(!session.trees.contains(@enumFromInt(1)));
 }
 
 /// `move_context` is the window manager's, moves a program's context to
@@ -5355,7 +5412,7 @@ pub fn replaceAndGetWindowSplitTest(io: std.Io, alloc: std.mem.Allocator) !void 
         .{ .target = .{ .pane = glyphwire.root_pane_handle }, .size = .{ .weight = 3 } },
         .{ .target = .{ .pane = a }, .size = .{ .weight = 1 } },
     });
-    try session.setRootPaneSplit(split);
+    try session.setRootPaneSplit(glyphwire.root_tree_handle, split);
 
     const replace = try std.fmt.allocPrint(
         alloc,

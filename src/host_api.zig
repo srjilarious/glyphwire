@@ -137,7 +137,7 @@ pub const PaneAtCell = struct {
 };
 
 pub fn paneAtCell(self: *Server, row: usize, col: usize) ?PaneAtCell {
-    const handle = self.session.paneAt(row, col) orelse return null;
+    const handle = self.session.paneAtIn(self.pointer_tree, row, col) orelse return null;
     const pane = self.session.panePtr(handle) orelse return null;
     const ctx_handle = pane.top();
     return .{
@@ -161,6 +161,9 @@ pub fn focusedCell(self: *Server, cell: core.CellPos) ?core.CellPos {
     const session_lock = self.lockSession();
     defer session_lock.unlock();
     const pane = self.session.panePtr(self.session.focusedPaneHandle()) orelse return null;
+    // A cell of another window is never the focused pane's, whatever
+    // the rects say: each tree's cells start at 0, 0.
+    if (pane.tree != self.pointer_tree) return null;
     if (!pane.rect.contains(cell.row, cell.col)) return null;
     return .{ .row = cell.row - pane.rect.row, .col = cell.col - pane.rect.col };
 }
@@ -422,7 +425,7 @@ pub fn applyPaneLayout(self: *Server, alloc: std.mem.Allocator) !void {
         const bounds = try alloc.alloc(protocol.PaneBounds, placed.items.len);
         defer alloc.free(bounds);
         for (placed.items, 0..) |b, i| {
-            bounds[i] = .{ .pane = b.pane, .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows };
+            bounds[i] = .{ .pane = b.pane, .tree = b.tree, .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows };
         }
         const body = try rpc.paneLayoutNotification(alloc, bounds);
         defer alloc.free(body);
@@ -478,6 +481,25 @@ pub fn reportPaneExit(self: *Server, alloc: std.mem.Allocator, pane: core.PaneHa
 /// hear `requestContextSplit`. Caller holds `ctx_mutex`.
 pub fn hasWindowManager(self: *Server) bool {
     return self.session.manager_token != 0;
+}
+
+/// Sets the tree whose window the host is about to handle input for
+/// (see `Server.pointer_tree`).
+pub fn setPointerTree(self: *Server, tree: core.TreeHandle) void {
+    const session_lock = self.lockSession();
+    defer session_lock.unlock();
+    self.pointer_tree = tree;
+}
+
+/// Asks the window manager to close the window showing `tree`
+/// (`close_tree_request`): with `merge`, by moving its panes into the
+/// root tree, otherwise by closing them. The host's close prompt on a
+/// tree's own window. Nothing happens without a manager, which is the
+/// only party that made the tree and can edit it.
+pub fn requestTreeClose(self: *Server, alloc: std.mem.Allocator, tree: core.TreeHandle, merge: bool) !void {
+    const body = try rpc.closeTreeRequestNotification(alloc, tree, merge);
+    defer alloc.free(body);
+    self.broadcast(null, .close_tree_request, body);
 }
 
 /// Asks the window manager to split `pane` along `axis` and move
@@ -792,11 +814,19 @@ pub fn reportMouseMove(self: *Server, alloc: std.mem.Allocator, px: core.PxPos, 
 /// no-op when the size is unchanged, so this is cheap to call every
 /// frame.
 pub fn reportResize(self: *Server, alloc: std.mem.Allocator, cols: usize, rows: usize) !void {
+    return reportTreeResize(self, alloc, core.root_tree_handle, cols, rows);
+}
+
+/// `reportResize` for tree `tree`: one of the host's windows other than
+/// the main one changed size. A no-op for a tree that has gone (its
+/// window is about to close).
+pub fn reportTreeResize(self: *Server, alloc: std.mem.Allocator, tree: core.TreeHandle, cols: usize, rows: usize) !void {
     {
         const session_lock = self.lockSession();
         defer session_lock.unlock();
-        if (cols == self.session.window_cols and rows == self.session.window_rows) return;
-        try self.session.resizeWindow(cols, rows);
+        const t = self.session.trees.get(tree) orelse return;
+        if (cols == t.cols and rows == t.rows) return;
+        try self.session.resizeTree(tree, cols, rows);
     }
     // `applyPaneLayout` is idempotent and does the rest: the
     // `pane_layout` broadcast for the manager, a tailored `resize` for
@@ -822,9 +852,14 @@ pub fn reportResize(self: *Server, alloc: std.mem.Allocator, cols: usize, rows: 
 /// layout, which resizes each context in a mapped pane whether or not
 /// it is the one on screen. A context in an unmapped pane keeps its
 /// cell size until its pane is laid out again, as with any resize.
+///
+/// `cols` / `rows` are tree `tree`'s, the window the step was made in.
+/// The host's other windows follow through their own `reportTreeResize`
+/// once they see the new cell size.
 pub fn reportFontStep(
     self: *Server,
     alloc: std.mem.Allocator,
+    tree: core.TreeHandle,
     cell_px_w: u32,
     cell_px_h: u32,
     cols: usize,
@@ -834,7 +869,7 @@ pub fn reportFontStep(
         const session_lock = self.lockSession();
         defer session_lock.unlock();
         self.session.setCellMetricsAll(cell_px_w, cell_px_h);
-        try self.session.resizeWindow(cols, rows);
+        if (self.session.trees.contains(tree)) try self.session.resizeTree(tree, cols, rows);
     }
     // Idempotent over an unchanged grid, but its per-connection
     // `resize` always goes out -- which is the point here.

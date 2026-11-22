@@ -340,7 +340,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.24.0";
+pub const protocol_version = "0.25.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -902,9 +902,13 @@ pub const CreatePaneResult = struct {
 /// `destroy_pane` / `focus_pane` -- both just name one pane.
 pub const PaneHandleParams = struct { pane: core.PaneHandle };
 
-/// `set_overlay_pane`: the pane raised over the whole window, or null to
-/// lower it. See `core.Session.overlay_pane`.
-pub const SetOverlayPaneParams = struct { pane: ?core.PaneHandle = null };
+/// `set_overlay_pane`: the pane raised over the whole of `tree` (default:
+/// the tree holding the focused pane), or null to lower it. See
+/// `core.Session.overlay_pane`.
+pub const SetOverlayPaneParams = struct {
+    pane: ?core.PaneHandle = null,
+    tree: ?core.TreeHandle = null,
+};
 
 /// `move_context`: `context` onto the top of `pane`'s stack.
 pub const MoveContextParams = struct {
@@ -1079,11 +1083,23 @@ pub const SetSplitChildrenParams = struct {
 };
 
 /// `set_root_split`: null tears the tree's layout down. In window scope
-/// that leaves the root pane as the whole window again.
+/// that leaves the root pane as the whole window again (on the root
+/// tree) or the tree empty (on any other). `tree` is window scope only:
+/// which tree of the forest, default the root tree.
 pub const SetRootSplitParams = struct {
     scope: ?[]const u8 = null,
     split: ?core.SplitHandle = null,
+    tree: ?core.TreeHandle = null,
 };
+
+/// `create_tree`: a new top-level pane tree, with `split` (or nothing
+/// yet) filling it. See `core.TreeHandle`.
+pub const CreateTreeParams = struct { split: ?core.SplitHandle = null };
+
+pub const CreateTreeResult = struct { tree: core.TreeHandle };
+
+/// `destroy_tree`: one empty tree.
+pub const TreeHandleParams = struct { tree: core.TreeHandle };
 
 /// `replace_split_child`: puts `child` in slot `index` of `split`.
 /// `child` names one target, as a `set_split_children` entry does;
@@ -1615,6 +1631,8 @@ pub const Methods = struct {
     destroy_pane: PaneHandleParams,
     focus_pane: PaneHandleParams,
     set_overlay_pane: SetOverlayPaneParams,
+    create_tree: CreateTreeParams,
+    destroy_tree: TreeHandleParams,
     move_context: MoveContextParams,
     join_pane: JoinPaneParams,
     spawn_in_pane: SpawnInPaneParams,
@@ -1810,9 +1828,11 @@ pub const TerminalReplyParams = struct { bytes: []const u8 };
 /// `get_cell_metrics` round trip to follow it.
 pub const ResizeParams = struct { cols: usize, rows: usize, cell_w: u32, cell_h: u32 };
 
-/// One pane's window rect inside a `pane_layout` notification.
+/// One pane's rect inside a `pane_layout` notification, relative to its
+/// tree.
 pub const PaneBounds = struct {
     pane: core.PaneHandle,
+    tree: core.TreeHandle = core.root_tree_handle,
     row: usize,
     col: usize,
     cols: usize,
@@ -1842,6 +1862,16 @@ pub const SplitContextRequestParams = struct {
     pane: core.PaneHandle,
     context: core.ContextHandle,
     axis: []const u8,
+};
+
+/// `close_tree_request` params: the user closed the window showing
+/// `tree` (glyphwire-host's close prompt). With `merge`, they chose to
+/// keep its programs: move its panes into the root tree, then destroy
+/// the tree. Without, close its panes. The window manager answers by
+/// doing so, or ignores it and the window stays.
+pub const CloseTreeRequestParams = struct {
+    tree: core.TreeHandle,
+    merge: bool,
 };
 
 /// `remote_exit` params: the remote session `session` (started by

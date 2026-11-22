@@ -461,6 +461,7 @@ pub const Client = struct {
     pub const setWindowPrefix = ops.setWindowPrefix;
     pub const sendWindowPrefix = ops.sendWindowPrefix;
     pub const setOverlayPane = ops.setOverlayPane;
+    pub const destroyTree = ops.destroyTree;
     pub const moveContext = ops.moveContext;
     pub const destroyPane = ops.destroyPane;
     pub const focusPane = ops.focusPane;
@@ -1101,6 +1102,16 @@ pub const Client = struct {
         return .{ .pane = parsed.value.result.pane, .context = parsed.value.result.context };
     }
 
+    /// `create_tree`: a new top-level pane tree with `split` filling it
+    /// (null: empty for now, filled with `setRootSplit(.., .{ .scope =
+    /// .window, .tree = t })`). glyphwire-host shows it in a window of
+    /// its own. Window manager only.
+    pub fn createTree(self: *Client, split: ?core.SplitHandle) !core.TreeHandle {
+        var parsed = try self.request(protocol.CreateTreeResult, "create_tree", .{ .split = split });
+        defer parsed.deinit();
+        return parsed.value.result.tree;
+    }
+
 
 
     /// `spawnInPane`'s optional params, all defaulting to the host's
@@ -1295,6 +1306,11 @@ pub const Client = struct {
     /// The trailing options of every split call but `createSplit`.
     pub const SplitOpts = struct {
         scope: SplitScope = .context,
+        /// Window scope, `setRootSplit` only: which tree of the pane
+        /// forest (`createTree`). Null is the root tree. Every other split
+        /// call names a split, and split handles are unique across the
+        /// forest, so they need no tree.
+        tree: ?core.TreeHandle = null,
     };
 
     /// `createSplit`'s options.
@@ -2047,6 +2063,7 @@ pub const Client = struct {
         pub const setWindowPrefix = batch_ops.setWindowPrefix;
         pub const sendWindowPrefix = batch_ops.sendWindowPrefix;
         pub const setOverlayPane = batch_ops.setOverlayPane;
+        pub const destroyTree = batch_ops.destroyTree;
         pub const moveContext = batch_ops.moveContext;
         pub const destroyPane = batch_ops.destroyPane;
         pub const focusPane = batch_ops.focusPane;
@@ -2767,9 +2784,11 @@ pub const LayoutBounds = struct {
     rows: usize,
 };
 
-/// One pane's window rect, as carried by a `pane_layout` notification.
+/// One pane's rect, as carried by a `pane_layout` notification. The rect
+/// is relative to `tree` (each tree is its own window).
 pub const PaneBounds = struct {
     pane: core.PaneHandle,
+    tree: core.TreeHandle = core.root_tree_handle,
     row: usize,
     col: usize,
     cols: usize,
@@ -2803,6 +2822,15 @@ pub const SplitContextRequestEvent = struct {
     pane: core.PaneHandle,
     context: core.ContextHandle,
     axis: core.SplitAxis,
+};
+
+/// A queued `close_tree_request`: the user closed the glyphwire-host
+/// window showing `tree`. With `merge` they chose to keep its programs
+/// (move its panes into the root tree), otherwise to close them. Owns no
+/// memory.
+pub const CloseTreeRequestEvent = struct {
+    tree: core.TreeHandle,
+    merge: bool,
 };
 
 /// A queued `pane_exit` notification: the program `spawn_in_pane` started
@@ -2931,6 +2959,7 @@ pub const Event = union(enum) {
     pane_exit: PaneExitEvent,
     pane_focus: PaneFocusEvent,
     split_context_request: SplitContextRequestEvent,
+    close_tree_request: CloseTreeRequestEvent,
     remote_exit: RemoteExitEvent,
     context: ContextEvent,
     /// The window theme changed, and this connection's context follows
@@ -2944,7 +2973,7 @@ pub const Event = union(enum) {
             .terminal_reply => |b| alloc.free(b),
             .layout => |l| l.deinit(alloc),
             .pane_layout => |l| l.deinit(alloc),
-            .key, .window_key, .mouse_button, .copy_request, .shutdown, .focus, .mouse_move, .resize, .scroll, .scroll_offset, .layer_resize, .pane_exit, .pane_focus, .split_context_request, .remote_exit, .context, .theme => {},
+            .key, .window_key, .mouse_button, .copy_request, .shutdown, .focus, .mouse_move, .resize, .scroll, .scroll_offset, .layer_resize, .pane_exit, .pane_focus, .split_context_request, .close_tree_request, .remote_exit, .context, .theme => {},
         }
     }
 
@@ -3571,7 +3600,7 @@ pub const InputListener = struct {
                 const owned = try self.alloc.alloc(PaneBounds, p.value.panes.len);
                 errdefer self.alloc.free(owned);
                 for (p.value.panes, 0..) |b, i| {
-                    owned[i] = .{ .pane = b.pane, .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows };
+                    owned[i] = .{ .pane = b.pane, .tree = b.tree, .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows };
                 }
                 try self.enqueue(.{ .pane_layout = .{ .panes = owned } });
             },
@@ -3581,6 +3610,11 @@ pub const InputListener = struct {
                 // An axis this build doesn't know is a newer host's; skip it.
                 const axis = std.meta.stringToEnum(core.SplitAxis, p.value.axis) orelse return;
                 try self.enqueue(.{ .split_context_request = .{ .pane = p.value.pane, .context = p.value.context, .axis = axis } });
+            },
+            .close_tree_request => {
+                const p = try self.parseParams(protocol.CloseTreeRequestParams, params);
+                defer p.deinit();
+                try self.enqueue(.{ .close_tree_request = .{ .tree = p.value.tree, .merge = p.value.merge } });
             },
             .pane_exit => {
                 const p = try self.parseParams(protocol.PaneExitParams, params);

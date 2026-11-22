@@ -1983,14 +1983,16 @@ pub const Renderer = struct {
             self.syncBatches(eng);
             if (sb_t0) |s| self.app.profiler.recordSince(.sync_batches, s);
 
-            // One pass per mapped pane. Panes never overlap, so the order
-            // between them doesn't matter; the order *within* a pane does,
-            // and is unchanged (root layer, caret, then `layer_order`).
+            // One pass per mapped pane of this window's tree. Panes never
+            // overlap, so the order between them doesn't matter; the order
+            // *within* a pane does, and is unchanged (root layer, caret,
+            // then `layer_order`).
             const focused_ctx = server.session.focused_context.load(.monotonic);
+            const tree = self.app.view.tree;
             var it = server.session.panes.iterator();
             while (it.next()) |e| {
                 const pane = e.value_ptr;
-                if (!pane.mapped) continue;
+                if (!pane.mapped or pane.tree != tree) continue;
                 // The raised overlay goes last, over the chrome too.
                 if (server.session.isOverlayPane(e.key_ptr.*)) continue;
                 const ctx_handle = pane.top();
@@ -2019,7 +2021,7 @@ pub const Renderer = struct {
             const server = self.app.server;
             const session_lock = server.lockSession();
             defer session_lock.unlock();
-            if (server.session.overlay_pane) |h| if (server.session.panePtr(h)) |pane| if (pane.mapped) {
+            if (server.session.overlay_pane) |h| if (server.session.panePtr(h)) |pane| if (pane.mapped and pane.tree == self.app.view.tree) {
                 const ctx_handle = pane.top();
                 if (server.session.contextPtr(ctx_handle)) |ctx| {
                     const focused_ctx = server.session.focused_context.load(.monotonic);
@@ -2032,6 +2034,9 @@ pub const Renderer = struct {
         // Over everything a program drew, dividers and scrollbar included:
         // it is a modal the host owns.
         overlays.drawListDialog(self, eng);
+        // The rest is the main window's alone.
+        if (self.app.view.id != app_mod.Engine.primary_window) return;
+
         // While the window closes, over the dialog too: nothing else
         // takes input any more.
         overlays.drawClosingNotice(self, eng);
@@ -2110,7 +2115,7 @@ pub const Renderer = struct {
         // A context the window's bar isn't showing (every pane under a
         // pane tree) draws the root's own `scrollbars` bar instead, before the layers so a
         // popup over it covers it.
-        if (scroll.rootBarShown(ctx, self.app.server.session.pane_tree.root != null)) overlays.drawLayerScrollbars(eng, &ctx.root, origin);
+        if (scroll.rootBarShown(ctx, self.app.server.session.hasPaneLayout(self.app.view.tree))) overlays.drawLayerScrollbars(eng, &ctx.root, origin);
 
         for (ctx.layer_order.items) |handle| {
             const layer = ctx.layers.getPtr(handle) orelse continue;

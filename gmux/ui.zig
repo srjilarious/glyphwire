@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Jeff DeWall
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! gmux's glyphwire client: a binary split tree of panes, each running a
-//! program of its own, plus the command loop behind the prefix key.
+//! gmux's glyphwire client: a binary split tree of panes per window, each
+//! pane running a program of its own, plus the command loop behind the
+//! prefix key.
 //!
 //! **gmux draws nothing.** It owns no context, no layer, no PTY and no VT
 //! state; it never sees a keystroke meant for a program, and never relays
@@ -25,12 +26,26 @@
 //! `splittree`'s module doc comment. Zoom is cheaper still: it never
 //! touches the real tree at all, just swaps which split is the wire root.
 //!
+//! **One tree per window.** The session lays panes out over a forest of
+//! trees, and glyphwire-host shows each tree in an OS window of its own.
+//! gmux keeps a `Group` per tree: its split tree, its wire root and zoom,
+//! and its panes' rects (each tree's start at 0, 0). The first group is
+//! the root tree's, the main window; `Ctrl+B !` breaks the focused pane
+//! out into a new tree (`create_tree`), and `Ctrl+B M` moves it into the
+//! next window. Moving a pane between trees is the same minimal edit as
+//! closing it in one and splitting it into the other, so its program
+//! sees nothing but a `resize`. A window left empty is destroyed
+//! (`destroy_tree`), and the host closes it; when the user closes one
+//! with the window's close button, the host asks gmux to move its panes
+//! into the main window or close them (`close_tree_request`). Commands
+//! act on the window holding the focused pane.
+//!
 //! **The overlay is the one exception to drawing nothing.** The palette
 //! and layout mode need a surface over every pane and the keyboard and
 //! mouse while they are up, so gmux keeps one pane of its own outside the
-//! tree and raises it over the window for as long as a mode lasts
-//! (`set_overlay_pane`, see `raise`). Both connections are bound to it:
-//! this one draws there, the listener hears its input. It is still the
+//! trees and raises it over the focused window for as long as a mode
+//! lasts (`set_overlay_pane`, see `raise`). Both connections are bound to
+//! it: this one draws there, the listener hears its input. It is still the
 //! session that routes that input, by focus, so gmux sees keystrokes only
 //! while its own pane has them.
 //!
@@ -59,8 +74,9 @@ const arrange = @import("arrange.zig");
 const Client = glyphwire.Client;
 const InputListener = glyphwire.InputListener;
 
-/// Every split gmux edits is in the window's pane tree, never in its own
-/// context's layer layout.
+/// Every split gmux edits is in the session's pane forest, never in its
+/// own context's layer layout. Split handles are unique across the
+/// forest, so only `setRootSplit` needs to say which tree (`rootOpts`).
 const pane_tree: glyphwire.Client.SplitOpts = .{ .scope = .window };
 const new_pane_tree_split: glyphwire.Client.CreateSplitOpts = .{ .scope = .window };
 const PaneId = layout.PaneId;
@@ -92,22 +108,19 @@ pub const Error = error{
     WindowManagerTaken,
 };
 
-pub const Ui = struct {
-    alloc: std.mem.Allocator,
-    io: std.Io,
-    client: *Client,
-    listener: *InputListener,
-
+/// One tree of the session's pane forest, which the host shows as one
+/// window: the panes in it, how they are split, and what gmux has made
+/// the tree's wire root.
+const Group = struct {
+    /// The session's handle for the tree.
+    wire: glyphwire.TreeHandle,
     tree: layout.Tree,
-    /// Every live pane's last-known window rect, mirrored from
+    /// Every pane's last-known rect in this tree, mirrored from
     /// `pane_layout` events. Used for directional focus; the host owns the
     /// geometry itself, and resizing each program's terminal to match.
     bounds: std.AutoHashMap(PaneId, Bounds),
-    focused: PaneId,
-
     /// Whichever split is *currently* the wire root -- the tree's own root
-    /// split, the single-pane synthetic wrapper, or a zoom wrapper. Always
-    /// valid once `init` returns.
+    /// split, the single-pane synthetic wrapper, or a zoom wrapper.
     current_root_wire: glyphwire.SplitHandle = @enumFromInt(0),
     /// The synthetic 1-child split installed while the tree has exactly one
     /// pane (window-scope `set_root_split` needs a real split even for one pane).
@@ -126,6 +139,31 @@ pub const Ui = struct {
         /// host's `pane_layout` for the restored layout has arrived.
         restore_bounds: Bounds,
     } = null,
+    /// The pane in this window that last had focus: where a pane moved
+    /// in from another window goes.
+    last_focused: PaneId,
+
+    /// `setRootSplit`'s options for this group's tree.
+    fn rootOpts(self: *const Group) glyphwire.Client.SplitOpts {
+        return .{ .scope = .window, .tree = self.wire };
+    }
+
+    fn deinit(self: *Group, alloc: std.mem.Allocator) void {
+        self.tree.deinit();
+        self.bounds.deinit();
+        alloc.destroy(self);
+    }
+};
+
+pub const Ui = struct {
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    client: *Client,
+    listener: *InputListener,
+
+    /// One per window, the main window's (the root tree's) first.
+    groups: std.ArrayList(*Group) = .empty,
+    focused: PaneId,
 
     scrollback_rows: usize,
     /// The program a fresh pane runs. Borrowed from the config's arena.
@@ -141,10 +179,12 @@ pub const Ui = struct {
     /// palette shows in front of every command's key.
     prefix_chord: keybind.Chord,
 
-    /// gmux's own pane, never in the tree: raised over the window while a
-    /// mode is up, lowered otherwise (see the module doc comment).
+    /// gmux's own pane, never in a tree: raised over the focused window
+    /// while a mode is up, lowered otherwise (see the module doc comment).
     overlay: PaneId = glyphwire.root_pane_handle,
     mode: Mode = .none,
+    /// The window the mode is up in, as of `raise`.
+    mode_group: ?*Group = null,
     /// The overlay's size in cells, i.e. the window's, as of the last
     /// raise or `resize`.
     win: struct { cols: usize = 0, rows: usize = 0 } = .{},
@@ -184,8 +224,6 @@ pub const Ui = struct {
             .io = io,
             .client = client,
             .listener = listener,
-            .tree = undefined,
-            .bounds = std.AutoHashMap(PaneId, Bounds).init(alloc),
             .focused = glyphwire.root_pane_handle,
             .scrollback_rows = cfg.scrollback_rows,
             .shell_cmd = config.shellCommand(cfg),
@@ -193,7 +231,6 @@ pub const Ui = struct {
             .prefix_chord = actions.sendPrefixChord(cfg.prefix_key),
         };
         errdefer if (self.start_cwd) |d| alloc.free(d);
-        errdefer self.bounds.deinit();
         self.keymap = try actions.Keymap.initDefaults(alloc, &actions.defaults);
         errdefer self.keymap.deinit(alloc);
         // Before `apply`, so `keys` can still move or drop it.
@@ -229,16 +266,13 @@ pub const Ui = struct {
         try client.setWindowPrefix(keybind.keyFromName(&.{cfg.prefix_key}) orelse .b, true, false, false);
 
         const first = try client.createPane(cfg.scrollback_rows);
-        self.tree = try layout.Tree.init(alloc, first.pane);
-        errdefer self.tree.deinit();
-        try self.bounds.put(first.pane, .{});
+        const main = try self.newGroup(glyphwire.root_tree_handle, first.pane);
+        errdefer {
+            _ = self.groups.pop();
+            main.deinit(alloc);
+            self.groups.deinit(alloc);
+        }
         self.focused = first.pane;
-
-        const wrapper = try client.createSplit(.row, new_pane_tree_split);
-        try client.setSplitChildren(wrapper, &.{glyphwire.SplitChildInput.paneWeighted(first.pane, 1)}, pane_tree);
-        try client.setRootSplit(wrapper, pane_tree);
-        self.single_wrapper = wrapper;
-        self.current_root_wire = wrapper;
 
         // Placed before spawning, so the program's first `get_property
         // "size"` already reports the pane's real dimensions rather than
@@ -253,18 +287,48 @@ pub const Ui = struct {
         // cull them anyway when this connection closes (a pane belongs to
         // the manager that made it), but doing it explicitly keeps the
         // teardown order obvious.
-        var it = self.bounds.keyIterator();
-        while (it.next()) |id| self.client.destroyPane(id.*) catch {};
+        for (self.groups.items) |g| {
+            var it = g.bounds.keyIterator();
+            while (it.next()) |id| self.client.destroyPane(id.*) catch {};
+        }
         self.client.destroyPane(self.overlay) catch {};
-        self.client.setRootSplit(null, pane_tree) catch {};
+        for (self.groups.items) |g| {
+            self.client.setRootSplit(null, g.rootOpts()) catch {};
+            if (g.wire != glyphwire.root_tree_handle) self.client.destroyTree(g.wire) catch {};
+        }
         self.client.setWindowPrefix(null, true, false, false) catch {};
 
         self.palette.deinit();
-        self.bounds.deinit();
-        self.tree.deinit();
+        for (self.groups.items) |g| g.deinit(self.alloc);
+        self.groups.deinit(self.alloc);
         self.keymap.deinit(self.alloc);
         if (self.start_cwd) |d| self.alloc.free(d);
         self.alloc.destroy(self);
+    }
+
+    /// A group for tree `wire` holding just `pane`, installed on the wire
+    /// as that tree's root (in a one-child wrapper split) and added to
+    /// `groups`. The tree itself must already exist.
+    fn newGroup(self: *Ui, wire: glyphwire.TreeHandle, pane: PaneId) !*Group {
+        const g = try self.alloc.create(Group);
+        errdefer self.alloc.destroy(g);
+        g.* = .{
+            .wire = wire,
+            .tree = try layout.Tree.init(self.alloc, pane),
+            .bounds = std.AutoHashMap(PaneId, Bounds).init(self.alloc),
+            .last_focused = pane,
+        };
+        errdefer g.tree.deinit();
+        errdefer g.bounds.deinit();
+        try g.bounds.put(pane, .{});
+
+        const wrapper = try self.client.createSplit(.row, new_pane_tree_split);
+        try self.client.setSplitChildren(wrapper, &.{glyphwire.SplitChildInput.paneWeighted(pane, 1)}, pane_tree);
+        try self.client.setRootSplit(wrapper, g.rootOpts());
+        g.single_wrapper = wrapper;
+        g.current_root_wire = wrapper;
+        try self.groups.append(self.alloc, g);
+        return g;
     }
 
     /// Starts this pane's program. `spawn_in_pane` hands the host the argv
@@ -286,6 +350,40 @@ pub const Ui = struct {
         return alloc.dupe(u8, buf[0..n]) catch null;
     }
 
+    // ── Groups ──────────────────────────────────────────────────────────
+
+    /// The main window's group: the root tree's. Always there.
+    fn mainGroup(self: *const Ui) *Group {
+        return self.groups.items[0];
+    }
+
+    /// The group holding `pane`, if gmux knows it.
+    fn groupOf(self: *const Ui, pane: PaneId) ?*Group {
+        for (self.groups.items) |g| {
+            if (g.bounds.contains(pane)) return g;
+        }
+        return null;
+    }
+
+    /// The group of the session's tree `wire`, if gmux has one.
+    fn groupFor(self: *const Ui, wire: glyphwire.TreeHandle) ?*Group {
+        for (self.groups.items) |g| {
+            if (g.wire == wire) return g;
+        }
+        return null;
+    }
+
+    /// The window the focused pane is in: what a command acts on.
+    fn focusedGroup(self: *const Ui) *Group {
+        return self.groupOf(self.focused) orelse self.mainGroup();
+    }
+
+    /// `pane`'s last-known rect, in whichever window it is.
+    fn boundsOf(self: *const Ui, pane: PaneId) ?Bounds {
+        const g = self.groupOf(pane) orelse return null;
+        return g.bounds.get(pane);
+    }
+
     // ── Loop ────────────────────────────────────────────────────────────
 
     /// Blocks on the listener's one ordered queue: every window command,
@@ -295,9 +393,11 @@ pub const Ui = struct {
             const ev = try self.listener.next(.none) orelse continue;
             defer ev.deinit(self.alloc);
             switch (ev) {
+                // Each rect is relative to its own tree; it goes to the
+                // group holding the pane, which is that tree's.
                 .pane_layout => |l| for (l.panes) |b| {
-                    if (!self.bounds.contains(b.pane)) continue;
-                    try self.bounds.put(b.pane, .{ .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows });
+                    const g = self.groupOf(b.pane) orelse continue;
+                    try g.bounds.put(b.pane, .{ .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows });
                 },
                 // A pane's program exited. Nothing happens to the pane on
                 // its own: it belongs to gmux, not to the program, so
@@ -305,14 +405,18 @@ pub const Ui = struct {
                 // is gmux's cue to quit.
                 .pane_exit => |e| try self.removePane(e.pane),
                 // Focus moved -- often by a click, which no command of
-                // ours caused. Followed so `z`, `x` and the arrows act on
-                // the pane the user is actually in. Only the record is
+                // ours caused, or by the host following the OS into
+                // another window. Followed so `z`, `x` and the arrows act
+                // on the pane the user is actually in. Only the record is
                 // updated: the host has already moved focus.
-                .pane_focus => |f| if (self.bounds.contains(f.pane)) {
+                .pane_focus => |f| if (self.groupOf(f.pane)) |g| {
                     self.focused = f.pane;
+                    g.last_focused = f.pane;
                 },
                 // The host's context switcher, `v` / `h` on a program.
                 .split_context_request => |r| self.splitOutContext(r) catch |err| self.logError("split out", err),
+                // The close button of one of the host's windows.
+                .close_tree_request => |r| self.closeTree(r) catch |err| self.logError("close window", err),
                 // The overlay's own input: only ever while it is raised and
                 // focused, since the session gates it on focus.
                 .key => |k| self.modeKey(k),
@@ -386,7 +490,7 @@ pub const Ui = struct {
         // Everything but zoom itself and quit acts on the real layout, so
         // a zoom is undone first -- tmux's rule. Silently ignoring a split
         // while zoomed looked like gmux had stopped listening.
-        if (!a.keepsZoom()) self.unzoom() catch |err| self.logError("unzoom", err);
+        if (!a.keepsZoom()) self.unzoom(self.focusedGroup()) catch |err| self.logError("unzoom", err);
 
         switch (a) {
             .focusLeft => self.moveFocus(.left),
@@ -417,6 +521,8 @@ pub const Ui = struct {
                 self.logError("join pane", err);
                 self.endMode();
             },
+            .breakPane => self.breakFocused() catch |err| self.logError("break pane", err),
+            .movePaneToWindow => self.moveFocusedToNextWindow() catch |err| self.logError("move pane to window", err),
         }
     }
 
@@ -429,27 +535,31 @@ pub const Ui = struct {
     /// recorded, and `endMode` focuses it.
     fn setFocus(self: *Ui, id: PaneId) void {
         self.focused = id;
+        if (self.groupOf(id)) |g| g.last_focused = id;
         if (self.mode != .none) return;
         self.client.focusPane(id) catch {};
     }
 
-    /// Moves focus to the pane facing the focused one in `dir`.
+    /// Moves focus to the pane facing the focused one in `dir`, in its
+    /// own window.
     fn moveFocus(self: *Ui, dir: Direction) void {
-        self.setFocus(self.neighbor(dir) orelse return);
+        self.setFocus(self.neighbor(self.focusedGroup(), dir) orelse return);
     }
 
-    /// The pane facing the focused one in `dir`: wholly on that side,
-    /// overlapping it across the other axis, nearest first (see
-    /// `splittree.neighbor`, which zoe's Ctrl+hjkl uses too).
-    fn neighbor(self: *Ui, dir: Direction) ?PaneId {
-        const n = self.bounds.count();
+    /// The pane facing the focused one in `dir` within `g`: wholly on that
+    /// side, overlapping it across the other axis, nearest first (see
+    /// `splittree.neighbor`, which zoe's Ctrl+hjkl uses too). Another
+    /// window's panes are never neighbours: their rects are in another
+    /// tree's cells.
+    fn neighbor(self: *Ui, g: *Group, dir: Direction) ?PaneId {
+        const n = g.bounds.count();
         const ids = self.alloc.alloc(PaneId, n) catch return null;
         defer self.alloc.free(ids);
         const rects = self.alloc.alloc(Bounds, n) catch return null;
         defer self.alloc.free(rects);
 
         var from: ?usize = null;
-        var it = self.bounds.iterator();
+        var it = g.bounds.iterator();
         var i: usize = 0;
         while (it.next()) |entry| : (i += 1) {
             ids[i] = entry.key_ptr.*;
@@ -501,7 +611,7 @@ pub const Ui = struct {
 
     fn splitFocused(self: *Ui, axis: layout.Axis) !void {
         const from = self.focused;
-        const made = try self.splitPane(from, axis);
+        const made = try self.splitPane(self.focusedGroup(), from, axis);
         // After the tree edit, so the pane is already placed and sized when
         // the program starts and reads its own dimensions.
         try self.spawnIn(made, from);
@@ -515,29 +625,37 @@ pub const Ui = struct {
     /// gone. A pane gmux doesn't know (its overlay, or one already
     /// closed) is ignored.
     fn splitOutContext(self: *Ui, r: glyphwire.SplitContextRequestEvent) !void {
-        if (!self.bounds.contains(r.pane)) return;
+        const g = self.groupOf(r.pane) orelse return;
         self.endMode();
-        try self.unzoom();
+        try self.unzoom(g);
         const axis: layout.Axis = switch (r.axis) {
             .row => .row,
             .column => .column,
         };
-        const made = try self.splitPane(r.pane, axis);
+        const made = try self.splitPane(g, r.pane, axis);
         try self.client.moveContext(r.context, made);
         self.setFocus(made);
     }
 
-    /// Splits `target` along `axis` with a fresh pane after it, placed in
-    /// the tree but with nothing started in it. Returns the new pane.
-    fn splitPane(self: *Ui, target: PaneId, axis: layout.Axis) !PaneId {
+    /// Splits `target` (in `g`) along `axis` with a fresh pane after it,
+    /// placed in the tree but with nothing started in it. Returns the new
+    /// pane.
+    fn splitPane(self: *Ui, g: *Group, target: PaneId, axis: layout.Axis) !PaneId {
         const made = try self.client.createPane(self.scrollback_rows);
         errdefer self.client.destroyPane(made.pane) catch {};
-        try self.bounds.put(made.pane, .{});
-        errdefer _ = self.bounds.remove(made.pane);
+        try self.insertBeside(g, target, made.pane, axis);
+        return made.pane;
+    }
+
+    /// Puts pane `id`, in no tree yet, beside `target` in `g`: `target`'s
+    /// slot split along `axis`, `id` after it.
+    fn insertBeside(self: *Ui, g: *Group, target: PaneId, id: PaneId, axis: layout.Axis) !void {
+        try g.bounds.put(id, .{});
+        errdefer _ = g.bounds.remove(id);
 
         const handle = try self.client.createSplit(toWireAxis(axis), new_pane_tree_split);
         errdefer self.client.destroySplit(handle, pane_tree) catch {};
-        const node = try self.tree.split(target, made.pane, axis, handle, .after);
+        const node = try g.tree.split(target, id, axis, handle, .after);
         try self.pushChildren(node);
 
         if (node.parent != null) {
@@ -545,41 +663,33 @@ pub const Ui = struct {
         } else {
             // The fresh split is now the whole tree -- install it as the
             // real wire root, replacing the single-pane wrapper.
-            try self.installRoot(handle);
-            if (self.single_wrapper) |w| {
+            try self.installRoot(g, handle);
+            if (g.single_wrapper) |w| {
                 self.client.destroySplit(w, pane_tree) catch {};
-                self.single_wrapper = null;
+                g.single_wrapper = null;
             }
         }
-        return made.pane;
     }
 
     fn killFocused(self: *Ui) !void {
         try self.removePane(self.focused);
     }
 
-    /// Tears a pane down: promotes its sibling subtree in the tree (into
-    /// the vacated split's slot, at that slot's size), destroys the
-    /// vacated split, and destroys the pane (which stops the program in
-    /// it). Closing the last pane is gmux's cue to quit, from
-    /// either `x` or a program exiting on its own.
-    ///
-    /// A no-op for a pane that is already gone, so a `pane_exit` arriving
-    /// just after an `x` for the same pane is harmless.
-    fn removePane(self: *Ui, id: PaneId) !void {
-        if (!self.bounds.contains(id)) return;
-        // The zoomed pane itself going away (its program exited) ends the
-        // zoom: there is nothing left to show full-window. Any other pane
-        // goes quietly, underneath it.
-        if (self.zoomed) |z| if (z.pane == id) try self.unzoom();
+    /// What `detach` did with a pane.
+    const Detached = union(enum) {
+        /// Taken out; the pane that grew into its space.
+        taken: PaneId,
+        /// It is the group's last pane, so nothing was touched: what that
+        /// means (quit, close the window) is the caller's call.
+        last,
+    };
 
-        const removal = self.tree.remove(id) catch |err| switch (err) {
-            error.LastLeaf => {
-                self.quit = true;
-                _ = self.bounds.remove(id);
-                self.client.destroyPane(id) catch {};
-                return;
-            },
+    /// Takes `id` out of `g`'s tree without destroying it: promotes its
+    /// sibling subtree (into the vacated split's slot, at that slot's
+    /// size) and destroys the vacated split.
+    fn detach(self: *Ui, g: *Group, id: PaneId) !Detached {
+        const removal = g.tree.remove(id) catch |err| switch (err) {
+            error.LastLeaf => return .last,
             else => return err,
         };
 
@@ -592,18 +702,186 @@ pub const Ui = struct {
                     try self.client.setSplitChildren(wrapper, &.{
                         glyphwire.SplitChildInput.paneWeighted(only_id, 1),
                     }, pane_tree);
-                    try self.installRoot(wrapper);
-                    self.single_wrapper = wrapper;
+                    try self.installRoot(g, wrapper);
+                    g.single_wrapper = wrapper;
                 },
-                .split => |s| try self.installRoot(s.handle),
+                .split => |s| try self.installRoot(g, s.handle),
             }
         }
         self.client.destroySplit(removal.handle, pane_tree) catch {};
+        _ = g.bounds.remove(id);
+        if (g.last_focused == id) g.last_focused = removal.focus;
+        return .{ .taken = removal.focus };
+    }
 
-        if (self.focused == id) self.setFocus(removal.focus);
+    /// Tears a pane down: takes it out of its window's tree and destroys
+    /// it (which stops the program in it). The last pane of a window other
+    /// than the main one closes that window; the main window's last pane
+    /// brings another window's panes into the main one, and only with no
+    /// other window left is it gmux's cue to quit -- from either `x` or a
+    /// program exiting on its own.
+    ///
+    /// A no-op for a pane that is already gone, so a `pane_exit` arriving
+    /// just after an `x` for the same pane is harmless.
+    fn removePane(self: *Ui, id: PaneId) !void {
+        const g = self.groupOf(id) orelse return;
+        // The zoomed pane itself going away (its program exited) ends the
+        // zoom: there is nothing left to show full-window. Any other pane
+        // goes quietly, underneath it.
+        if (g.zoomed) |z| if (z.pane == id) try self.unzoom(g);
 
-        _ = self.bounds.remove(id);
+        switch (try self.detach(g, id)) {
+            .taken => |focus| if (self.focused == id) self.setFocus(focus),
+            .last => {
+                _ = g.bounds.remove(id);
+                if (g != self.mainGroup()) {
+                    try self.dissolve(g);
+                } else if (self.groups.items.len > 1) {
+                    try self.absorbInto(g, self.groups.items[1]);
+                } else {
+                    self.quit = true;
+                }
+                if (self.focused == id) self.setFocus(self.focusedGroup().last_focused);
+            },
+        }
         self.client.destroyPane(id) catch {};
+    }
+
+    /// Closes the window of `g`, whose last pane has just left it: its
+    /// wire root and wrappers go, then the tree, and the host closes the
+    /// window. Never the main window's group.
+    fn dissolve(self: *Ui, g: *Group) !void {
+        std.debug.assert(g != self.mainGroup());
+        self.client.setRootSplit(null, g.rootOpts()) catch {};
+        if (g.zoomed) |z| self.client.destroySplit(z.wrapper, pane_tree) catch {};
+        if (g.single_wrapper) |w| self.client.destroySplit(w, pane_tree) catch {};
+        self.client.destroyTree(g.wire) catch |err| self.logError("destroy tree", err);
+        if (self.mode_group == g) self.endMode();
+        for (self.groups.items, 0..) |x, i| {
+            if (x != g) continue;
+            _ = self.groups.orderedRemove(i);
+            break;
+        }
+        g.deinit(self.alloc);
+    }
+
+    /// The main window lost its last pane but `other` still has some:
+    /// `other`'s whole layout becomes the main window's, and `other`'s
+    /// window closes. Its panes keep their programs and their ratios.
+    fn absorbInto(self: *Ui, main: *Group, other: *Group) !void {
+        try self.unzoom(other);
+        // The old one-pane wrapper of the main window, which held the pane
+        // that just left.
+        const old_wrapper = main.single_wrapper;
+        // Off `other`'s tree first: one split can't root two trees.
+        try self.client.setRootSplit(null, other.rootOpts());
+        try self.client.setRootSplit(other.current_root_wire, main.rootOpts());
+        if (old_wrapper) |w| if (w != other.current_root_wire) self.client.destroySplit(w, pane_tree) catch {};
+        self.client.destroyTree(other.wire) catch |err| self.logError("destroy tree", err);
+
+        std.mem.swap(layout.Tree, &main.tree, &other.tree);
+        std.mem.swap(std.AutoHashMap(PaneId, Bounds), &main.bounds, &other.bounds);
+        main.current_root_wire = other.current_root_wire;
+        main.single_wrapper = other.single_wrapper;
+        main.zoomed = null;
+        main.last_focused = other.last_focused;
+        if (self.mode_group == other) self.endMode();
+        for (self.groups.items, 0..) |x, i| {
+            if (x != other) continue;
+            _ = self.groups.orderedRemove(i);
+            break;
+        }
+        other.deinit(self.alloc);
+    }
+
+    /// Ctrl+B !: the focused pane out of its window into a new one of its
+    /// own. A pane alone in its window stays put: it already has one.
+    fn breakFocused(self: *Ui) !void {
+        const id = self.focused;
+        const from = self.groupOf(id) orelse return;
+        if (from.tree.count() < 2) return;
+        switch (try self.detach(from, id)) {
+            .last => return,
+            .taken => {},
+        }
+        // The new tree starts the size the pane had, so the window opens
+        // at its shape (`Session.createTree`).
+        const wrapper = try self.client.createSplit(.row, new_pane_tree_split);
+        try self.client.setSplitChildren(wrapper, &.{glyphwire.SplitChildInput.paneWeighted(id, 1)}, pane_tree);
+        const wire = try self.client.createTree(wrapper);
+
+        const g = try self.alloc.create(Group);
+        errdefer self.alloc.destroy(g);
+        g.* = .{
+            .wire = wire,
+            .tree = try layout.Tree.init(self.alloc, id),
+            .bounds = std.AutoHashMap(PaneId, Bounds).init(self.alloc),
+            .current_root_wire = wrapper,
+            .single_wrapper = wrapper,
+            .last_focused = id,
+        };
+        try g.bounds.put(id, .{});
+        try self.groups.append(self.alloc, g);
+        self.setFocus(id);
+    }
+
+    /// Ctrl+B M: the focused pane into the next window, beside the pane
+    /// that last had focus there. With one window there is nowhere to go.
+    fn moveFocusedToNextWindow(self: *Ui) !void {
+        if (self.groups.items.len < 2) return;
+        const id = self.focused;
+        const from = self.groupOf(id) orelse return;
+        const at = std.mem.indexOfScalar(*Group, self.groups.items, from) orelse return;
+        const to = self.groups.items[(at + 1) % self.groups.items.len];
+        try self.moveToGroup(id, from, to);
+    }
+
+    /// Moves pane `id` from `from` into `to`, beside `to`'s last focused
+    /// pane, split along that pane's longer side. The pane's program sees
+    /// a `resize` and nothing else. `from` closes if this was its last
+    /// pane; the main window's last pane stays where it is.
+    fn moveToGroup(self: *Ui, id: PaneId, from: *Group, to: *Group) !void {
+        if (from == to) return;
+        try self.unzoom(from);
+        try self.unzoom(to);
+        // Measured before the edit: the rect it has now.
+        const target = to.last_focused;
+        const r = to.bounds.get(target) orelse Bounds{};
+        // Cells are about twice as tall as wide, so a pane at least twice
+        // as many columns as rows is the wider one.
+        const axis: layout.Axis = if (r.cols >= r.rows * 2) .row else .column;
+
+        switch (try self.detach(from, id)) {
+            .taken => {},
+            .last => {
+                if (from == self.mainGroup()) return;
+                _ = from.bounds.remove(id);
+                try self.dissolve(from);
+            },
+        }
+        try self.insertBeside(to, target, id, axis);
+        self.setFocus(id);
+    }
+
+    /// `close_tree_request`: the user closed one of the host's windows.
+    /// With `merge` its panes move into the main window, else they close;
+    /// either way the window's tree goes with its last pane.
+    fn closeTree(self: *Ui, r: glyphwire.CloseTreeRequestEvent) !void {
+        const g = self.groupFor(r.tree) orelse return;
+        if (g == self.mainGroup()) return;
+        self.endMode();
+        try self.unzoom(g);
+        var ids: std.ArrayList(PaneId) = .empty;
+        defer ids.deinit(self.alloc);
+        try g.tree.leavesInOrder(self.alloc, &ids);
+        // The last pane dissolves `g`, so it isn't touched after that.
+        for (ids.items) |id| {
+            if (r.merge) {
+                try self.moveToGroup(id, g, self.mainGroup());
+            } else {
+                try self.removePane(id);
+            }
+        }
     }
 
     /// Zoom swaps the wire root for a 1-child wrapper holding the focused
@@ -612,32 +890,33 @@ pub const Ui = struct {
     /// isn't composited or focusable. The real tree, and whatever ratios a
     /// mouse drag left on it, sit untouched underneath.
     fn zoomToggle(self: *Ui) !void {
-        if (self.zoomed != null) return self.unzoom();
+        const g = self.focusedGroup();
+        if (g.zoomed != null) return self.unzoom(g);
 
         const wrapper = try self.client.createSplit(.row, new_pane_tree_split);
         try self.client.setSplitChildren(wrapper, &.{glyphwire.SplitChildInput.paneWeighted(self.focused, 1)}, pane_tree);
-        try self.client.setRootSplit(wrapper, pane_tree);
-        self.zoomed = .{
+        try self.client.setRootSplit(wrapper, g.rootOpts());
+        g.zoomed = .{
             .pane = self.focused,
             .wrapper = wrapper,
-            .restore_root = self.current_root_wire,
-            .restore_bounds = self.bounds.get(self.focused) orelse .{},
+            .restore_root = g.current_root_wire,
+            .restore_bounds = g.bounds.get(self.focused) orelse .{},
         };
-        self.current_root_wire = wrapper;
+        g.current_root_wire = wrapper;
         self.setFocus(self.focused);
     }
 
-    /// Puts the real tree back as the wire root. A no-op when not zoomed.
-    fn unzoom(self: *Ui) !void {
-        const z = self.zoomed orelse return;
-        try self.client.setRootSplit(z.restore_root, pane_tree);
-        self.current_root_wire = z.restore_root;
+    /// Puts `g`'s real tree back as its wire root. A no-op when not zoomed.
+    fn unzoom(self: *Ui, g: *Group) !void {
+        const z = g.zoomed orelse return;
+        try self.client.setRootSplit(z.restore_root, g.rootOpts());
+        g.current_root_wire = z.restore_root;
         self.client.destroySplit(z.wrapper, pane_tree) catch {};
-        self.zoomed = null;
-        if (self.bounds.getPtr(z.pane)) |b| b.* = z.restore_bounds;
-        // Focus has to be re-asserted: it fell back to the root pane
+        g.zoomed = null;
+        if (g.bounds.getPtr(z.pane)) |b| b.* = z.restore_bounds;
+        // Focus has to be re-asserted: it fell back to another pane
         // while this pane's neighbours were unmapped.
-        self.setFocus(z.pane);
+        if (self.focused == z.pane) self.setFocus(z.pane);
     }
 
     /// Moves every pane one slot along the layout (`dir` as in
@@ -647,7 +926,8 @@ pub const Ui = struct {
     /// pane in two slots at once. Focus stays on the slot. While zoomed
     /// the zoom stays on and shows the pane that arrived in its slot.
     fn rotate(self: *Ui, dir: splittree.Side) !void {
-        if (self.tree.count() < 2) return;
+        const g = self.focusedGroup();
+        if (g.tree.count() < 2) return;
 
         // Each slot's rect before the move, so `bounds` can follow the
         // panes right away: an arrow in the next command measures from
@@ -655,13 +935,13 @@ pub const Ui = struct {
         // real slot is its pre-zoom rect, not the full window.
         var before: std.ArrayList(PaneId) = .empty;
         defer before.deinit(self.alloc);
-        try self.tree.leavesInOrder(self.alloc, &before);
+        try g.tree.leavesInOrder(self.alloc, &before);
         const rects = try self.alloc.alloc(Bounds, before.items.len);
         defer self.alloc.free(rects);
         var focus_slot: usize = 0;
         for (before.items, rects, 0..) |id, *r, i| {
-            r.* = self.bounds.get(id) orelse .{};
-            if (self.zoomed) |z| if (z.pane == id) {
+            r.* = g.bounds.get(id) orelse .{};
+            if (g.zoomed) |z| if (z.pane == id) {
                 r.* = z.restore_bounds;
             };
             if (id == self.focused) focus_slot = i;
@@ -669,7 +949,7 @@ pub const Ui = struct {
 
         var leaves: std.ArrayList(*layout.Node) = .empty;
         defer leaves.deinit(self.alloc);
-        try self.tree.rotate(self.alloc, dir, &leaves);
+        try g.tree.rotate(self.alloc, dir, &leaves);
 
         var batch = self.client.batch();
         defer batch.deinit();
@@ -678,31 +958,31 @@ pub const Ui = struct {
             try batch.replaceSplitChild(parent.kind.split.handle, node.slot().?.index(), .{ .pane = node.kind.leaf }, pane_tree);
         }
         const arrived = leaves.items[focus_slot].kind.leaf;
-        if (self.zoomed) |*z| {
+        if (g.zoomed) |*z| {
             try batch.replaceSplitChild(z.wrapper, 0, .{ .pane = arrived }, pane_tree);
-            const full = self.bounds.get(z.pane) orelse Bounds{};
-            for (leaves.items, rects) |node, r| try self.bounds.put(node.kind.leaf, r);
-            try self.bounds.put(arrived, full);
+            const full = g.bounds.get(z.pane) orelse Bounds{};
+            for (leaves.items, rects) |node, r| try g.bounds.put(node.kind.leaf, r);
+            try g.bounds.put(arrived, full);
             z.pane = arrived;
             z.restore_bounds = rects[focus_slot];
         } else {
-            for (leaves.items, rects) |node, r| try self.bounds.put(node.kind.leaf, r);
+            for (leaves.items, rects) |node, r| try g.bounds.put(node.kind.leaf, r);
         }
         var res = try batch.send();
         res.deinit();
         self.setFocus(arrived);
     }
 
-    /// Makes `handle` the root of the real tree. While zoomed the wire
+    /// Makes `handle` the root of `g`'s real tree. While zoomed the wire
     /// root is the zoom wrapper and must stay that way, so the new root is
     /// only recorded for `unzoom` to install.
-    fn installRoot(self: *Ui, handle: glyphwire.SplitHandle) !void {
-        if (self.zoomed) |*z| {
+    fn installRoot(self: *Ui, g: *Group, handle: glyphwire.SplitHandle) !void {
+        if (g.zoomed) |*z| {
             z.restore_root = handle;
             return;
         }
-        try self.client.setRootSplit(handle, pane_tree);
-        self.current_root_wire = handle;
+        try self.client.setRootSplit(handle, g.rootOpts());
+        g.current_root_wire = handle;
     }
 
     /// `axis`: which split axis this resize applies to (the focused pane's
@@ -712,7 +992,8 @@ pub const Ui = struct {
     /// `index` (always 0 here -- a binary split has exactly one divider):
     /// positive grows the first child and shrinks the second.
     fn resizeFocused(self: *Ui, axis: layout.Axis, grow: bool) !void {
-        const leaf = self.tree.find(self.focused) orelse return;
+        const g = self.focusedGroup();
+        const leaf = g.tree.find(self.focused) orelse return;
         const parent = (leaf.parent orelse return).kind.split;
         if (parent.axis != axis) return; // this key doesn't apply here
         const grows_first = grow == (leaf.slot() == .first);
@@ -722,13 +1003,15 @@ pub const Ui = struct {
 
     // ── Modes: the palette and layout mode ──────────────────────────────
 
-    /// Raises the overlay over the window and gives it the keyboard. The
-    /// size is asked for after the raise, since only a raised overlay is
-    /// laid out at the window's size.
+    /// Raises the overlay over the focused window and gives it the
+    /// keyboard. The size is asked for after the raise, since only a
+    /// raised overlay is laid out at the window's size.
     fn raise(self: *Ui, mode: Mode) !void {
+        const g = self.focusedGroup();
         try self.client.setOverlayPane(self.overlay);
         try self.client.focusPane(self.overlay);
         self.mode = mode;
+        self.mode_group = g;
         const size = try self.client.getSize();
         self.win = .{ .cols = size.cols, .rows = size.rows };
     }
@@ -740,6 +1023,7 @@ pub const Ui = struct {
     fn endMode(self: *Ui) void {
         if (self.mode == .none) return;
         self.mode = .none;
+        self.mode_group = null;
         self.drag = null;
         if (self.palette.isOpen()) self.palette.close();
         self.client.setLayerVisible(self.hint_layer, false) catch {};
@@ -828,8 +1112,9 @@ pub const Ui = struct {
 
     fn modeMouseMove(self: *Ui, cell: glyphwire.CellPos) void {
         if (self.mode != .layout) return;
+        const g = self.mode_group orelse return;
         const d = if (self.drag) |*held| held else return;
-        const rects = self.paneRects() catch return;
+        const rects = self.paneRects(g) catch return;
         defer self.alloc.free(rects);
         const drop = arrange.dropAt(rects, self.window(), d.pane, cell.row, cell.col);
         const same = if (drop) |a| (if (d.drop) |b| a.eql(b) else false) else d.drop == null;
@@ -842,10 +1127,10 @@ pub const Ui = struct {
         return .{ .cols = self.win.cols, .rows = self.win.rows };
     }
 
-    /// Every pane in the tree with its rect. Caller frees.
-    fn paneRects(self: *Ui) ![]arrange.PaneRect {
-        const out = try self.alloc.alloc(arrange.PaneRect, self.bounds.count());
-        var it = self.bounds.iterator();
+    /// Every pane in `g`'s tree with its rect. Caller frees.
+    fn paneRects(self: *Ui, g: *Group) ![]arrange.PaneRect {
+        const out = try self.alloc.alloc(arrange.PaneRect, g.bounds.count());
+        var it = g.bounds.iterator();
         var i: usize = 0;
         while (it.next()) |e| : (i += 1) out[i] = .{ .pane = e.key_ptr.*, .rect = e.value_ptr.* };
         return out;
@@ -890,9 +1175,10 @@ pub const Ui = struct {
     // ── Join mode ───────────────────────────────────────────────────────
 
     /// Ctrl+B j: the focused pane is shaded and the next arrow picks the
-    /// neighbour its programs join. Nothing to join into with one pane.
+    /// neighbour its programs join. Nothing to join into with one pane in
+    /// the window.
     fn openJoin(self: *Ui) !void {
-        if (self.tree.count() < 2) return;
+        if (self.focusedGroup().tree.count() < 2) return;
         try self.raise(.join);
         self.redraw();
     }
@@ -902,7 +1188,8 @@ pub const Ui = struct {
     /// that way keeps the mode up for another arrow. The pane left behind
     /// closes by itself if it ran nothing of its own (see the module doc).
     fn joinToward(self: *Ui, dir: Direction) void {
-        const into = self.neighbor(dir) orelse return;
+        const g = self.mode_group orelse return;
+        const into = self.neighbor(g, dir) orelse return;
         const from = self.focused;
         self.endMode();
         const moved = self.client.joinPane(from, into) catch |err| return self.logError("join pane", err);
@@ -911,9 +1198,10 @@ pub const Ui = struct {
 
     // ── Layout mode ─────────────────────────────────────────────────────
 
-    /// Ctrl+B m. Nothing to arrange with one pane, so it doesn't start.
+    /// Ctrl+B m. Nothing to arrange with one pane in the window, so it
+    /// doesn't start.
     fn openLayout(self: *Ui) !void {
-        if (self.tree.count() < 2) return;
+        if (self.focusedGroup().tree.count() < 2) return;
         try self.raise(.layout);
         self.redraw();
     }
@@ -941,7 +1229,8 @@ pub const Ui = struct {
     /// A press picks up the pane under the pointer; a press on a divider
     /// band picks up nothing.
     fn startDrag(self: *Ui, cell: glyphwire.CellPos) void {
-        var it = self.bounds.iterator();
+        const g = self.mode_group orelse return;
+        var it = g.bounds.iterator();
         while (it.next()) |e| {
             const r = e.value_ptr.*;
             if (cell.row >= r.row and cell.row < r.row + r.rows and cell.col >= r.col and cell.col < r.col + r.cols) {
@@ -964,7 +1253,7 @@ pub const Ui = struct {
 
     /// Darkens `pane`: the one being dragged, or join mode's source.
     fn showShadeOn(self: *Ui, pane: PaneId) void {
-        const r = self.bounds.get(pane) orelse return;
+        const r = self.boundsOf(pane) orelse return;
         if (r.cols == 0 or r.rows == 0) return;
         var b = self.client.batch();
         defer b.deinit();
@@ -983,7 +1272,8 @@ pub const Ui = struct {
         self.showShade();
         self.client.setDropTarget(null, null) catch {};
         const drop = d.drop orelse return;
-        self.applyDrop(d.pane, drop) catch |err| self.logError("move pane", err);
+        const g = self.mode_group orelse return;
+        self.applyDrop(g, d.pane, drop) catch |err| self.logError("move pane", err);
     }
 
     /// Washes the cells `drop` would give the dragged pane, on the
@@ -993,61 +1283,62 @@ pub const Ui = struct {
             self.client.setDropTarget(null, null) catch {};
             return;
         };
-        const rects = self.paneRects() catch return;
+        const g = self.mode_group orelse return;
+        const rects = self.paneRects(g) catch return;
         defer self.alloc.free(rects);
         const root_run = switch (d) {
-            .window => |e| arrange.windowRun(&self.tree, dragged, e.axis()),
+            .window => |e| arrange.windowRun(&g.tree, dragged, e.axis()),
             .pane => 0,
         };
         const r = arrange.highlight(d, rects, self.window(), root_run);
         self.client.setDropTarget(null, .{ .cells = .{ .row = r.row, .col = r.col, .rows = r.rows, .cols = r.cols } }) catch {};
     }
 
-    /// Moves `dragged` to `drop`. The tree is edited first, then every
-    /// split's children are re-sent in one batch with the weights
+    /// Moves `dragged` to `drop` within `g`. The tree is edited first, then
+    /// every split's children are re-sent in one batch with the weights
     /// `arrange.childWeights` gives them -- a move can reshape several
     /// splits at once, which the one-slot edits splitting and closing use
     /// can't express.
-    fn applyDrop(self: *Ui, dragged: PaneId, drop: arrange.Drop) !void {
+    fn applyDrop(self: *Ui, g: *Group, dragged: PaneId, drop: arrange.Drop) !void {
         const axis = switch (drop) {
             .pane => |p| switch (p.zone) {
-                .center => return self.swapPanes(dragged, p.pane),
+                .center => return self.swapPanes(g, dragged, p.pane),
                 .edge => |e| e.axis(),
             },
             .window => |e| e.axis(),
         };
         const handle = try self.client.createSplit(toWireAxis(axis), new_pane_tree_split);
-        const moved = arrange.move(&self.tree, dragged, drop, handle) catch |err| {
+        const moved = arrange.move(&g.tree, dragged, drop, handle) catch |err| {
             self.client.destroySplit(handle, pane_tree) catch {};
             return err;
         };
 
         var splits: std.ArrayList(*layout.Node) = .empty;
         defer splits.deinit(self.alloc);
-        try arrange.splitNodes(self.alloc, self.tree.root, &splits);
+        try arrange.splitNodes(self.alloc, g.tree.root, &splits);
 
         var batch = self.client.batch();
         defer batch.deinit();
         for (splits.items) |n| {
-            const w = arrange.childWeights(n, &moved.runs, &self.bounds, dragged);
+            const w = arrange.childWeights(n, &moved.runs, &g.bounds, dragged);
             const refs = layout.childRefs(n);
             try batch.setSplitChildren(n.kind.split.handle, &.{ weightedInput(refs[0], w[0]), weightedInput(refs[1], w[1]) }, pane_tree);
         }
         // Layout mode unzoomed on the way in, so the wire root is the
         // tree's. Two or more panes, so the root is a split.
-        const root = self.tree.root.kind.split.handle;
-        if (root != self.current_root_wire) try batch.setRootSplit(root, pane_tree);
+        const root = g.tree.root.kind.split.handle;
+        if (root != g.current_root_wire) try batch.setRootSplit(root, g.rootOpts());
         try batch.destroySplit(moved.removed_handle, pane_tree);
         var res = try batch.send();
         res.deinit();
-        self.current_root_wire = root;
+        g.current_root_wire = root;
         self.setFocus(dragged);
     }
 
     /// A drop on another pane's middle: the two trade slots, every size
     /// kept, the way `rotate` moves panes.
-    fn swapPanes(self: *Ui, a: PaneId, b: PaneId) !void {
-        const nodes = try self.tree.swapLeaves(a, b);
+    fn swapPanes(self: *Ui, g: *Group, a: PaneId, b: PaneId) !void {
+        const nodes = try g.tree.swapLeaves(a, b);
         var batch = self.client.batch();
         defer batch.deinit();
         for (nodes) |node| {
@@ -1056,10 +1347,10 @@ pub const Ui = struct {
         }
         var res = try batch.send();
         res.deinit();
-        const ra = self.bounds.get(a) orelse Bounds{};
-        const rb = self.bounds.get(b) orelse Bounds{};
-        try self.bounds.put(a, rb);
-        try self.bounds.put(b, ra);
+        const ra = g.bounds.get(a) orelse Bounds{};
+        const rb = g.bounds.get(b) orelse Bounds{};
+        try g.bounds.put(a, rb);
+        try g.bounds.put(b, ra);
         self.setFocus(a);
     }
 };

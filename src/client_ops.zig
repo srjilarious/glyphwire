@@ -408,6 +408,14 @@ pub fn Ops(comptime Self: type) type {
             try self.notify("set_overlay_pane", .{ .pane = pane });
         }
 
+        /// `destroy_tree`: drops an empty pane tree (`createTree`), and
+        /// glyphwire-host closes the window that showed it. Move or close
+        /// its panes first: a tree still holding one reports
+        /// `TreeNotEmpty`.
+        pub fn destroyTree(self: *Self, tree: core.TreeHandle) !void {
+            try self.notify("destroy_tree", .{ .tree = tree });
+        }
+
         /// `move_context`: `context` onto the top of `pane`'s stack, from
         /// whichever pane it is in. A pane's base can't move
         /// (`BaseContextImmovable`).
@@ -633,7 +641,7 @@ pub fn Ops(comptime Self: type) type {
         /// context (or, in window scope, the window); null tears the layout
         /// down without destroying anything.
         pub fn setRootSplit(self: *Self, split: ?core.SplitHandle, opts: SplitOpts) !void {
-            try self.notify("set_root_split", .{ .scope = @tagName(opts.scope), .split = split });
+            try self.notify("set_root_split", .{ .scope = @tagName(opts.scope), .split = split, .tree = opts.tree });
         }
 
         /// `move_divider(split, index, delta)` -- a notification. Drags the

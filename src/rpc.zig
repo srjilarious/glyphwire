@@ -189,6 +189,13 @@ pub fn splitContextRequestNotification(alloc: std.mem.Allocator, pane: core.Pane
     });
 }
 
+/// `close_tree_request` -- the host asking the window manager to close
+/// the window showing `tree`, merging its panes into the root tree or
+/// closing them.
+pub fn closeTreeRequestNotification(alloc: std.mem.Allocator, tree: core.TreeHandle, merge: bool) ![]u8 {
+    return notification(alloc, "close_tree_request", protocol.CloseTreeRequestParams{ .tree = tree, .merge = merge });
+}
+
 pub fn paneExitNotification(alloc: std.mem.Allocator, pane: core.PaneHandle, status: i64) ![]u8 {
     return notification(alloc, "pane_exit", protocol.PaneExitParams{ .pane = pane, .status = status });
 }

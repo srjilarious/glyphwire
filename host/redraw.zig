@@ -108,11 +108,16 @@ pub fn hashContextSig(sig: ContextSig) u64 {
 /// iteration order isn't stable. The focused pane is in it too: a focus
 /// move, from a click or a client's `focus_pane`, relights the dividers
 /// without touching a cell. Caller holds `ctx_mutex`.
-pub fn panesSig(session: *glyphwire.Session) u64 {
+///
+/// Only the panes of tree `tree`, the window being asked about: a program
+/// redrawing in one window doesn't repaint the others. The layout and the
+/// focused pane still count from anywhere, since a pane moving between
+/// windows, or focus moving into another one, changes this window too.
+pub fn panesSig(session: *glyphwire.Session, tree: glyphwire.TreeHandle) u64 {
     var sum: u64 = mix(session.pane_layout_gen.load(.monotonic), @intFromEnum(session.focused_pane.load(.monotonic)));
     var it = session.panes.iterator();
     while (it.next()) |e| {
-        if (!e.value_ptr.mapped) continue;
+        if (!e.value_ptr.mapped or e.value_ptr.tree != tree) continue;
         const ctx = session.contextPtr(e.value_ptr.top()) orelse continue;
         sum +%= mix(hashContextSig(contextSig(ctx)), @intFromEnum(e.key_ptr.*));
     }

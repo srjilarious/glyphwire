@@ -10,7 +10,7 @@ host draws the dividers and gives each pane a real terminal of exactly
 its size, so a program in a pane (zoe, gw-view, plain vim) draws exactly
 as it would full-window, images included.
 
-This page covers `gmux` 0.14.1.
+This page covers `gmux` 0.15.0.
 
 ## Starting it
 
@@ -46,6 +46,8 @@ Every gmux command is the prefix, **Ctrl+B**, then a key:
 | `}` / `{` | Rotate every pane one slot forward / back |
 | `P` | The command palette |
 | `m` | Layout mode |
+| `!` | Move the focused pane to a new window of its own |
+| `M` | Move the focused pane to the next window |
 | `q` | Quit gmux |
 | Ctrl+B | Send one Ctrl+B to the program in the pane |
 
@@ -76,6 +78,28 @@ while it is open.
 The drop target is highlighted and the pane you are carrying darkened
 while you drag. Panes in the row or column a pane lands in (or leaves)
 are evened out, and every other ratio is kept. Escape or Enter finishes.
+
+## More than one window
+
+**Ctrl+B !** takes the focused pane out of its window into a new window
+of its own, the size the pane was, which you can then put on another
+monitor. Its program carries on as if nothing happened: it only sees its
+terminal change size. The new window is a gmux window like the first:
+split it, zoom in it, use layout mode in it. Commands act on the window
+the focused pane is in, and the arrows move focus within one window.
+
+**Ctrl+B M** moves the focused pane into the next window, in the order
+they opened (the main window first, wrapping back to it), beside the
+pane that last had focus there. A window left with no panes closes.
+
+Clicking into a window, or switching to it with the window manager,
+puts focus back on the pane it last had focused there.
+
+Closing a window other than the main one asks what to do with its
+panes: **`m`** moves them into the main window, **`c`** closes them
+(stopping their programs), Escape keeps the window open. Closing the
+main window still closes everything. When the main window's last pane
+closes, the next window's panes move into it.
 
 ## Each pane
 
@@ -125,8 +149,8 @@ config = {
 The command names for `keys` are `focusLeft`, `focusRight`, `focusUp`,
 `focusDown`, `splitBelow`, `splitRight`, `killPane`, `zoom`,
 `resizeLeft`, `resizeRight`, `resizeUp`, `resizeDown`, `rotateForward`,
-`rotateBackward`, `quit`, `commandPalette`, `layoutMode`, `joinPane` and
-`sendPrefix`.
+`rotateBackward`, `quit`, `commandPalette`, `layoutMode`, `joinPane`,
+`breakPane`, `movePaneToWindow` and `sendPrefix`.
 A punctuation character or uppercase letter means that character as your
 keyboard layout types it; anything else is a chord (`"left"`,
 `"ctrl+x"`).
@@ -143,3 +167,7 @@ pixel lines), `pane_divider_chars`, `pane_focus_highlight` and
   one pane.
 - The scrollback's style is not configurable.
 - gmux has no detach and reattach; its panes live as long as the window.
+- A pane can't be dragged from one window to another yet, and
+  Ctrl+B M always picks the next window rather than offering a list.
+- Every window uses the same font size, so a window on a monitor with a
+  different scale looks bigger or smaller there.

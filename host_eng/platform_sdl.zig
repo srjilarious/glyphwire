@@ -81,6 +81,11 @@ pub const Window = struct {
     allocator: std.mem.Allocator,
     handle: *sdl.SDL_Window,
     gl_context: sdl.SDL_GLContext,
+    /// Whether `gl_context` is this window's to destroy. The first window
+    /// creates the one GL context every window draws with; later ones
+    /// (`createShared`) borrow it, so textures, glyph atlases and vertex
+    /// arrays are the same objects in every window.
+    owns_context: bool = true,
     close_requested: bool = false,
     clipboard_buf: std.ArrayList(u8) = .empty,
     /// Whether `SDL_StartTextInput` succeeded, so `destroy` knows whether
@@ -96,15 +101,8 @@ pub const Window = struct {
         options: core.EngineInitOptions,
         text_input: bool,
     ) !*Window {
-        var flags: sdl.SDL_WindowFlags = sdl.SDL_WINDOW_OPENGL | sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY;
-        if (options.resizable) flags |= sdl.SDL_WINDOW_RESIZABLE;
-        if (options.fullscreen) flags |= sdl.SDL_WINDOW_FULLSCREEN;
-
-        const handle = sdl.SDL_CreateWindow(title.ptr, options.windowSize.x, options.windowSize.y, flags) orelse
-            return sdlError(error.SdlCreateWindowFailed);
+        const handle = try createHandle(title, options);
         errdefer sdl.SDL_DestroyWindow(handle);
-
-        _ = sdl.SDL_SetWindowMinimumSize(handle, 400, 400);
 
         const gl_context = sdl.SDL_GL_CreateContext(handle) orelse
             return sdlError(error.SdlCreateContextFailed);
@@ -118,28 +116,86 @@ pub const Window = struct {
             .handle = handle,
             .gl_context = gl_context,
         };
+        window.startTextInput(text_input);
+        return window;
+    }
 
+    /// A further window drawing with `first`'s GL context rather than one
+    /// of its own: same pixel format, so the context can be made current
+    /// on either. Leaves the context current on whichever window it was.
+    pub fn createShared(
+        allocator: std.mem.Allocator,
+        title: [:0]const u8,
+        options: core.EngineInitOptions,
+        text_input: bool,
+        first: *const Window,
+    ) !*Window {
+        const handle = try createHandle(title, options);
+        errdefer sdl.SDL_DestroyWindow(handle);
+
+        const window = try allocator.create(Window);
+        window.* = .{
+            .allocator = allocator,
+            .handle = handle,
+            .gl_context = first.gl_context,
+            .owns_context = false,
+        };
+        window.startTextInput(text_input);
+        return window;
+    }
+
+    fn createHandle(title: [:0]const u8, options: core.EngineInitOptions) !*sdl.SDL_Window {
+        var flags: sdl.SDL_WindowFlags = sdl.SDL_WINDOW_OPENGL | sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        if (options.resizable) flags |= sdl.SDL_WINDOW_RESIZABLE;
+        if (options.fullscreen) flags |= sdl.SDL_WINDOW_FULLSCREEN;
+
+        const handle = sdl.SDL_CreateWindow(title.ptr, options.windowSize.x, options.windowSize.y, flags) orelse
+            return sdlError(error.SdlCreateWindowFailed);
+        _ = sdl.SDL_SetWindowMinimumSize(handle, 400, 400);
+        return handle;
+    }
+
+    /// Makes the shared GL context draw into this window.
+    pub fn makeCurrent(self: *Window) void {
+        if (!sdl.SDL_GL_MakeCurrent(self.handle, self.gl_context)) {
+            std.log.warn("SDL_GL_MakeCurrent failed: {s}", .{sdl.SDL_GetError()});
+        }
+    }
+
+    /// SDL's id for this window, what its events carry.
+    pub fn id(self: *const Window) sdl.SDL_WindowID {
+        return sdl.SDL_GetWindowID(self.handle);
+    }
+
+    /// Raises the window and asks the window manager for the keyboard.
+    pub fn raise(self: *Window) void {
+        _ = sdl.SDL_RaiseWindow(self.handle);
+    }
+
+    fn startTextInput(window: *Window, text_input: bool) void {
         if (text_input) {
             // Failing here costs typed text and IME support but leaves a
             // perfectly usable window, so warn rather than abort startup.
-            if (sdl.SDL_StartTextInput(handle)) {
+            if (sdl.SDL_StartTextInput(window.handle)) {
                 window.text_input_active = true;
             } else {
                 std.log.warn("SDL_StartTextInput failed, typed text will be unavailable: {s}", .{sdl.SDL_GetError()});
             }
         }
-
-        return window;
     }
 
+    /// Destroys the window, and the GL context with it when it owns it --
+    /// so the first window goes last (`Engine.deinit`).
     pub fn destroy(self: *Window) void {
         self.clipboard_buf.deinit(self.allocator);
         if (self.text_input_active) _ = sdl.SDL_StopTextInput(self.handle);
-        // Unbind before destroying: the context is still current here, and
-        // some drivers object to having the current context pulled out
-        // from under them.
-        _ = sdl.SDL_GL_MakeCurrent(self.handle, null);
-        _ = sdl.SDL_GL_DestroyContext(self.gl_context);
+        if (self.owns_context) {
+            // Unbind before destroying: the context is still current here,
+            // and some drivers object to having the current context pulled
+            // out from under them.
+            _ = sdl.SDL_GL_MakeCurrent(self.handle, null);
+            _ = sdl.SDL_GL_DestroyContext(self.gl_context);
+        }
         sdl.SDL_DestroyWindow(self.handle);
         self.allocator.destroy(self);
     }

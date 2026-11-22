@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.24.0 — pre-1.0 draft.**
+**Version 0.25.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -350,6 +350,7 @@ response's `message` and as the `code` string in a `get_errors` entry.
 | `UnknownContext`, `RootContextImmutable`, `ContextPermissionDenied`, `NoContextSession` | context messages |
 | `ContextAccessDenied` | any context-scoped message from a connection without access to its current context (section 4.2.1), and `attach_context` / `subscribe` with a missing or wrong token |
 | `UnknownPane`, `RootPaneImmutable` | pane messages |
+| `UnknownTree`, `TreeNotEmpty`, `RootTreeImmutable`, `SplitInOtherTree` | tree messages, and window-scope `set_root_split` / `set_overlay_pane` |
 | `NotWindowManager`, `UnknownRole` | role messages, and `report_*` from a connection without the role |
 | `UnknownSplit`, `InvalidSplitAxis`, `InvalidSplitScope`, `InvalidSplitChild`, `SplitChildOutOfRange` | split messages (both scopes) |
 | `UnknownImage`, `UnknownIcon`, `ImageIsIcon`, `InvalidIconOption`, `UnsupportedImageFormat` | image / icon messages |
@@ -398,6 +399,7 @@ All handles are unsigned 32-bit integers unless noted.
 | `LayerHandle` | `0` = the context's root layer |
 | `ContextHandle` | `0` = the root context |
 | `PaneHandle` | `0` = the root pane |
+| `TreeHandle` | `0` = the root tree (section 4.9) |
 | `SplitHandle` | no root; per tree (section 6.14) |
 | `ImageHandle`, `MetadataHandle`, `TableHandle`, `RectHandle`, `NinePatchHandle`, `OutlineHandle` | no root |
 | remote session id | 64-bit |
@@ -661,6 +663,18 @@ A program inside a pane cannot tell it is in one. Its `resize` carries its
 pane's size, not the window's, and no message it can send reveals pane
 geometry. Only `pane_layout`, which only a window manager subscribes to,
 exposes where panes sit.
+
+**Trees.** The session lays panes out over a *forest* of top-level trees.
+Each tree has its own root split and its own size in cells, and a pane's
+rect is relative to the tree it is in. Tree `0`, the root tree, always
+exists and holds the root pane; a window-scope message that names no tree
+means it. A host shows each tree on a surface of its own (glyphwire-host:
+one OS window per tree). Nothing on the wire describes those surfaces —
+their position, size in pixels, title or focus are the host's — but a
+manager needs the trees to know which panes share a rect space. Split
+handles are unique across the forest, so moving a pane or a split from
+one tree to another is an ordinary child edit (section 6.14): the program
+inside is told nothing but a `resize`.
 
 ### 4.10 Theme
 
@@ -1567,7 +1581,7 @@ given reports `UnknownSplit`.
 | `set_split_children` | notification | `scope?`, `split`, `children` | — |
 | `replace_split_child` | notification | `scope?`, `split`, `index`, `child` | — |
 | `get_split` | request | `scope?`, `split` | `{axis, resizable, children}` |
-| `set_root_split` | notification | `scope?`, `split?` | — |
+| `set_root_split` | notification | `scope?`, `split?`, `tree?` | — |
 | `move_divider` | notification | `scope?`, `split`, `index`, `delta` | — |
 
 `axis` is `"row"` or `"column"`; anything else reports
@@ -1595,8 +1609,12 @@ any `move_divider` since the client set it. `extent` is the cells the
 child took along the axis at the last layout, 0 if the split has never
 been laid out.
 
+In window scope `set_root_split` sets the root of tree `tree` (default
+the root tree; section 4.9). An unknown tree reports `UnknownTree`, and a
+split that is already another tree's root `SplitInOtherTree`.
 `set_root_split(null)` detaches the tree; in window scope that leaves the
-root pane as the whole window again. When a context-scope tree is
+root pane as the whole window again on the root tree, and any other tree
+empty. When a context-scope tree is
 re-laid-out — a window resize or a divider drag — subscribers to `layout`
 receive the new bounds for every layer that has moved **since the last
 `layout` they were sent**. A server may re-walk the tree without notifying (it does so after
@@ -1619,7 +1637,9 @@ gets `NotWindowManager`.
 | `destroy_pane` | notification | `pane` | — |
 | `focus_pane` | notification | `pane` | — |
 | `attach_pane` | notification | `pane` | — |
-| `set_overlay_pane` | notification | `pane?` | — |
+| `set_overlay_pane` | notification | `pane?`, `tree?` | — |
+| `create_tree` | request | `split?` | `{tree}` |
+| `destroy_tree` | notification | `tree` | — |
 | `move_context` | notification | `context`, `pane` | — |
 | `join_pane` | request | `pane`, `into` | `{moved}` |
 | `spawn_in_pane` | request | `pane`, `argv`, `cols?`, `rows?`, `cwd?`, `cwd_from?` | `{pid}` |
@@ -1643,16 +1663,36 @@ proof of having been started in it, so it is the window manager's; a
 program is bound to its pane by attaching to its context
 (`GLYPHWIRE_CTX`), which lives in exactly one.
 
-`set_overlay_pane` raises a pane over the whole window, outside the tree,
-or with `pane: null` lowers it. The raised pane **MUST** be mapped at the
-full window rect as soon as the message is processed, so a `focus_pane`
-behind it succeeds. While raised it is composited above every other pane
+`set_overlay_pane` raises a pane over the whole of tree `tree` (default:
+the tree holding the focused pane, which is where the user is), outside
+the tree's layout, or with `pane: null` lowers it. The raised pane
+**MUST** be mapped at the tree's full rect as soon as the message is
+processed, so a `focus_pane` behind it succeeds. An unknown tree reports
+`UnknownTree`. While raised it is composited above every other pane
 and every divider, every pointer event resolves to it, and its context
 draws no background of its own. Lowering it unmaps it and moves focus off
 it as for any unmapped pane; destroying it lowers it. The root pane reports
 `RootPaneImmutable`. A manager raises one and focuses it to take the
 keyboard and mouse for a mode of its own while input is still routed by
 the session.
+
+`create_tree` adds a tree to the forest (section 4.9) with `split`, or
+nothing yet, filling it, and returns its handle. It starts the size of the
+first pane `split` reaches, as that pane was last laid out, so a pane taken
+out of one tree into a new one keeps its shape until the host sizes the
+new tree's surface. A split that is already another tree's root reports
+`SplitInOtherTree`. `destroy_tree` drops a tree that no longer reaches a
+live pane; one that does reports `TreeNotEmpty`, and the root tree
+`RootTreeImmutable`. A host closes the surface of a destroyed tree. When
+the manager disconnects, its panes are destroyed (section 4.2) and every
+tree but the root tree goes with them.
+
+A host **MAY** let the user close a tree's surface. It then asks the
+manager with `close_tree_request` `{tree, merge}`: with `merge` true the
+user chose to keep the programs, and the manager moves the tree's panes
+into the root tree; with it false, the manager destroys them. Either way
+the manager then destroys the tree. A manager that ignores the request
+leaves the surface open.
 
 `spawn_in_pane` forks a program with the discovery variables set for that
 pane, `GLYPHWIRE_TOKEN` among them (section 2.1). `argv` **MUST** be non-empty; the first element is resolved through
@@ -1889,7 +1929,7 @@ documented it.
 | terminal | `terminal_reply` | `terminal`, `terminal_reply` |
 | context | `context` | `context` |
 | theme | `theme` | `theme` |
-| panes | `pane_layout`, `pane_exit`, `pane_focus` | `panes`, `pane_layout`, `pane_exit`, `pane_focus` |
+| panes | `pane_layout`, `pane_exit`, `pane_focus`, `close_tree_request` | `panes`, `pane_layout`, `pane_exit`, `pane_focus` |
 | window_keys | `window_key_down`, `window_key_up`, `window_text` | `window_keys`, `window_key_down`, `window_key_up`, `window_key`, `window_text` |
 | remote | `remote_exit` | `remote`, `remote_exit` |
 | error | *(nothing — see below)* | `error` |
@@ -1916,7 +1956,8 @@ the client drains with `get_errors`.
 | `terminal_reply` | `{bytes}` |
 | `context` | `{context, cols, rows}` |
 | `theme` | `{name, dark, panel_style}` |
-| `pane_layout` | `{panes: [{pane, row, col, cols, rows}]}` |
+| `pane_layout` | `{panes: [{pane, tree, row, col, cols, rows}]}` |
+| `close_tree_request` | `{tree, merge}` |
 | `pane_exit` | `{pane, status}` |
 | `pane_focus` | `{pane}` |
 | `window_key_down` / `window_key_up` | `{key, mods}` |

@@ -365,6 +365,13 @@ pub const Server = struct {
     /// `reportFocus`. Half of what a connection's `focus` means -- see
     /// `syncConnectionFocus`. Guarded by `ctx_mutex`.
     window_focused: bool = true,
+    /// The pane tree whose window the host is handling input for right
+    /// now: what a window cell in `paneAtCell`, `focusedCell` and
+    /// `focusPaneAt` is a cell *of*. The host has one window per tree
+    /// and handles them one at a time on its main thread, setting this
+    /// before each (`setPointerTree`). The root tree until then, which is
+    /// all a single-window host ever uses. Guarded by `ctx_mutex`.
+    pointer_tree: core.TreeHandle = core.root_tree_handle,
     listener: std.Io.net.Server,
     /// Set by `stopAccepting`, so `serveForever` can tell the
     /// `SocketNotListening` it caused from a real failure.
@@ -1054,6 +1061,8 @@ pub const Server = struct {
     pub const reportPaneFocusIfChanged = host_api.reportPaneFocusIfChanged;
     pub const hasWindowManager = host_api.hasWindowManager;
     pub const requestContextSplit = host_api.requestContextSplit;
+    pub const requestTreeClose = host_api.requestTreeClose;
+    pub const setPointerTree = host_api.setPointerTree;
     pub const activateContext = host_api.activateContext;
     pub const createShellContext = host_api.createShellContext;
     pub const destroyShellContext = host_api.destroyShellContext;
@@ -1073,6 +1082,7 @@ pub const Server = struct {
     pub const reportLayerScrollIn = host_api.reportLayerScrollIn;
     pub const reportMouseMove = host_api.reportMouseMove;
     pub const reportResize = host_api.reportResize;
+    pub const reportTreeResize = host_api.reportTreeResize;
     pub const reportFontStep = host_api.reportFontStep;
     pub const reportFocus = host_api.reportFocus;
     pub const reportShutdown = host_api.reportShutdown;
