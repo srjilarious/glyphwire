@@ -184,7 +184,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.28.0",
+        .version = "0.29.0",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,

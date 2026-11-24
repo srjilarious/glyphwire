@@ -16,6 +16,8 @@ config = {
     languages = {
         { name = "c", extensions = { ".c", ".h", ".ino" } },
         -- { name = "toml", extensions = { ".toml", ".conf" } },
+        -- Or by file name, for files an extension can't name.
+        -- { name = "bash", filenames = { "*.conf", "PKGBUILD" } },
     },
 
     -- Lines a PageDown / PageUp (or Ctrl-D / Ctrl-U) moves. Default 10.

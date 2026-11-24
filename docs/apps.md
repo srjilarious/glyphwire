@@ -74,7 +74,8 @@ A modal text editor: vim's grammar with VS Code's keys alongside it.
 
 ### Finding things
 
-- Ctrl+P fuzzy-finds files over the working directory.
+- Ctrl+P fuzzy-finds files over the working directory; Alt+P over the
+  focused group's open files, most recently shown first.
 - In the tree, `f` jumps by name prefix and `/` searches the whole tree,
   opening whatever folders that takes.
 - Dotfiles and `.gitignore`d paths stay out of the tree and every search
@@ -113,6 +114,8 @@ A modal text editor: vim's grammar with VS Code's keys alongside it.
 ### Language support
 
 - Incremental tree-sitter highlighting, with embedded languages.
+- A file's language from config globs or its extension, or picked by hand
+  with `:syntax` (previewed, remembered per file) when neither says.
 - Language servers: diagnostics (curly underline, gutter sign, message in
   the statusline), `K` hover with highlighted code, `gd` goto-definition
   with Ctrl+O / Ctrl+I back, and completion that opens as you type.

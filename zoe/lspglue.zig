@@ -51,13 +51,15 @@ pub fn startLsp(self: *Ui, folders: []const Tree.RootSpec, environ: *const std.p
     self.signs = true;
 }
 
-/// The grammar name for `path`, which doubles as the key servers are
-/// registered under. Null when nothing claims the extension -- the same
-/// answer that turns highlighting off for a file.
-pub fn lspGrammarFor(self: *Ui, path: ?[]const u8) ?[]const u8 {
-    const reg = if (self.grammars) |*r| r else return null;
-    const p = path orelse return null;
-    return reg.nameForPath(p);
+/// The grammar name for `slot`'s language (`Ui.languageOf`, so one picked
+/// by hand counts), which doubles as the key servers are registered
+/// under. Null for a scratch buffer, which no server can open, and when
+/// nothing claims the file -- the same answer that turns highlighting
+/// off for it.
+pub fn lspGrammarFor(self: *Ui, slot: *Slot) ?[]const u8 {
+    if (self.grammars == null) return null;
+    if (slot.ed.path == null) return null;
+    return self.languageOf(slot);
 }
 
 /// Tells every server that serves this buffer's language about it.
@@ -66,8 +68,7 @@ pub fn lspGrammarFor(self: *Ui, path: ?[]const u8) ?[]const u8 {
 pub fn lspDidOpen(self: *Ui, slot: *Slot) void {
     const pool = if (self.lsp_pool) |*p| p else return;
     if (slot.doc.lsp_opened) return;
-    const path = slot.ed.path orelse return;
-    const grammar = self.lspGrammarFor(path) orelse return;
+    const grammar = self.lspGrammarFor(slot) orelse return;
 
     const abs = self.slotAbs(slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
@@ -92,8 +93,7 @@ pub fn lspDidOpen(self: *Ui, slot: *Slot) void {
 pub fn lspDidClose(self: *Ui, slot: *Slot) void {
     const pool = if (self.lsp_pool) |*p| p else return;
     if (!slot.doc.lsp_opened) return;
-    const path = slot.ed.path orelse return;
-    const grammar = self.lspGrammarFor(path) orelse return;
+    const grammar = self.lspGrammarFor(slot) orelse return;
 
     const abs = self.slotAbs(slot) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
@@ -115,8 +115,7 @@ pub fn lspDidSave(self: *Ui) void {
         self.lspDidOpen(self.buf);
         return;
     }
-    const path = self.buf.ed.path orelse return;
-    const grammar = self.lspGrammarFor(path) orelse return;
+    const grammar = self.lspGrammarFor(self.buf) orelse return;
     const abs = self.slotAbs(self.buf) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
@@ -149,8 +148,7 @@ pub fn lspFlushChange(self: *Ui) void {
     if (!self.buf.doc.lsp_opened) return;
     if (self.buf.ed.buf.edits == self.buf.doc.lsp_sent_edits) return;
 
-    const path = self.buf.ed.path orelse return;
-    const grammar = self.lspGrammarFor(path) orelse return;
+    const grammar = self.lspGrammarFor(self.buf) orelse return;
     const abs = self.slotAbs(self.buf) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
@@ -325,8 +323,7 @@ pub fn requestLsp(self: *Ui, kind: lsp.RequestKind) void {
         self.status_dirty = true;
         return;
     };
-    const path = self.buf.ed.path orelse return;
-    const grammar = self.lspGrammarFor(path) orelse return;
+    const grammar = self.lspGrammarFor(self.buf) orelse return;
     const abs = self.slotAbs(self.buf) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);

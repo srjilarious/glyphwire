@@ -39,9 +39,11 @@ tree's keys, the key after Ctrl+W, and the completion popup's keys.
 |---|---|---|
 | `save` | Ctrl+S | `:w`, leaving the mode and selection alone |
 | `findFile` | Ctrl+P | Fuzzy file finder |
+| `findInGroup` | Alt+P | The focused group's files only, most recently shown first and the shown one last, so Alt+P Enter goes back to the previous file. Typing filters like Ctrl+P; Enter shows the tab, Alt+P or Escape closes |
 | `commandPalette` | Ctrl+Shift+P | Command palette: every action below that isn't a motion or a typing key (Go to Start / End of File excepted), and every `:` command (each `:set` option a row of its own), by name, with its `:` form and its chord in the current mode (`Close Tab  :bd  Ctrl+F4`). Typing `bd` or `:bd` finds it too. A `:` command that takes an argument (`:addfolder`, `:wsopen`, `:theme`) puts the `:` line up for it; the rest run. Recently run ones list first |
 | `listExtensions` | (unbound; `:extensions`) | Every extension zoe could load, built in or in `~/.config/glyphwire/zoe/extensions/`, and whether it loaded. Enter on one with a user file opens it |
 | `selectTheme` | (unbound; `:themes`) | Every theme `:theme` can switch to (built-ins, `theme.lua`'s, `zoe.conf.lua`'s), filtered by typing like the palette; `light` or `dark` finds those. The highlighted one is applied as the cursor moves, Enter keeps it for this run (`:wssave` records it), Escape or a click outside puts back the one from before |
+| `selectSyntax` | (unbound; `:syntax`) | Every language the buffer could be put in: Auto Detect (with what it detects), each configured and bundled language with the extensions and file names that claim it (so `sh` finds bash), and Plain Text. The highlighted one is shown as the cursor moves; Enter sets it by hand, for highlighting, Ctrl+/, indent and the language servers, and remembers it for the file; Escape puts back the one from before |
 | `toggleTree` | Ctrl+B, Ctrl+N | Show / hide the file tree. Ctrl+B is VS Code's chord; under gmux it is the prefix, so use Ctrl+N or gmux's Ctrl+B Ctrl+B |
 | `revealInTree` | Ctrl+Shift+E | Find the focused group's file in the tree: shows the tree if hidden, opens the folders down to it and puts the cursor on it. The keyboard stays where it was |
 | `toggleHidden` | Alt+H | Dotfiles and `.gitignore`d paths in the tree; dotfiles only in the finder and `/` search. Was Ctrl+H, which is now replace |
@@ -123,7 +125,7 @@ from the typing around it. The fold actions change no text.
 Ctrl+/ uses the language's line-comment marker: `//` for Zig and C, `#`
 for Python, TOML and Bash, `--` for Lua, none for JSON and Markdown.
 `zoe.conf.lua`'s `languages` entries take a `comment` to add or change
-one.
+one. A language set by hand (`:syntax`) brings its marker with it.
 
 ### Typing (insert mode)
 
@@ -303,6 +305,9 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:set foldcolumn=on\|off` | The fold markers' gutter column |
 | `:theme [name]` (`:colo`) | Switch colour theme |
 | `:themes` | Pick a theme from a list, previewing each |
+| `:syntax` (`:syn`) | Pick the buffer's language from a list, previewing each |
+| `:syntax name`, `:setsyntax name`, `:set syntax=name` (`ft=`, `filetype=`) | Set the buffer's language by hand (`text` for none); remembered for the file |
+| `:setsyntax`, `:setsyntax auto`, `:set syntax=` | Back to detecting the language from the file name, and forget the hand-set one |
 | `:shell [bottom\|top\|left\|right\|float]` | Move the Ctrl+` shell panel (bare: report where it is) |
 | `:lsp`, `:lsp restart` | Language server status / restart |
 | `:diag` | List diagnostics |

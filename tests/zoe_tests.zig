@@ -5254,6 +5254,164 @@ pub fn languagesConfigTakesACommentMarkerTest(_: std.Io, alloc: std.mem.Allocato
     try testz.expectEqualStr(syntax.lineCommentFor(cfg.langs, "site.envrc").?, ";;");
 }
 
+pub fn languagesConfigTakesFilenameGlobsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parseConf(alloc,
+        \\config = { languages = {
+        \\  { name = "bash", filenames = { "*.conf", "**/etc/profile.d/*" } },
+        \\  { name = "toml", extensions = { ".lock" }, filenames = { "Pipfile" } },
+        \\} }
+    );
+    defer cfg.deinit();
+    // A filenames-only entry is kept, and a glob is matched on the
+    // basename -- or the whole path once it holds a `/`.
+    try testz.expectEqualStr(syntax.languageFor(cfg.langs, "/etc/pacman.conf").?, "bash");
+    try testz.expectEqualStr(syntax.languageFor(cfg.langs, "/etc/profile.d/locale").?, "bash");
+    try testz.expectEqualStr(syntax.languageFor(cfg.langs, "proj/Pipfile").?, "toml");
+    try testz.expectEqualStr(syntax.languageFor(cfg.langs, "Cargo.lock").?, "toml");
+    try testz.expectEqual(syntax.languageFor(cfg.langs, "locale"), null);
+    // The built-ins are still behind them, with their comment markers.
+    try testz.expectEqualStr(syntax.lineCommentFor(cfg.langs, "x.conf").?, "#");
+    try testz.expectEqualStr(syntax.languageFor(cfg.langs, "a.zig").?, "zig");
+}
+
+pub fn languageForPrefersFilenamesOverExtensionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    _ = alloc;
+    // Built-in dotfiles with no extension to go by.
+    try testz.expectEqualStr(syntax.languageFor(&syntax.default_langs, "/home/u/.bashrc").?, "bash");
+    try testz.expectEqualStr(syntax.languageFor(&syntax.default_langs, "pkg/PKGBUILD").?, "bash");
+    try testz.expectEqual(syntax.languageFor(&syntax.default_langs, "README"), null);
+
+    // A glob anywhere in the list beats an extension earlier in it.
+    const langs = [_]syntax.LangDef{
+        .{ .name = "json", .extensions = &.{".tmpl"} },
+        .{ .name = "bash", .extensions = &.{}, .filenames = &.{"*.sh.tmpl"} },
+    } ++ syntax.default_langs;
+    try testz.expectEqualStr(syntax.languageFor(&langs, "run.sh.tmpl").?, "bash");
+    try testz.expectEqualStr(syntax.languageFor(&langs, "data.tmpl").?, "json");
+}
+
+pub fn languageNamesListsEachOnceInOrderTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const langs = [_]syntax.LangDef{
+        .{ .name = "nginx", .extensions = &.{".nginx"} },
+        .{ .name = "c", .extensions = &.{".ino"} },
+    } ++ syntax.default_langs;
+    const names = try syntax.languageNames(alloc, &langs);
+    defer alloc.free(names);
+    try testz.expectEqualStr(names[0], "nginx");
+    try testz.expectEqualStr(names[1], "c");
+    // The built-in `c` is not listed a second time.
+    try testz.expectEqual(names.len, syntax.default_langs.len + 1);
+    try testz.expectEqualStr(names[2], "zig");
+}
+
+// ─── Hand-set syntax: the commands and the memo ──────────────────────────
+
+pub fn commandLineSyntaxCommandsReturnOutcomesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var ed = try Editor.initFromText(alloc, "x", null);
+    defer ed.deinit();
+    switch (try keys.feed(&ed, ":syntax<cr>")) {
+        .syntax_picker => {},
+        else => try testz.fail(),
+    }
+    switch (try keys.feed(&ed, ":syntax bash<cr>")) {
+        .set_syntax => |l| try testz.expectEqualStr(l.?, "bash"),
+        else => try testz.fail(),
+    }
+    switch (try keys.feed(&ed, ":setsyntax<cr>")) {
+        .set_syntax => |l| try testz.expectTrue(l == null),
+        else => try testz.fail(),
+    }
+    switch (try keys.feed(&ed, ":set syntax = lua<cr>")) {
+        .set_syntax => |l| try testz.expectEqualStr(l.?, "lua"),
+        else => try testz.fail(),
+    }
+    switch (try keys.feed(&ed, ":set ft=<cr>")) {
+        .set_syntax => |l| try testz.expectTrue(l == null),
+        else => try testz.fail(),
+    }
+    // Every other option is still the editor's own.
+    switch (try keys.feed(&ed, ":set tabwidth=2<cr>")) {
+        .none => try testz.expectEqual(ed.tab_width, 2),
+        else => try testz.fail(),
+    }
+}
+
+const syntaxmemo = zoe.syntaxmemo;
+
+pub fn syntaxMemoRoundTripsAndKeepsTheLatestTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try syntaxmemo.Memo.parse(alloc, "bash\t/etc/a.conf\n" ++
+        "no tab here\n" ++
+        "\t/empty/lang\n" ++
+        "lua\t/x/with\ttab\n" ++
+        "toml\t/etc/a.conf\n");
+    defer m.deinit();
+    // The later line for a path wins; malformed lines are skipped; a tab
+    // in the path is kept.
+    try testz.expectEqual(m.entries.items.len, 2);
+    try testz.expectEqualStr(m.get("/etc/a.conf").?, "toml");
+    try testz.expectEqualStr(m.get("/x/with\ttab").?, "lua");
+
+    // A newer pick moves to the end; null forgets.
+    try m.set("/x/with\ttab", "bash");
+    try m.set("/etc/a.conf", null);
+    try m.set("/no\nnewline", "bash");
+    try testz.expectTrue(m.get("/etc/a.conf") == null);
+    try testz.expectTrue(m.get("/no\nnewline") == null);
+
+    const out = try m.serialize(alloc);
+    defer alloc.free(out);
+    try testz.expectEqualStr(out, "bash\t/x/with\ttab\n");
+}
+
+pub fn syntaxMemoDropsTheOldestPastTheCapTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = syntaxmemo.Memo.init(alloc);
+    defer m.deinit();
+    var buf: [32]u8 = undefined;
+    for (0..syntaxmemo.max_entries + 2) |i| {
+        try m.set(try std.fmt.bufPrint(&buf, "/f{d}", .{i}), "bash");
+    }
+    try testz.expectEqual(m.entries.items.len, syntaxmemo.max_entries);
+    try testz.expectTrue(m.get("/f0") == null);
+    try testz.expectTrue(m.get("/f1") == null);
+    try testz.expectTrue(m.get("/f2") != null);
+}
+
+// ─── Alt+P: the focused group's files, most recent first ─────────────────
+
+pub fn groupFilesListMostRecentFirstAndShownLastTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    // Only `last_shown` is read, so the rest of each tab can stay unset.
+    var slots: [4]zoe.ui.Slot = undefined;
+    var g: zoe.ui.Group = .{
+        .id = 1,
+        .tabs_layer = @enumFromInt(1),
+        .buffer_layer = @enumFromInt(2),
+        .col_split = @enumFromInt(3),
+    };
+    defer g.buffers.deinit(alloc);
+    const shown_at = [_]u64{ 5, 0, 9, 7 };
+    for (&slots, shown_at) |*s, t| {
+        s.last_shown = t;
+        try g.buffers.append(alloc, s);
+    }
+    g.active = 2;
+
+    const order = try zoe.pickglue.groupFilesOrder(alloc, &g);
+    defer alloc.free(order);
+    // 7, 5, then the never-shown one, then the shown tab last.
+    try testz.expectEqual(order.len, 4);
+    try testz.expectTrue(order[0] == &slots[3]);
+    try testz.expectTrue(order[1] == &slots[0]);
+    try testz.expectTrue(order[2] == &slots[1]);
+    try testz.expectTrue(order[3] == &slots[2]);
+}
+
+pub fn altPOpensTheGroupFilesByDefaultTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var km = try actions.Keymaps.initDefaults(alloc, actions.defaults);
+    defer km.deinit(alloc);
+    try testz.expectEqual(km.lookup(.normal, .p, .{ .alt = true }).?, .findInGroup);
+    try testz.expectEqual(km.lookup(.insert, .p, .{ .alt = true }).?, .findInGroup);
+}
+
 // ─── LSP: position encoding ──────────────────────────────────────────────
 //
 // The trap this whole group exists for: LSP counts UTF-16 code units by

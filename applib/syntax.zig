@@ -67,6 +67,7 @@
 const std = @import("std");
 const ts = @import("tree_sitter");
 const glyphwire = @import("glyphwire");
+const globMatch = @import("gitignore.zig").globMatch;
 const Color = glyphwire.Color;
 
 /// How many times injection recursion nests before it stops: a Markdown
@@ -365,6 +366,12 @@ pub const LoadedGrammar = struct {
 pub const LangDef = struct {
     name: []const u8,
     extensions: []const []const u8,
+    /// File-name globs (`gitignore.globMatch`), for files an extension
+    /// can't name: `PKGBUILD`, `.bashrc`, or every `*.conf` claimed for
+    /// one language. Matched against the basename, or the whole path
+    /// when the glob holds a `/` (`**/nginx/*.conf`). Checked before any
+    /// entry's `extensions`: a name is the more specific claim.
+    filenames: []const []const u8 = &.{},
     /// The marker a line comment starts with (`//`, `#`), for zoe's
     /// Ctrl+/. Null for a language without one (JSON, Markdown), and for a
     /// config entry that doesn't say -- `lineCommentFor` then falls back
@@ -384,12 +391,28 @@ pub const default_langs = [_]LangDef{
     // glyphwire's own configs are `X.conf.lua`, so `.lua` already covers
     // them and `.conf` is left to whoever actually owns it.
     .{ .name = "lua", .extensions = &.{".lua"}, .line_comment = "--" },
-    .{ .name = "bash", .extensions = &.{ ".sh", ".bash", ".zsh" }, .line_comment = "#" },
+    // The shell's own dotfiles have no extension to go by (`.bashrc` is
+    // all stem), and neither does a PKGBUILD.
+    .{
+        .name = "bash",
+        .extensions = &.{ ".sh", ".bash", ".zsh" },
+        .filenames = &.{ ".bashrc", ".bash_profile", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", "PKGBUILD" },
+        .line_comment = "#",
+    },
 };
 
-/// The language `path`'s extension maps to in `langs` (first match wins,
-/// as for highlighting), or null when none claims it.
+/// The language `path` maps to in `langs`, or null when none claims it:
+/// the first entry with a `filenames` glob that matches, else the first
+/// with a matching extension (case-insensitively). Config entries come
+/// first in `langs`, so a config's claim beats a built-in one.
 pub fn languageFor(langs: []const LangDef, path: []const u8) ?[]const u8 {
+    const base = std.fs.path.basename(path);
+    for (langs) |l| {
+        for (l.filenames) |g| {
+            const subject = if (std.mem.indexOfScalar(u8, g, '/') != null) path else base;
+            if (globMatch(g, subject)) return l.name;
+        }
+    }
     const ext = std.fs.path.extension(path);
     if (ext.len == 0) return null;
     for (langs) |l| {
@@ -400,19 +423,40 @@ pub fn languageFor(langs: []const LangDef, path: []const u8) ?[]const u8 {
     return null;
 }
 
-/// The line-comment marker for `path`: the language its extension maps to
-/// in `langs` (first match wins, as for highlighting), then the first
-/// entry of that name that gives a marker -- so a config entry that only
-/// re-claims extensions for `c` still comments with `//`. Null when no
-/// language claims the file or the language has no line comment.
-pub fn lineCommentFor(langs: []const LangDef, path: []const u8) ?[]const u8 {
-    const lang = languageFor(langs, path) orelse return null;
+/// The line-comment marker for language `name`: the first entry of that
+/// name in `langs` that gives one -- so a config entry that only
+/// re-claims extensions for `c` still comments with `//`. Null when the
+/// language has none.
+pub fn lineCommentOf(langs: []const LangDef, name: []const u8) ?[]const u8 {
     for (langs) |l| {
-        if (std.mem.eql(u8, l.name, lang)) {
+        if (std.mem.eql(u8, l.name, name)) {
             if (l.line_comment) |m| return m;
         }
     }
     return null;
+}
+
+/// The line-comment marker for `path`: `lineCommentOf` the language
+/// `languageFor` gives it. Null when no language claims the file or the
+/// language has none.
+pub fn lineCommentFor(langs: []const LangDef, path: []const u8) ?[]const u8 {
+    const lang = languageFor(langs, path) orelse return null;
+    return lineCommentOf(langs, lang);
+}
+
+/// Every language `langs` names, each once, in first-appearance order
+/// (config entries, then the built-ins): what a language picker offers.
+/// Owned slice; the names borrow from `langs`.
+pub fn languageNames(alloc: std.mem.Allocator, langs: []const LangDef) ![][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(alloc);
+    outer: for (langs) |l| {
+        for (out.items) |n| {
+            if (std.mem.eql(u8, n, l.name)) continue :outer;
+        }
+        try out.append(alloc, l.name);
+    }
+    return out.toOwnedSlice(alloc);
 }
 
 /// The grammar directories to search, highest priority first:
@@ -505,17 +549,10 @@ pub const Registry = struct {
         self.failed.deinit(self.alloc);
     }
 
-    /// The grammar name for a file path, matched on its extension
-    /// (case-insensitively). `null` when nothing maps.
+    /// The grammar name for a file path (`languageFor` over this
+    /// registry's languages). `null` when nothing maps.
     pub fn nameForPath(self: *const Registry, path: []const u8) ?[]const u8 {
-        const ext = std.fs.path.extension(path);
-        if (ext.len == 0) return null;
-        for (self.langs) |l| {
-            for (l.extensions) |e| {
-                if (std.ascii.eqlIgnoreCase(e, ext)) return l.name;
-            }
-        }
-        return null;
+        return languageFor(self.langs, path);
     }
 
     /// Spellings an `injections.scm` may use for a language that our

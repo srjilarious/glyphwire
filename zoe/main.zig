@@ -332,6 +332,8 @@ pub fn main(init: std.process.Init) !void {
             .diag_list,
             .extensions_list,
             .theme_picker,
+            .syntax_picker,
+            .set_syntax,
             .recover,
             .theme,
             .shell_position,

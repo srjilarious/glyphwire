@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.28.0. Every key is in the
+This page covers `zoe` 0.29.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -92,6 +92,7 @@ and read the key off the right-hand column.
 | Key | Action |
 |---|---|
 | Ctrl+P | Fuzzy-find a file in the workspace |
+| Alt+P | Fuzzy-find among the focused group's open files, most recent first |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+S | Save |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut, paste; with no selection copy and cut take the line |
@@ -157,6 +158,14 @@ hover, `gd` goto-definition and completion as you type (Ctrl+Space asks).
 Highlighting is tree-sitter: Zig, C, Python, Lua, Bash, JSON, TOML and
 Markdown are bundled, with embedded languages (code blocks in Markdown)
 highlighted too.
+
+A file's language comes from its name: a `filenames` glob in the config
+(`PKGBUILD`, `.bashrc` and the other shell dotfiles are built in), else its
+extension. When neither says, `:syntax` picks one from a list, previewing
+each, or `:setsyntax bash` names it. The pick drives highlighting, Ctrl+/,
+indentation and the language servers alike, shows at the right of the
+statusline, and is remembered for that file; `:setsyntax` alone goes back
+to detecting it.
 
 ## zoe.conf.lua
 
@@ -229,6 +238,8 @@ config = {
     languages = {
         { name = "c", extensions = { ".c", ".h", ".ino" } },
         { name = "bash", extensions = { ".envrc" }, comment = "#" },
+        -- File-name globs, for files an extension can't name.
+        { name = "bash", filenames = { "*.conf", "**/profile.d/*" } },
     },
     grammar_dirs = { "~/src/tree-sitter-grammars" },
 

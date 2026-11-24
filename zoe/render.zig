@@ -105,6 +105,12 @@ pub fn render(self: *Ui) !void {
         const w = self.winSize();
         try self.theme_picker.render(&batch, .{ .cols = w.cols, .rows = w.rows });
     }
+    // The language picker and Alt+P's group files: the palette's popup
+    // again, placed like it.
+    if (self.pick.dirty) {
+        const w = self.winSize();
+        try self.pick.render(&batch, .{ .cols = w.cols, .rows = w.rows });
+    }
     if (self.popups.hover.dirty) try self.renderHover(&batch);
     // Placed against the word being typed, so it follows a buffer
     // repaint (a scroll, a wrap) as well as its own changes.
@@ -147,7 +153,7 @@ pub fn anyDirty(self: *const Ui) bool {
     return self.anyGroupDirty() or self.tree_dirty != .none or self.status_dirty or
         self.tree_edit_dirty or self.tree_scroll_pending != null or
         self.finder.dirty or self.palette.dirty or self.ext_list.dirty or self.theme_picker.dirty or
-        self.popups.anyDirty();
+        self.pick.dirty or self.popups.anyDirty();
 }
 
 pub fn anyGroupDirty(self: *const Ui) bool {
@@ -2288,8 +2294,14 @@ pub fn renderStatus(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {
         }
         // The position is right-aligned, so the mode and filename on
         // the left don't shift it around as they change length.
-        var right: [48]u8 = undefined;
-        const tail = std.fmt.bufPrint(&right, "{d}:{d} ", .{ pos.line + 1, pos.col + 1 }) catch "";
+        // The language before it, so a file's detected (or hand-set)
+        // language can be seen; nothing for plain text.
+        var right: [96]u8 = undefined;
+        const tail = if (self.languageOf(self.buf)) |lang|
+            // Capped, so a config's long name can't push the position out.
+            std.fmt.bufPrint(&right, "{s}  {d}:{d} ", .{ lang[0..@min(lang.len, 32)], pos.line + 1, pos.col + 1 }) catch ""
+        else
+            std.fmt.bufPrint(&right, "{d}:{d} ", .{ pos.line + 1, pos.col + 1 }) catch "";
         const used = glyphwire.stringWidth(line.items) + glyphwire.stringWidth(tail);
         if (used < b.cols) try line.appendNTimes(self.alloc, ' ', b.cols - used);
         try line.appendSlice(self.alloc, tail);

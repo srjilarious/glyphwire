@@ -33,8 +33,7 @@ pub fn requestCompletion(self: *Ui, trigger: ?[]const u8, explicit: bool) void {
         return;
     };
     if (self.buf.ed.mode != .insert) return;
-    const path = self.buf.ed.path orelse return;
-    const grammar = self.lspGrammarFor(path) orelse return;
+    const grammar = self.lspGrammarFor(self.buf) orelse return;
     const abs = self.slotAbs(self.buf) orelse return;
     const uri = lsp.pathToUri(self.alloc, abs) catch return;
     defer self.alloc.free(uri);
@@ -155,8 +154,7 @@ pub fn closeCompletion(self: *Ui) void {
 /// on the current buffer.
 pub fn isCompletionTrigger(self: *Ui, text: []const u8) bool {
     const pool = if (self.lsp_pool) |*p| p else return false;
-    const path = self.buf.ed.path orelse return false;
-    const grammar = self.lspGrammarFor(path) orelse return false;
+    const grammar = self.lspGrammarFor(self.buf) orelse return false;
     var it = pool.forLanguage(grammar);
     while (it.next()) |s| if (s.ready() and s.isCompletionTrigger(text)) return true;
     return false;

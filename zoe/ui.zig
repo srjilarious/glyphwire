@@ -89,6 +89,9 @@ const askRecover = @import("backupglue.zig").askRecover;
 const backupglue = @import("backupglue.zig");
 const jump_mod = @import("jump.zig");
 const jumpglue = @import("jumpglue.zig");
+const syntaxglue = @import("syntaxglue.zig");
+const syntaxmemo = @import("syntaxmemo.zig");
+const pickglue = @import("pickglue.zig");
 const profile = @import("profile.zig");
 const SpanCache = @import("spancache.zig").SpanCache;
 const RowCounts = @import("rowcount.zig").RowCounts;
@@ -186,7 +189,7 @@ fn finderStyle(th: *const themes.Stored) finderpopup.Style {
 
 /// The Ctrl+Shift+P command palette's look: the finder's colours, in the
 /// palette's top-anchored shape (`applib/palette.zig`).
-fn paletteStyle(th: *const themes.Stored) palette_mod.Style {
+pub fn paletteStyle(th: *const themes.Stored) palette_mod.Style {
     var s = palette_mod.default_style;
     const f = finderStyle(th);
     s.frame_style = f.frame_style;
@@ -430,6 +433,10 @@ pub const TreeClip = struct {
 /// text that comes with it) and nothing below it runs. See
 /// `Ui.activeModal`.
 pub const Modal = enum {
+    /// `:syntax` and Alt+P: the palette's popup over the languages or
+    /// the focused group's files (`zoe/pickglue.zig`). Opening it closes
+    /// every popup below, so it is first only for tidiness.
+    pick,
     /// `:themes`: the palette's popup over the theme list.
     theme_picker,
     /// `:extensions`.
@@ -746,6 +753,9 @@ pub const Slot = struct {
     /// How far into the journal this view's editor has followed the
     /// other views' edits (`Ui.syncViews`).
     view_mark: u64 = 0,
+    /// `Ui.show_seq` when this tab was last made the shown one; 0 for
+    /// one never shown. Alt+P's most-recent-first order.
+    last_shown: u64 = 0,
 
     /// Lets go of the document, freeing it with its last tab. The caller
     /// has already done what a document's last close needs
@@ -1003,6 +1013,27 @@ pub const Ui = struct {
     /// The choice the picker last applied; null until it applies one.
     theme_previewed: ?u32 = null,
 
+    /// `:syntax`'s language list and Alt+P's group files, in one palette
+    /// popup (`zoe/pickglue.zig`); `pick_kind` says which is up.
+    pick: palette_mod.Popup,
+    pick_kind: pickglue.Kind = .syntax,
+    /// The language picker's rows by id: null is auto-detect. Owned;
+    /// the names borrow from the languages config. Empty while closed.
+    pick_langs: []?[]const u8 = &.{},
+    /// The tab the language picker is for, and its document's hand-set
+    /// language when it opened (owned): Escape puts that back.
+    pick_slot: ?*Slot = null,
+    pick_before: ?[]u8 = null,
+    /// The row the language picker last showed; null until it shows one.
+    pick_previewed: ?u32 = null,
+    /// The group-files rows by id, and the group they are from. Owned.
+    pick_slots: []*Slot = &.{},
+    pick_group: ?*Group = null,
+    /// Bumped on every `setActive` and stamped on the tab shown, which
+    /// is how Alt+P lists the most recently shown first
+    /// (`Slot.last_shown`).
+    show_seq: u64 = 0,
+
     /// The language servers, and everything they have said. The pool is
     /// null when `config.lsp.enabled` is false; it exists but holds no
     /// server when none of the configured binaries is installed, which is
@@ -1182,6 +1213,11 @@ pub const Ui = struct {
     /// Where unsaved-change backups go (`zoe/backup.zig`), owned. Null
     /// with `backups = false`, or nowhere to put them.
     backup_dir: ?[]u8 = null,
+    /// The languages picked by hand per file, and the state directory
+    /// they are kept in, owned (`zoe/syntaxmemo.zig`). Null with nowhere
+    /// to keep them: a pick then lasts the session.
+    syntax_memo: syntaxmemo.Memo,
+    syntax_dir: ?[]u8 = null,
     /// The last `syncBackups` couldn't write a backup. Kept so the error
     /// is reported once rather than on every retry.
     backup_failed: bool = false,
@@ -1324,6 +1360,9 @@ pub const Ui = struct {
         errdefer ext_list.deinit();
         var theme_picker = try palette_mod.Popup.init(alloc, client, themepicker.style(paletteStyle(&th)));
         errdefer theme_picker.deinit();
+        // Restyled per list on every open (`pickglue.prepare`).
+        var pick = try palette_mod.Popup.init(alloc, client, paletteStyle(&th));
+        errdefer pick.deinit();
         // The single-layer floats, in stacking order (`zoe/popup.zig`).
         const popups: popup_mod.Popups = .{
             // Placed against the cursor rather than the pane: `hoverRect`.
@@ -1355,6 +1394,7 @@ pub const Ui = struct {
             .keymaps = keymaps,
             .cmd_history = .init(alloc),
             .search_history = .init(alloc),
+            .syntax_memo = .init(alloc),
             .client = client,
             .listener = listener,
             .tree = try Tree.initRoots(alloc, io, folders, .{}),
@@ -1370,6 +1410,7 @@ pub const Ui = struct {
             .palette = palette,
             .ext_list = ext_list,
             .theme_picker = theme_picker,
+            .pick = pick,
             .popups = popups,
             .diags = diag.Store.init(alloc),
             .shell = shellpanel.Panel.init(alloc, io, client, opened.grant, shell_layers, environ),
@@ -1396,6 +1437,9 @@ pub const Ui = struct {
         cfg_owned = null;
         // Before the first buffer, whose file may have a backup to put back.
         self.startBackups();
+        // Before the first buffer too, which may have a language picked
+        // by hand last time.
+        self.loadSyntaxMemo();
         if (self.hl_config) |*cfg| {
             self.shell.setPosition(cfg.shell_position, cfg.shell_float_percent, self.winSize());
             // Borrowed from the config's arena, which outlives the tree.
@@ -1777,8 +1821,11 @@ pub const Ui = struct {
         slot.ed.keymaps = &self.keymaps;
         slot.ed.cmd_history = &self.cmd_history;
         slot.ed.search_history = &self.search_history;
-        slot.ed.line_comment = self.lineCommentFor(path);
-        slot.ed.colon_block = self.colonBlockFor(path);
+        // A language picked by hand for this file last time, before
+        // anything below asks which language it is in.
+        self.applyRememberedSyntax(slot);
+        slot.ed.line_comment = self.lineCommentFor(slot);
+        slot.ed.colon_block = self.colonBlockFor(slot);
         slot.ed.hot_exit = self.backup_dir != null;
         // The edit journal: the wrapped scrollbar's row counts follow it
         // (`syncRowCounts`), and so does the incremental reparse when a
@@ -1817,7 +1864,7 @@ pub const Ui = struct {
                 // shared registry; `injections` is the `zoe.conf.lua` switch.
                 const reg: ?*syntax.Registry = if (self.grammars) |*g| g else null;
                 slot.doc.hl.?.configureInjections(reg, cfg.injections);
-                self.selectHighlightLanguage(slot, path);
+                self.selectHighlightLanguage(slot);
             } else |_| {}
         }
 
@@ -1893,23 +1940,6 @@ pub const Ui = struct {
         return slot;
     }
 
-    /// Points a slot's highlighter at the grammar for `path` (by
-    /// extension), or clears it. Cheap and idempotent.
-    pub fn selectHighlightLanguage(self: *Ui, slot: *Slot, path: ?[]const u8) void {
-        const h = if (slot.doc.hl) |*x| x else return;
-        const reg = if (self.grammars) |*x| x else return;
-
-        h.clearLanguage();
-        const p = path orelse return;
-        const name = reg.nameForPath(p) orelse return;
-        const grammar = reg.get(name) orelse return;
-        h.setLanguage(name, grammar) catch return;
-
-        // Nudge `hl_edits` off the buffer's value so the next
-        // `renderBuffer` parses.
-        slot.doc.hl_edits = slot.ed.buf.edits -% 1;
-    }
-
     /// Tears down what `init` built on the server, not just this
     /// process's own memory -- otherwise zoe's context (and every layer,
     /// split and table in it) outlives the connection that made it and
@@ -1949,6 +1979,14 @@ pub const Ui = struct {
         self.ext_list.deinit();
         self.theme_picker.deinit();
         if (self.theme_choices.len > 0) self.alloc.free(self.theme_choices);
+        // `endPick`'s frees without `closePick`'s restore: every document
+        // is about to go.
+        if (self.pick_langs.len > 0) self.alloc.free(self.pick_langs);
+        if (self.pick_before) |b| self.alloc.free(b);
+        if (self.pick_slots.len > 0) self.alloc.free(self.pick_slots);
+        self.pick.deinit();
+        self.syntax_memo.deinit();
+        if (self.syntax_dir) |p| self.alloc.free(p);
         if (self.find) |*f| f.deinit(self.alloc);
         if (self.tree_edit) |*te| te.deinit(self.alloc);
         if (self.tree_clip) |c| self.alloc.free(c.path);
@@ -2531,6 +2569,8 @@ pub const Ui = struct {
             .commandPalette => try self.openPalette(),
             .listExtensions => try self.openExtList(),
             .selectTheme => try self.openThemePicker(),
+            .selectSyntax => try self.openSyntaxPicker(),
+            .findInGroup => try self.openGroupFiles(),
             .toggleTree => try self.toggleTree(),
             // Dotfiles and everything `.gitignore` excludes, in one flag --
             // the sidebar, both tree searches and Ctrl+P alike. Global so
@@ -2920,6 +2960,7 @@ pub const Ui = struct {
                 if (self.palette.isOpen()) self.palette.dirty = true;
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
                 if (self.theme_picker.isOpen()) self.theme_picker.dirty = true;
+                if (self.pick.isOpen()) self.pick.dirty = true;
                 self.replaceShell();
             },
             // The shell panel's top edge was dragged. It floats over the
@@ -2953,6 +2994,7 @@ pub const Ui = struct {
                 if (self.palette.isOpen()) self.palette.dirty = true;
                 if (self.ext_list.isOpen()) self.ext_list.dirty = true;
                 if (self.theme_picker.isOpen()) self.theme_picker.dirty = true;
+                if (self.pick.isOpen()) self.pick.dirty = true;
                 self.replaceShell();
             },
             .scroll_offset => |so| {
@@ -2962,6 +3004,7 @@ pub const Ui = struct {
                 _ = self.palette.scrolled(so);
                 _ = self.ext_list.scrolled(so);
                 _ = self.theme_picker.scrolled(so);
+                _ = self.pick.scrolled(so);
                 if (so.layer == self.tree_layer) self.tree_scroll = .{ .row = so.row, .col = so.col };
                 // A wheel or thumb drag over the buffer pane: the host moved
                 // the virtual offset and told us where. Follow it, and drag
@@ -3033,6 +3076,7 @@ pub const Ui = struct {
     /// The modal that has the keyboard, if any (see `Modal` for the
     /// order).
     pub fn activeModal(self: *Ui) ?Modal {
+        if (self.pick.isOpen()) return .pick;
         if (self.theme_picker.isOpen()) return .theme_picker;
         if (self.ext_list.isOpen()) return .ext_list;
         if (self.palette.isOpen()) return .palette;
@@ -3088,6 +3132,7 @@ pub const Ui = struct {
                 // so nothing below here runs. The backup question lets a
                 // bare modifier by: it is on the way to the answer.
                 if (self.activeModal()) |m| switch (m) {
+                    .pick => return self.pickKey(k),
                     .theme_picker => return self.themePickerKey(k),
                     .ext_list => return self.extListKey(k),
                     .palette => return self.paletteKey(k),
@@ -3194,6 +3239,7 @@ pub const Ui = struct {
                 // Typing with no key behind it (an input method) doesn't
                 // answer the backup question.
                 if (self.activeModal()) |m| switch (m) {
+                    .pick => return self.pickText(t.text),
                     .theme_picker => return self.themePickerText(t.text),
                     .ext_list, .recover => return,
                     .palette => return self.palette.text(t.text),
@@ -3214,6 +3260,7 @@ pub const Ui = struct {
             .paste => |t| {
                 if (self.shell.isFocused()) return;
                 if (self.activeModal()) |m| switch (m) {
+                    .pick => return self.pickText(t.text),
                     .theme_picker => return self.themePickerText(t.text),
                     .ext_list, .recover => return,
                     .palette => return self.palette.text(t.text),
@@ -3434,6 +3481,10 @@ pub const Ui = struct {
         // The jump labels and the backup question don't take the
         // pointer; the list popups do.
         if (self.activeModal()) |m| switch (m) {
+            .pick => {
+                if (ev.pressed) try self.pickClick(ev.cell);
+                return;
+            },
             .theme_picker => {
                 if (ev.pressed) try self.themePickerOutcome(self.theme_picker.click(ev.cell));
                 return;
@@ -3764,7 +3815,7 @@ pub const Ui = struct {
         var over_group: ?*Group = null;
         const over: ?usize = blk: {
             // A drag and the modal popups own the pointer while they last.
-            if (self.drag != null or self.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext_list.isOpen() or self.theme_picker.isOpen()) break :blk null;
+            if (self.drag != null or self.tab_drag != null or self.finder.isOpen() or self.palette.isOpen() or self.ext_list.isOpen() or self.theme_picker.isOpen() or self.pick.isOpen()) break :blk null;
             const g = self.groupAt(cell) orelse break :blk null;
             const h = tabAt(g, cell) orelse break :blk null;
             if (h.index >= g.buffers.items.len) break :blk null;
@@ -4006,6 +4057,8 @@ pub const Ui = struct {
             .diag_list => self.diagList(),
             .extensions_list => try self.openExtList(),
             .theme_picker => try self.openThemePicker(),
+            .syntax_picker => try self.openSyntaxPicker(),
+            .set_syntax => |arg| self.setSyntaxCommand(arg),
             .recover => try self.recoverAll(),
             .theme => |arg| self.themeCommand(arg),
             .shell_position => |arg| self.shellPositionCommand(arg),
@@ -4593,6 +4646,7 @@ pub const Ui = struct {
         // The popup is modal, so a tree search underneath it would have
         // the statusline to itself with no way left to type into it.
         self.cancelFind();
+        self.closePick();
         // Every workspace folder, each hit prefixed with its folder's
         // name; one folder lists exactly as it always has.
         var specs: std.ArrayList(finder_mod.RootSpec) = .empty;
@@ -4688,6 +4742,7 @@ pub const Ui = struct {
         self.cancelFind();
         _ = self.closeHover();
         self.closeCompletion();
+        self.closePick();
         if (self.finder.isOpen()) self.finder.close();
 
         const scope = self.keyScope();
@@ -4723,7 +4778,7 @@ pub const Ui = struct {
 
     /// The keymap table a key is looked up in where the keyboard is: the
     /// tree has no mode of its own and reads the global one.
-    fn keyScope(self: *const Ui) actions.Scope {
+    pub fn keyScope(self: *const Ui) actions.Scope {
         return if (self.focus == .tree) .global else self.buf.ed.keyScope();
     }
 
@@ -4783,6 +4838,7 @@ pub const Ui = struct {
         self.cancelFind();
         _ = self.closeHover();
         self.closeCompletion();
+        self.closePick();
         if (self.finder.isOpen()) self.finder.close();
         if (self.palette.isOpen()) self.palette.close();
 
@@ -5070,7 +5126,7 @@ pub const Ui = struct {
         self.buf.doc.disk = self.diskStamp(self.buf.ed.path.?);
         self.buf.doc.disk_warned = null;
         self.buf.doc.gone = false;
-        self.selectHighlightLanguage(self.buf, self.buf.ed.path);
+        self.selectHighlightLanguage(self.buf);
         // Wholly different contents: the servers' copy is stale in a way the
         // edit watermark can't express, so force the next flush to send.
         self.buf.doc.lsp_sent_edits = self.buf.ed.buf.edits -% 1;
@@ -5231,7 +5287,7 @@ pub const Ui = struct {
 
         // Null path: `loadText` keeps the one it has.
         slot.ed.loadText(bytes, null) catch return;
-        self.selectHighlightLanguage(slot, slot.ed.path);
+        self.selectHighlightLanguage(slot);
         // Same as `reloadCurrent`: the servers' copy is stale in a way the
         // edit watermark can't express. A background buffer's goes out
         // when it is next made active, like any of its edits would.
@@ -5364,6 +5420,8 @@ pub const Ui = struct {
     pub fn setActive(self: *Ui, index: usize) void {
         self.grp.active = @min(index, self.grp.buffers.items.len - 1);
         self.buf = self.grp.buffers.items[self.grp.active];
+        self.show_seq += 1;
+        self.buf.last_shown = self.show_seq;
         _ = self.syncView(self.buf);
         // The buffer layer's cells belong to whichever buffer drew last,
         // and its scrollbar to that buffer's line count. Neither carries
@@ -5495,24 +5553,24 @@ pub const Ui = struct {
         }
     }
 
-    // ── Per-language settings ───────────────────────────────────────────
+    // ── Per-language settings (syntaxglue.zig) ─────────────────────────
+    pub const languageOf = syntaxglue.languageOf;
+    pub const lineCommentFor = syntaxglue.lineCommentFor;
+    pub const colonBlockFor = syntaxglue.colonBlockFor;
+    pub const selectHighlightLanguage = syntaxglue.selectHighlightLanguage;
+    pub const refreshLanguage = syntaxglue.refreshLanguage;
+    pub const setSyntaxCommand = syntaxglue.setSyntaxCommand;
+    pub const loadSyntaxMemo = syntaxglue.loadSyntaxMemo;
+    pub const applyRememberedSyntax = syntaxglue.applyRememberedSyntax;
+    pub const languageFollowsRename = syntaxglue.languageFollowsRename;
 
-    /// The line-comment marker for `path`'s language (Ctrl+/), from the
-    /// config's languages or the built-in ones.
-    pub fn lineCommentFor(self: *const Ui, path: ?[]const u8) ?[]const u8 {
-        const p = path orelse return null;
-        const langs = if (self.hl_config) |cfg| cfg.langs else &syntax.default_langs;
-        return syntax.lineCommentFor(langs, p);
-    }
-
-    /// Whether a line ending in `:` opens a block in `path`'s language,
-    /// for auto-indent. Python is the one bundled language that does.
-    pub fn colonBlockFor(self: *const Ui, path: ?[]const u8) bool {
-        const p = path orelse return false;
-        const langs = if (self.hl_config) |cfg| cfg.langs else &syntax.default_langs;
-        const lang = syntax.languageFor(langs, p) orelse return false;
-        return std.mem.eql(u8, lang, "python");
-    }
+    // ── Language picker and group files (pickglue.zig) ─────────────────
+    pub const openSyntaxPicker = pickglue.openSyntaxPicker;
+    pub const openGroupFiles = pickglue.openGroupFiles;
+    pub const pickKey = pickglue.pickKey;
+    pub const pickText = pickglue.pickText;
+    pub const pickClick = pickglue.pickClick;
+    pub const closePick = pickglue.closePick;
 
     // ── Saving ──────────────────────────────────────────────────────────
 
@@ -5536,14 +5594,14 @@ pub const Ui = struct {
                 }
             }
             self.buf.ed.setPath(t) catch {};
-            // Saved under a new extension, it may be another language now.
-            self.buf.ed.line_comment = self.lineCommentFor(t);
-            self.buf.ed.colon_block = self.colonBlockFor(t);
             // The buffer is a different file now, so the cached absolute
             // path and whatever the servers were told about the old name
             // both stop being true.
             self.invalidateAbs(self.buf);
             self.buf.doc.lsp_opened = false;
+            // Saved under a new name, it may be another language now --
+            // unless one was picked by hand, which goes with it.
+            self.languageFollowsRename(self.buf);
         }
         self.buf.ed.markSaved();
         // On disk for real now: the backup has nothing left to keep.
@@ -5700,6 +5758,7 @@ pub const Ui = struct {
         self.cancelFind();
         _ = self.closeHover();
         self.closeCompletion();
+        self.closePick();
         if (self.finder.isOpen()) self.finder.close();
         if (self.palette.isOpen()) self.palette.close();
         if (self.ext_list.isOpen()) self.ext_list.close();
@@ -5858,6 +5917,8 @@ pub const Ui = struct {
         try self.palette.setStyle(paletteStyle(&self.th));
         try self.ext_list.setStyle(extListStyle(&self.th));
         try self.theme_picker.setStyle(themepicker.style(paletteStyle(&self.th)));
+        // Restyled per list as it opens; one up now closes like the hover.
+        self.closePick();
 
         self.tree_dirty = .full;
         self.status_dirty = true;

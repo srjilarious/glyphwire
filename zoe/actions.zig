@@ -46,6 +46,14 @@ pub const Action = enum {
     /// highlighted one applied as the cursor moves (`zoe/themepicker.zig`);
     /// `:themes` too.
     selectTheme,
+    /// Every language the focused buffer could be put in, in the
+    /// palette's popup, the highlighted one shown as the cursor moves
+    /// (`zoe/pickglue.zig`); `:syntax` too. Enter sets it by hand and
+    /// remembers it for the file.
+    selectSyntax,
+    /// The focused group's files, most recently shown first, in the
+    /// palette's popup: a finder over just its tabs (`zoe/pickglue.zig`).
+    findInGroup,
     toggleTree,
     /// Dotfiles and `.gitignore`d paths, in the tree and the finder.
     toggleHidden,
@@ -242,6 +250,8 @@ pub const Action = enum {
             .cut => "Cut to Clipboard",
             .jump => "Jump to Word",
             .selectTheme => "Select Color Theme",
+            .selectSyntax => "Change Syntax Language",
+            .findInGroup => "Go to File in Group",
             .fileStart => "Go to Start of File",
             .fileEnd => "Go to End of File",
             .gotoLine => "Go to Line",
@@ -272,6 +282,8 @@ pub const Scope = enum { global, normal, visual, insert };
 pub const global_defaults = [_]Default{
     .{ .chord = "ctrl+s", .action = .save },
     .{ .chord = "ctrl+p", .action = .findFile },
+    // Ctrl+P narrowed to the focused group's tabs.
+    .{ .chord = "alt+p", .action = .findInGroup },
     .{ .chord = "ctrl+b", .action = .toggleTree },
     // A second chord for the same thing: gmux's prefix is Ctrl+B, and
     // the session hands it to gmux before zoe ever sees it.

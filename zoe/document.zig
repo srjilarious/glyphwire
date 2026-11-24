@@ -47,6 +47,11 @@ pub const Document = struct {
     /// buffer by `syncHighlight` and filled per frame by `fillSpanCache`.
     /// Shared by every view: the colours are the text's, not the pane's.
     spans: SpanCache = .{},
+    /// The language picked by hand (`:syntax`, `:setsyntax`), owned, or
+    /// null to go by the file's name (`Ui.languageOf`). Highlighting,
+    /// Ctrl+/, colon-block indent and the language servers all follow
+    /// it. Remembered across sessions in `zoe/syntaxmemo.zig`.
+    lang_override: ?[]u8 = null,
 
     /// The `Buffer.edits` value the language servers have been told about.
     /// A mismatch arms the `didChange` debounce -- deliberately a separate
@@ -115,6 +120,7 @@ pub const Document = struct {
         if (self.hl) |*h| h.deinit();
         self.spans.deinit(alloc);
         if (self.abs_path) |p| alloc.free(p);
+        if (self.lang_override) |l| alloc.free(l);
         if (self.backup_name) |n| alloc.free(n);
         if (self.pending_backup) |t| alloc.free(t);
         self.buf.deinit();

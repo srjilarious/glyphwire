@@ -243,6 +243,13 @@ pub const Outcome = union(enum) {
     /// `:themes` -- the theme picker. The themes are `zoe/ui.zig`'s, like
     /// `theme`'s.
     theme_picker,
+    /// `:syntax` (bare) -- the language picker. The languages are
+    /// `zoe/ui.zig`'s, like the themes.
+    syntax_picker,
+    /// `:setsyntax [name]`, `:syntax <name>`, `:set syntax=[name]` --
+    /// this buffer's language set by hand; null (or `auto`) goes back to
+    /// what the file's name says. Borrows `Editor.cmd_arg`.
+    set_syntax: ?[]const u8,
     /// `:recover` -- open every unsaved-change backup no buffer has.
     /// The backups are `zoe/ui.zig`'s (`zoe/backup.zig`).
     recover,
@@ -966,6 +973,8 @@ pub const Editor = struct {
             .commandPalette,
             .listExtensions,
             .selectTheme,
+            .selectSyntax,
+            .findInGroup,
             .toggleTree,
             .toggleHidden,
             .revealInTree,
@@ -3639,9 +3648,18 @@ pub const Editor = struct {
         if (eq(u8, name, "wsopen")) return .{ .ws_open = .{ .path = arg_opt, .force = false } };
         if (eq(u8, name, "wsopen!")) return .{ .ws_open = .{ .path = arg_opt, .force = true } };
         if (eq(u8, name, "set")) {
+            // The one option that is the host's: which language the
+            // buffer is in. Empty after the `=` goes back to auto.
+            if (setSyntaxValue(arg_opt)) |val| return .{ .set_syntax = if (val.len == 0) null else val };
             self.applySet(arg_opt);
             return .none;
         }
+        // `:syntax` alone is the picker, `:syntax <name>` sets it, and
+        // `:setsyntax` is the same set with a bare form for auto.
+        if (eq(u8, name, "syntax") or eq(u8, name, "syn")) {
+            return if (arg_opt) |a| .{ .set_syntax = a } else .syntax_picker;
+        }
+        if (eq(u8, name, "setsyntax")) return .{ .set_syntax = arg_opt };
         if (eq(u8, name, "w") or eq(u8, name, "write")) return .{ .write = arg_opt };
         if (eq(u8, name, "e") or eq(u8, name, "edit")) {
             // A *bare* `:e` re-reads this buffer from disk and throws
@@ -3699,6 +3717,18 @@ pub const Editor = struct {
         return .none;
     }
 
+    /// The value of a `:set syntax=<name>` argument (vim's `filetype=`
+    /// and `ft=` too), possibly empty; null for any other option.
+    fn setSyntaxValue(arg: ?[]const u8) ?[]const u8 {
+        const a = arg orelse return null;
+        const eq_at = std.mem.indexOfScalar(u8, a, '=') orelse return null;
+        const opt = std.mem.trim(u8, a[0..eq_at], " \t");
+        for ([_][]const u8{ "syntax", "filetype", "ft" }) |n| {
+            if (std.mem.eql(u8, opt, n)) return std.mem.trim(u8, a[eq_at + 1 ..], " \t");
+        }
+        return null;
+    }
+
     /// The options `:set` understands, all of them `name=value` with
     /// spaces around the `=` tolerated (`:set lineno = relative`):
     ///
@@ -3715,6 +3745,9 @@ pub const Editor = struct {
     /// An unknown option name or value leaves the setting as it was and
     /// reports the matching vim error. `zoe/ui.zig` pushes whatever
     /// changed to every open buffer, so `:set` reads as session-wide.
+    ///
+    /// `syntax=<name>` is the exception: it is this buffer's alone, and
+    /// handed to `zoe/ui.zig` as `Outcome.set_syntax` (`setSyntaxValue`).
     fn applySet(self: *Editor, arg: ?[]const u8) void {
         const a = arg orelse {
             self.setStatus("E518: Unknown option: {s}", .{""});

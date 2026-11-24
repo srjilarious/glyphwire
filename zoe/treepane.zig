@@ -552,9 +552,8 @@ pub fn retargetBuffers(self: *Ui, old_abs: []const u8, new_abs: []const u8) void
             slot.ed.setPath(moved) catch continue;
             self.invalidateAbs(slot);
             slot.doc.lsp_opened = false;
-            slot.ed.line_comment = self.lineCommentFor(slot.ed.path);
-            slot.ed.colon_block = self.colonBlockFor(slot.ed.path);
-            self.selectHighlightLanguage(slot, slot.ed.path);
+            // A language picked by hand moves with the file.
+            self.languageFollowsRename(slot);
             g.tabs_dirty = true;
         }
     }

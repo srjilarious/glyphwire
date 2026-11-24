@@ -41,18 +41,31 @@
 --     --   python            .py .pyi
 --     --   toml              .toml
 --     --   lua               .lua
---     --   bash              .sh .bash .zsh
+--     --   bash              .sh .bash .zsh, and the file names
+--     --                     .bashrc .bash_profile .bash_logout
+--     --                     .bash_aliases .profile .zshrc .zshenv
+--     --                     .zprofile PKGBUILD
 --     --   markdown          .md .markdown
 --     --   markdown_inline   (used via injections, no extensions)
+--     --
+--     -- `filenames` claims files by name rather than extension: globs
+--     -- (`*`, `?`, `[...]`, `**`) matched against the file's basename,
+--     -- or against its absolute path when the glob holds a `/`. Any
+--     -- entry's `filenames` are matched before every entry's
+--     -- `extensions`. An entry needs one or the other.
 --     --
 --     -- `comment` sets the line-comment marker Ctrl+/ toggles. The bundled
 --     -- languages have one already (`//` for zig and c, `#` for python,
 --     -- toml and bash, `--` for lua; none for json and markdown), and an
 --     -- entry without `comment` keeps its language's.
+--     --
+--     -- For a one-off file, `:syntax` (a picker) or `:setsyntax <name>`
+--     -- sets its language by hand and remembers it for that file.
 --     languages = {
 --         -- { name = "c",    extensions = { ".c", ".h", ".ino" } },
 --         -- { name = "toml", extensions = { ".toml", ".conf" } },
 --         -- { name = "bash", extensions = { ".envrc" }, comment = "#" },
+--         -- { name = "bash", filenames = { "*.conf", "**/profile.d/*" } },
 --     },
 --
 --     ---- Grammar search path -------------------------------------

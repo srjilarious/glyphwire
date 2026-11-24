@@ -412,7 +412,9 @@ fn readGrammarDirs(
 }
 
 /// `config.languages = { { name = "c", extensions = {".c", ".h"} }, ... }`
-/// prepended to the built-in defaults.
+/// prepended to the built-in defaults. An entry may give `filenames`
+/// (basename globs: `{ "*.conf", "PKGBUILD" }`) instead of or as well as
+/// `extensions`.
 fn readLangs(lua: *Lua, a: std.mem.Allocator) []const syntax.LangDef {
     if (lua.getField(-1, "languages") != .table) {
         lua.pop(1);
@@ -442,7 +444,7 @@ fn readLangs(lua: *Lua, a: std.mem.Allocator) []const syntax.LangDef {
         };
         lua.pop(1); // entry.name value
 
-        // entry.extensions (required, non-empty)
+        // entry.extensions (this or `filenames` is required)
         var exts: std.ArrayList([]const u8) = .empty;
         if (lua.getField(-1, "extensions") == .table) {
             const en = lua.rawLen(-1);
@@ -465,10 +467,15 @@ fn readLangs(lua: *Lua, a: std.mem.Allocator) []const syntax.LangDef {
         }
         lua.pop(1);
 
-        if (exts.items.len == 0) continue;
+        // entry.filenames (optional): basename globs, `PKGBUILD`, `*.conf`.
+        const filenames = conf.stringList(lua, a, "filenames") orelse &.{};
+
+        // One or the other: an entry that claims no file is a mistake.
+        if (exts.items.len == 0 and filenames.len == 0) continue;
         out.append(a, .{
             .name = name,
             .extensions = exts.toOwnedSlice(a) catch continue,
+            .filenames = filenames,
             .line_comment = comment,
         }) catch continue;
     }
