@@ -8,17 +8,20 @@
 //! - `pane_dim_unfocused_window`: every pane of a window
 //!   that has lost the OS keyboard focus, the focused one included.
 //! - `pane_dim_percent`: how far, as a percent of the way from each
-//!   colour to the theme's background (15 by default; 0 turns it off).
+//!   colour to the dim target (20 by default; 0 turns it off).
+//! - `pane_dim_toward`: the target, `"background"` (the default: the
+//!   pane's theme `bg`) or `"black"`.
 //!
 //! Both switches are on by default: the other panes are dimmed all the
 //! time, and the focused one too once the window loses focus. Both off,
 //! or a percent of 0, is no dimming at all.
 //!
-//! The renderer draws the theme's `bg` over the pane's rect at
+//! The renderer draws the target colour over the pane's rect at
 //! `percent` opacity, after everything the pane's context drew. That is
-//! the same as mixing every colour in the pane that far toward the
-//! background, images and the idle caret included, so it fades on light
-//! and dark themes alike rather than going darker. The dividers, the
+//! the same as mixing every colour in the pane that far toward it,
+//! images and the idle caret included. Toward the background a pane
+//! fades on light and dark themes alike; toward black it always goes
+//! darker, which on a light theme reads as greyer. The dividers, the
 //! focus highlight, the window scrollbar, the manager's raised overlay
 //! and the host's own modals are drawn after it, or apart from it, and
 //! stay at full colour.
@@ -27,24 +30,29 @@
 
 const std = @import("std");
 
+/// What a dimmed pane's colours move toward (`pane_dim_toward`).
+pub const Toward = enum { background, black };
+
 pub const Config = struct {
     /// `pane_dim_inactive`: dim every pane but the focused one.
     inactive: bool = true,
     /// `pane_dim_unfocused_window`: dim every pane, the focused one
     /// included, while the window doesn't have the keyboard.
     unfocused_window: bool = true,
-    /// `pane_dim_percent`: how far toward the theme background, already
-    /// clamped to `[percent_min, percent_max]`.
+    /// `pane_dim_percent`: how far toward `toward`, already clamped to
+    /// `[percent_min, percent_max]`.
     percent: f32 = percent_default,
+    /// `pane_dim_toward`: the pane's theme background, or black.
+    toward: Toward = .background,
 };
 
-pub const percent_default: f32 = 15;
+pub const percent_default: f32 = 20;
 pub const percent_min: f32 = 0;
 /// Past this a dimmed pane stops being readable, which is not what
 /// dimming is for.
 pub const percent_max: f32 = 90;
 
-/// The opacity of the background wash over one pane: 0 for none.
+/// The opacity of the dimming wash over one pane: 0 for none.
 /// `pane_focused` is whether this pane takes the session's input,
 /// `window_focused` whether the window it is drawn in has the OS
 /// keyboard focus.

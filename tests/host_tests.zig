@@ -506,7 +506,7 @@ pub fn fontEmojiDefaultsOnTest(_: std.Io, alloc: std.mem.Allocator) !void {
 // ─── pane_dim ─────────────────────────────────────────────────────────
 
 /// Dimming defaults to the panes you aren't typing in plus every pane of
-/// an unfocused window, 15% toward the background; each key overrides its own part, and a percent out of
+/// an unfocused window, 20% toward the background; each key overrides its own part, and a percent out of
 /// range is clamped.
 pub fn paneDimConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var arena_state = std.heap.ArenaAllocator.init(alloc);
@@ -517,12 +517,14 @@ pub fn paneDimConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     const none = parse(arena, alloc, "config = {}").pane_dim;
     try testz.expectTrue(none.inactive);
     try testz.expectTrue(none.unfocused_window);
-    try testz.expectEqual(none.percent, 15);
+    try testz.expectEqual(none.percent, 20);
+    try testz.expectTrue(none.toward == .background);
 
     const set = parse(arena, alloc,
         \\config = { pane_dim_inactive = true, pane_dim_unfocused_window = false,
-        \\  pane_dim_percent = 12.5 }
+        \\  pane_dim_percent = 12.5, pane_dim_toward = "black" }
     ).pane_dim;
+    try testz.expectTrue(set.toward == .black);
     try testz.expectTrue(set.inactive);
     try testz.expectFalse(set.unfocused_window);
     try testz.expectEqual(set.percent, 12.5);
@@ -531,6 +533,9 @@ pub fn paneDimConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(high.percent, hs.pane_dim.percent_max);
     const low = parse(arena, alloc, "config = { pane_dim_percent = -4 }").pane_dim;
     try testz.expectEqual(low.percent, hs.pane_dim.percent_min);
+
+    const bad = parse(arena, alloc, "config = { pane_dim_toward = \"grey\" }").pane_dim;
+    try testz.expectTrue(bad.toward == .background);
 }
 
 /// Which panes are washed, for each combination of the two switches, and

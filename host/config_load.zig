@@ -157,6 +157,13 @@ const Apply = struct {
         if (conf.boolean(lua, "pane_dim_unfocused_window")) |v| cfg.pane_dim.unfocused_window = v;
         if (conf.number(lua, f32, "pane_dim_percent", .{ .min = pane_dim.percent_min, .max = pane_dim.percent_max })) |v|
             cfg.pane_dim.percent = v;
+        if (conf.string(lua, "pane_dim_toward")) |v| {
+            if (std.meta.stringToEnum(pane_dim.Toward, v)) |t| {
+                cfg.pane_dim.toward = t;
+            } else {
+                conf.warn("pane_dim_toward '{s}' unknown (background, black); keeping '{t}'", .{ v, cfg.pane_dim.toward });
+            }
+        }
 
         if (conf.string(lua, "cursor_shape")) |v| {
             if (config.cursorShapeFromStr(v)) |shape| {

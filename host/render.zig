@@ -2063,8 +2063,8 @@ pub const Renderer = struct {
         overlays.drawProfilerHud(self, eng);
     }
 
-    /// Fades one pane toward its context's theme background
-    /// (`host/pane_dim.zig`): a `bg` wash over the pane's rect, after
+    /// Fades one pane toward its context's theme background, or black
+    /// (`host/pane_dim.zig`): a wash of that colour over the pane's rect, after
     /// everything its context drew. Per window: a window without the OS
     /// focus dims its own panes even while another of the host's windows
     /// has the keyboard. The raised overlay never comes here -- its rect
@@ -2072,11 +2072,15 @@ pub const Renderer = struct {
     fn dimPane(self: *Renderer, eng: *Engine, ctx: *const glyphwire.Context, focused: bool, pane_px: geometry.RectPx) void {
         const a = pane_dim.alpha(self.pane_dim, focused, self.app.view.os_focused);
         if (a <= 0) return;
+        const target: host_eng.Color = switch (self.pane_dim.toward) {
+            .background => overlays.themeColor(&ctx.theme, .bg),
+            .black => host_eng.Color.from(0, 0, 0, 255),
+        };
         clipTo(eng, pane_px);
         eng.renderer.begin(eng.projMat);
         eng.renderer.drawFilledRect(
             host_eng.RectF{ .l = pane_px.x, .t = pane_px.y, .r = pane_px.x + pane_px.w, .b = pane_px.y + pane_px.h },
-            fade(overlays.themeColor(&ctx.theme, .bg), a),
+            fade(target, a),
         );
         eng.renderer.end();
     }
