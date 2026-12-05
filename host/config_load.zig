@@ -10,6 +10,7 @@ const geometry = @import("geometry.zig");
 const key_repeat = @import("key_repeat.zig");
 const dividers = @import("dividers.zig");
 const pane_focus = @import("pane_focus.zig");
+const pane_dim = @import("pane_dim.zig");
 const pane_lines = @import("pane_lines.zig");
 
 const HostConfig = config.HostConfig;
@@ -151,6 +152,11 @@ const Apply = struct {
             cfg.pane_focus.glow_px = @round(v);
         if (conf.number(lua, f32, "pane_focus_glow_alpha", .{ .min = pane_lines.glow_alpha_min, .max = pane_lines.glow_alpha_max })) |v|
             cfg.pane_focus.glow_alpha = v;
+
+        if (conf.boolean(lua, "pane_dim_inactive")) |v| cfg.pane_dim.inactive = v;
+        if (conf.boolean(lua, "pane_dim_unfocused_window")) |v| cfg.pane_dim.unfocused_window = v;
+        if (conf.number(lua, f32, "pane_dim_percent", .{ .min = pane_dim.percent_min, .max = pane_dim.percent_max })) |v|
+            cfg.pane_dim.percent = v;
 
         if (conf.string(lua, "cursor_shape")) |v| {
             if (config.cursorShapeFromStr(v)) |shape| {

@@ -10,6 +10,7 @@ const config = @import("config.zig");
 const geometry = @import("geometry.zig");
 const dividers = @import("dividers.zig");
 const pane_lines = @import("pane_lines.zig");
+const pane_dim = @import("pane_dim.zig");
 const shadow_mod = @import("shadow.zig");
 const scroll = @import("scroll.zig");
 const selection = @import("selection.zig");
@@ -513,6 +514,10 @@ pub const Renderer = struct {
     /// insertion bar ignores it: a two-pixel line has to be solid to be
     /// seen at all.
     drop_target_opacity: f32 = 0.25,
+    /// When and how far a pane is faded toward its theme's background
+    /// (`host.conf.lua`'s `pane_dim_*`, `host/pane_dim.zig`). Set by
+    /// `main`.
+    pane_dim: pane_dim.Config = .{},
     /// The glyph for every pane-divider cell, worked out once per pane
     /// layout (`divider_cells_gen`) rather than every frame: the junction
     /// rule looks at each cell's neighbours.
@@ -1997,7 +2002,10 @@ pub const Renderer = struct {
                 if (server.session.isOverlayPane(e.key_ptr.*)) continue;
                 const ctx_handle = pane.top();
                 const ctx = server.session.contextPtr(ctx_handle) orelse continue;
-                self.drawOneContext(eng, ctx_handle, ctx, ctx_handle == focused_ctx, geometry.cellRectPx(pane.rect));
+                const focused = ctx_handle == focused_ctx;
+                const pane_px = geometry.cellRectPx(pane.rect);
+                self.drawOneContext(eng, ctx_handle, ctx, focused, pane_px);
+                self.dimPane(eng, ctx, focused, pane_px);
             }
             eng.viewport.unclip();
         }
@@ -2053,6 +2061,24 @@ pub const Renderer = struct {
         }
 
         overlays.drawProfilerHud(self, eng);
+    }
+
+    /// Fades one pane toward its context's theme background
+    /// (`host/pane_dim.zig`): a `bg` wash over the pane's rect, after
+    /// everything its context drew. Per window: a window without the OS
+    /// focus dims its own panes even while another of the host's windows
+    /// has the keyboard. The raised overlay never comes here -- its rect
+    /// is the whole window, and it is a modal over the panes.
+    fn dimPane(self: *Renderer, eng: *Engine, ctx: *const glyphwire.Context, focused: bool, pane_px: geometry.RectPx) void {
+        const a = pane_dim.alpha(self.pane_dim, focused, self.app.view.os_focused);
+        if (a <= 0) return;
+        clipTo(eng, pane_px);
+        eng.renderer.begin(eng.projMat);
+        eng.renderer.drawFilledRect(
+            host_eng.RectF{ .l = pane_px.x, .t = pane_px.y, .r = pane_px.x + pane_px.w, .b = pane_px.y + pane_px.h },
+            fade(overlays.themeColor(&ctx.theme, .bg), a),
+        );
+        eng.renderer.end();
     }
 
     /// Composites one pane's on-screen context. `focused` gates the caret:

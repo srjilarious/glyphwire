@@ -503,6 +503,68 @@ pub fn fontEmojiDefaultsOnTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectFalse(hs.config_load.parseSource(arena, alloc, "config = { font_emoji = false }").font.emoji);
 }
 
+// ─── pane_dim ─────────────────────────────────────────────────────────
+
+/// Dimming defaults to every pane of an unfocused window, 5% toward the
+/// background; each key overrides its own part, and a percent out of
+/// range is clamped.
+pub fn paneDimConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parse = hs.config_load.parseSource;
+
+    const none = parse(arena, alloc, "config = {}").pane_dim;
+    try testz.expectFalse(none.inactive);
+    try testz.expectTrue(none.unfocused_window);
+    try testz.expectEqual(none.percent, 5);
+
+    const set = parse(arena, alloc,
+        \\config = { pane_dim_inactive = true, pane_dim_unfocused_window = false,
+        \\  pane_dim_percent = 12.5 }
+    ).pane_dim;
+    try testz.expectTrue(set.inactive);
+    try testz.expectFalse(set.unfocused_window);
+    try testz.expectEqual(set.percent, 12.5);
+
+    const high = parse(arena, alloc, "config = { pane_dim_percent = 300 }").pane_dim;
+    try testz.expectEqual(high.percent, hs.pane_dim.percent_max);
+    const low = parse(arena, alloc, "config = { pane_dim_percent = -4 }").pane_dim;
+    try testz.expectEqual(low.percent, hs.pane_dim.percent_min);
+}
+
+/// Which panes are washed, for each combination of the two switches, and
+/// that a percent of 0 or both switches off is no dimming at all.
+pub fn paneDimAlphaTest(_: std.Io, _: std.mem.Allocator) !void {
+    const alpha = hs.pane_dim.alpha;
+    const pct: f32 = 10;
+
+    // The default: only a window without focus, and every pane in it.
+    const window: hs.pane_dim.Config = .{ .percent = pct };
+    try testz.expectEqual(alpha(window, true, true), 0);
+    try testz.expectEqual(alpha(window, false, true), 0);
+    try testz.expectEqual(alpha(window, true, false), 0.1);
+    try testz.expectEqual(alpha(window, false, false), 0.1);
+
+    // Inactive panes only: window focus doesn't matter.
+    const inactive: hs.pane_dim.Config = .{ .inactive = true, .unfocused_window = false, .percent = pct };
+    try testz.expectEqual(alpha(inactive, true, true), 0);
+    try testz.expectEqual(alpha(inactive, true, false), 0);
+    try testz.expectEqual(alpha(inactive, false, true), 0.1);
+    try testz.expectEqual(alpha(inactive, false, false), 0.1);
+
+    // Both: the focused pane joins the rest once the window loses focus.
+    const both: hs.pane_dim.Config = .{ .inactive = true, .percent = pct };
+    try testz.expectEqual(alpha(both, true, true), 0);
+    try testz.expectEqual(alpha(both, false, true), 0.1);
+    try testz.expectEqual(alpha(both, true, false), 0.1);
+
+    const off: hs.pane_dim.Config = .{ .unfocused_window = false };
+    try testz.expectEqual(alpha(off, false, false), 0);
+    const zero: hs.pane_dim.Config = .{ .inactive = true, .percent = 0 };
+    try testz.expectEqual(alpha(zero, false, false), 0);
+}
+
 // ─── pane_focus ───────────────────────────────────────────────────────
 
 /// The highlight defaults to a 1.5-second pulse between the two theme

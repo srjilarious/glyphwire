@@ -68,6 +68,11 @@ pub const RedrawSig = struct {
     caret_row: usize,
     caret_col: usize,
     caret_shape: CursorShape,
+    /// Whether this window has the OS keyboard focus. Pane dimming
+    /// (`pane_dim_unfocused_window`) follows each window's own, which
+    /// the caret's shape doesn't: that changes only when the keyboard
+    /// leaves the host's windows altogether.
+    os_focused: bool,
     /// `App.host_gen`: bumped by `App.invalidate` whenever a host-drawn
     /// overlay changes.
     host_gen: u64,
@@ -763,6 +768,7 @@ pub const App = struct {
             .caret_row = caret_row,
             .caret_col = caret_col,
             .caret_shape = caret_shape,
+            .os_focused = self.view.os_focused,
             .host_gen = self.host_gen,
         };
     }

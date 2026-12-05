@@ -170,6 +170,10 @@ raised over the window only while the palette or layout mode is open.
   pixel lines instead of box-drawing glyphs, and `pane_focus_glow`
   (`"outward"` or `"inward"`) adds a soft glow in the highlight colour
   along the focused pane's divider sides.
+- Panes can fade toward the theme background when you aren't typing in
+  them: by default every pane dims 5% while the window has lost focus;
+  `pane_dim_inactive`, `pane_dim_unfocused_window` and `pane_dim_percent`
+  in `host.conf.lua` choose which panes and how far.
 - The first pane starts where gmux was started, and a split starts in
   the directory of the shell in the pane it was split from.
 - `default_program = "gmux"` in `host.conf.lua` opens every window in

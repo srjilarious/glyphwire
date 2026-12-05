@@ -220,6 +220,17 @@
 --     pane_focus_glow_px = 6,
 --     pane_focus_glow_alpha = 0.55,
 --
+--     -- Pane dimming: a pane you aren't typing in is drawn faded toward
+--     -- its theme's background, pane_dim_percent of the way (clamped to
+--     -- 0..90; 0 is no dimming). pane_dim_inactive dims every pane but
+--     -- the focused one, all the time; pane_dim_unfocused_window dims
+--     -- every pane, the focused one too, while the window doesn't have
+--     -- the keyboard. Both false turns dimming off. Only the pane
+--     -- content fades: dividers and the focus highlight stay as they are.
+--     pane_dim_inactive = false,
+--     pane_dim_unfocused_window = true,
+--     pane_dim_percent = 5,
+--
 --     ---- Grid --------------------------------------------------------
 --
 --     -- Initial grid size in cells. The window opens this many cells

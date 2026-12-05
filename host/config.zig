@@ -9,6 +9,7 @@ const host_eng = @import("host_eng");
 const keybind = @import("keybind");
 const dividers = @import("dividers.zig");
 const pane_focus = @import("pane_focus.zig");
+const pane_dim = @import("pane_dim.zig");
 const pane_lines = @import("pane_lines.zig");
 
 // Font defaults. `host.conf.lua` (a global `config` table with
@@ -296,6 +297,10 @@ pub const HostConfig = struct {
     /// `pane_focus_pulse_color`, `pane_focus_pulse_seconds`,
     /// `pane_focus_glow`, `pane_focus_glow_px` and `pane_focus_glow_alpha`.
     pane_focus: pane_focus.Config = .{},
+    /// Which panes are drawn faded toward the theme background, and how
+    /// far: `pane_dim_inactive`, `pane_dim_unfocused_window` and
+    /// `pane_dim_percent` (`host/pane_dim.zig`).
+    pane_dim: pane_dim.Config = .{},
     /// `default_program`: the argv the root pane's gw-shell execs into
     /// (`gmux`, `{ "zoe", "notes.md" }`) when the command line forwards
     /// none. Empty -- the default -- is gw-shell's own interactive
