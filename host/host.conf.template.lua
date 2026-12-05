@@ -227,9 +227,9 @@
 --     -- every pane, the focused one too, while the window doesn't have
 --     -- the keyboard. Both false turns dimming off. Only the pane
 --     -- content fades: dividers and the focus highlight stay as they are.
---     pane_dim_inactive = false,
+--     pane_dim_inactive = true,
 --     pane_dim_unfocused_window = true,
---     pane_dim_percent = 10,
+--     pane_dim_percent = 15,
 --
 --     ---- Grid --------------------------------------------------------
 --

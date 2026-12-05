@@ -5,14 +5,14 @@
 //! faded, so the one that is stands out. `host.conf.lua` picks when:
 //!
 //! - `pane_dim_inactive`: every pane but the focused one, always.
-//! - `pane_dim_unfocused_window` (the default): every pane of a window
+//! - `pane_dim_unfocused_window`: every pane of a window
 //!   that has lost the OS keyboard focus, the focused one included.
 //! - `pane_dim_percent`: how far, as a percent of the way from each
-//!   colour to the theme's background (10 by default; 0 turns it off).
+//!   colour to the theme's background (15 by default; 0 turns it off).
 //!
-//! Both off, or a percent of 0, is no dimming at all. Both on dims the
-//! other panes all the time and the focused one too once the window
-//! loses focus.
+//! Both switches are on by default: the other panes are dimmed all the
+//! time, and the focused one too once the window loses focus. Both off,
+//! or a percent of 0, is no dimming at all.
 //!
 //! The renderer draws the theme's `bg` over the pane's rect at
 //! `percent` opacity, after everything the pane's context drew. That is
@@ -29,7 +29,7 @@ const std = @import("std");
 
 pub const Config = struct {
     /// `pane_dim_inactive`: dim every pane but the focused one.
-    inactive: bool = false,
+    inactive: bool = true,
     /// `pane_dim_unfocused_window`: dim every pane, the focused one
     /// included, while the window doesn't have the keyboard.
     unfocused_window: bool = true,
@@ -38,7 +38,7 @@ pub const Config = struct {
     percent: f32 = percent_default,
 };
 
-pub const percent_default: f32 = 10;
+pub const percent_default: f32 = 15;
 pub const percent_min: f32 = 0;
 /// Past this a dimmed pane stops being readable, which is not what
 /// dimming is for.

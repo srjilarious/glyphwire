@@ -171,7 +171,8 @@ raised over the window only while the palette or layout mode is open.
   (`"outward"` or `"inward"`) adds a soft glow in the highlight colour
   along the focused pane's divider sides.
 - Panes can fade toward the theme background when you aren't typing in
-  them: by default every pane dims 10% while the window has lost focus;
+  them: by default every pane but the focused one dims 15%, and the
+  focused one too while the window has lost focus;
   `pane_dim_inactive`, `pane_dim_unfocused_window` and `pane_dim_percent`
   in `host.conf.lua` choose which panes and how far.
 - The first pane starts where gmux was started, and a split starts in
