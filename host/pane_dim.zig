@@ -8,7 +8,7 @@
 //! - `pane_dim_unfocused_window` (the default): every pane of a window
 //!   that has lost the OS keyboard focus, the focused one included.
 //! - `pane_dim_percent`: how far, as a percent of the way from each
-//!   colour to the theme's background (5 by default; 0 turns it off).
+//!   colour to the theme's background (10 by default; 0 turns it off).
 //!
 //! Both off, or a percent of 0, is no dimming at all. Both on dims the
 //! other panes all the time and the focused one too once the window
@@ -38,7 +38,7 @@ pub const Config = struct {
     percent: f32 = percent_default,
 };
 
-pub const percent_default: f32 = 5;
+pub const percent_default: f32 = 10;
 pub const percent_min: f32 = 0;
 /// Past this a dimmed pane stops being readable, which is not what
 /// dimming is for.

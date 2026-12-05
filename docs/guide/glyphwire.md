@@ -215,7 +215,7 @@ Every option, grouped:
 | `pane_divider_line_px` | `1` | Thickness of `"line"` dividers in pixels (1 to 8) |
 | `pane_focus_highlight`, `pane_focus_color`, `pane_focus_pulse_color`, `pane_focus_pulse_seconds` | `"pulse"` | The focused pane's highlight on its dividers: `"none"`, `"solid"` or `"pulse"` |
 | `pane_focus_glow`, `pane_focus_glow_px`, `pane_focus_glow_alpha` | `"none"`, `6`, `0.55` | A soft glow in the highlight colour along the focused pane's divider sides: starting against the line and fading `"outward"` (away from the pane) or `"inward"` (over the pane's edge), with its reach in pixels (1 to 128) and its opacity against the line (0.05 to 1) |
-| `pane_dim_inactive`, `pane_dim_unfocused_window`, `pane_dim_percent` | `false`, `true`, `5` | Fade panes toward their theme's background by this percent (0 to 90): every pane but the focused one, and/or every pane while the window doesn't have the keyboard. Both `false` (or `0`) turns dimming off |
+| `pane_dim_inactive`, `pane_dim_unfocused_window`, `pane_dim_percent` | `false`, `true`, `10` | Fade panes toward their theme's background by this percent (0 to 90): every pane but the focused one, and/or every pane while the window doesn't have the keyboard. Both `false` (or `0`) turns dimming off |
 | `drop_target_opacity` | `0.25` | How strongly a drag's drop target is washed |
 | `grid_cols`, `grid_rows` | `120`, `50` | Starting size in cells |
 | `scrollback_rows` | `1000` | The shell's scrollback depth |

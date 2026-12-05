@@ -505,7 +505,7 @@ pub fn fontEmojiDefaultsOnTest(_: std.Io, alloc: std.mem.Allocator) !void {
 
 // ─── pane_dim ─────────────────────────────────────────────────────────
 
-/// Dimming defaults to every pane of an unfocused window, 5% toward the
+/// Dimming defaults to every pane of an unfocused window, 10% toward the
 /// background; each key overrides its own part, and a percent out of
 /// range is clamped.
 pub fn paneDimConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
@@ -517,7 +517,7 @@ pub fn paneDimConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     const none = parse(arena, alloc, "config = {}").pane_dim;
     try testz.expectFalse(none.inactive);
     try testz.expectTrue(none.unfocused_window);
-    try testz.expectEqual(none.percent, 5);
+    try testz.expectEqual(none.percent, 10);
 
     const set = parse(arena, alloc,
         \\config = { pane_dim_inactive = true, pane_dim_unfocused_window = false,
