@@ -182,3 +182,108 @@ pub const Follow = struct {
         return true;
     }
 };
+
+/// One strip's scrolling state, for a program that keeps its own `Span`
+/// type (anything with `start` and `end` strip columns): the laid-out
+/// spans, the window they show through, the scroll, and what was last
+/// pushed to the strip's layer. zoe keeps one per editor group,
+/// salacommander one per pane.
+///
+/// The program lays its tabs into `spans` and sets `total` itself (each
+/// draws different tabs), then calls `fit`; everything after that --
+/// hit-testing, the arrows, following the host's wheel scroll, telling
+/// the host the extent -- is here.
+pub fn Strip(comptime Span: type) type {
+    return struct {
+        const Self = @This();
+
+        /// Each tab's `[start, end)` in strip columns, as last laid out.
+        spans: std.ArrayList(Span) = .empty,
+        /// The strip's whole width in columns, separators included.
+        total: usize = 0,
+        win: Window = .{ .arrows = false, .left = 0, .cols = 0 },
+        /// The first strip column in view.
+        scroll: usize = 0,
+        follow: Follow = .{},
+        /// The `(extent, scroll)` last sent to the layer, so an unchanged
+        /// one isn't re-sent and a host-driven scroll isn't echoed back.
+        pushed: [2]usize = .{ std.math.maxInt(usize), 0 },
+
+        pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+            self.spans.deinit(alloc);
+        }
+
+        /// After a fresh layout: the window for a `cols`-wide pane, and the
+        /// scroll. The `active` tab is scrolled into view when it, the
+        /// number of tabs or either width changed; otherwise the strip
+        /// keeps the scroll an arrow or the wheel gave it.
+        pub fn fit(self: *Self, active: usize, cols: usize) void {
+            self.win = window(self.total, cols);
+            const n = self.spans.items.len;
+            if (self.follow.changed(active, n, self.total, cols) and active < n) {
+                const a = self.spans.items[active];
+                self.scroll = scrollToShow(a.start, a.end, self.win, self.scroll, self.total);
+            } else {
+                self.scroll = self.win.clamp(self.scroll, self.total);
+            }
+        }
+
+        /// What pane column `col` of the strip shows.
+        pub fn spotAt(self: *const Self, col: usize) Spot {
+            return self.win.at(self.scroll, col);
+        }
+
+        /// The strip column a drop on pane column `col` places a tab by.
+        /// An arrow counts as the visible edge next to it, so a drop there
+        /// lands at the first or last tab in view.
+        pub fn dropCol(self: *const Self, col: usize) usize {
+            return switch (self.spotAt(col)) {
+                .strip => |c| c,
+                .back => self.scroll,
+                .forward => self.scroll + self.win.cols,
+                .past => self.total,
+            };
+        }
+
+        /// A click on an arrow: the next tab hidden that way slides into
+        /// view. True when the scroll moved.
+        pub fn step(self: *Self, forward: bool) bool {
+            const next = if (forward)
+                stepForward(self.spans.items, self.scroll, self.win, self.total)
+            else
+                stepBack(self.spans.items, self.scroll);
+            if (next == self.scroll) return false;
+            self.scroll = next;
+            return true;
+        }
+
+        /// The host scrolled the strip's layer (the wheel) to `col`. True
+        /// when that is news, and the strip needs redrawing.
+        pub fn hostScrolled(self: *Self, col: usize) bool {
+            if (col == self.scroll) return false;
+            self.scroll = col;
+            self.pushed[1] = col;
+            return true;
+        }
+
+        /// Puts the strip back at its start (a group emptied and refilled).
+        pub fn reset(self: *Self) void {
+            self.scroll = 0;
+        }
+
+        /// Tells `layer` the strip's extent and scroll, when either moved
+        /// since the last call: the host's wheel range comes from these.
+        pub fn syncLayer(self: *Self, batch: *Batch, layer: glyphwire.LayerHandle) !void {
+            const now: [2]usize = .{ self.win.extent(self.total), self.scroll };
+            if (std.mem.eql(usize, &now, &self.pushed)) return;
+            if (now[0] != self.pushed[0]) try batch.setLayerContentExtent(layer, now[0], 1);
+            try batch.setLayerScrollOffset(layer, 0, self.scroll);
+            self.pushed = now;
+        }
+
+        /// `drawArrows` for this strip.
+        pub fn paintArrows(self: *const Self, batch: *Batch, layer: glyphwire.LayerHandle, row: usize, colors: ArrowColors) !void {
+            return drawArrows(batch, layer, row, self.win, self.scroll, self.total, colors);
+        }
+    };
+}

@@ -108,3 +108,24 @@ pub fn panelFramed(style: anytype, th: *const theme.Stored) @TypeOf(style) {
     s.frame_style = th.panelStyle();
     return s;
 }
+
+/// The title a program keeps on its context after `open`: `"<program>
+/// <detail>"`, re-sent only when it changes, so a program can call
+/// `set` on every frame (zoe after each key, salacommander after each
+/// directory change) without a message per call.
+pub const Title = struct {
+    buf: [glyphwire.Context.max_title_len]u8 = undefined,
+    len: usize = 0,
+
+    /// Sends `"<program> <detail>"` (cut to the longest title the server
+    /// takes) unless it is what was last sent. A failed send is forgotten,
+    /// so the next call tries again.
+    pub fn set(self: *Title, client: *glyphwire.Client, program: []const u8, detail: []const u8) void {
+        var next: [glyphwire.Context.max_title_len]u8 = undefined;
+        const title = std.fmt.bufPrint(&next, "{s} {s}", .{ program, detail }) catch program;
+        if (std.mem.eql(u8, title, self.buf[0..self.len])) return;
+        client.setContextTitle(title) catch return;
+        @memcpy(self.buf[0..title.len], title);
+        self.len = title.len;
+    }
+};

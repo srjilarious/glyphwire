@@ -8,10 +8,15 @@
 //! the shell's. The `~` helpers are pure -- the caller looks `$HOME` up
 //! and passes it in.
 //!
+//! `displayPath` is the `~` form cut to a width from the left, for a
+//! title or a pane header that has to fit (salacommander).
+//!
 //! `absolute` / `absoluteBuf` make a typed path absolute against the
 //! process cwd (gw-grep, gw-read, gwmd, zoe).
 
 const std = @import("std");
+const glyphwire = @import("glyphwire");
+const lineedit = @import("lineedit.zig");
 
 /// `path` made absolute against the cwd and normalized (`..`, `.`, a
 /// trailing `/`), owned by `alloc`.
@@ -72,4 +77,33 @@ pub fn expandHome(path: []const u8, home: ?[]const u8, buf: []u8) []const u8 {
     @memcpy(buf[0..h.len], h);
     @memcpy(buf[h.len .. h.len + rest.len], rest);
     return buf[0 .. h.len + rest.len];
+}
+
+/// `path` with `home` shown as `~`, cut from the left with a leading `…`
+/// when wider than `max_cols` cells (0: never cut). Borrows `buf`, which
+/// a path of up to `max_path_bytes` plus the `~` and `…` always fits.
+pub fn displayPath(buf: []u8, path: []const u8, home: ?[]const u8, max_cols: usize) []const u8 {
+    var tilde_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+    const shown = collapseHome(path, home, &tilde_buf);
+    if (max_cols == 0 or glyphwire.stringWidth(shown) <= max_cols) return copyOut(buf, shown);
+    // Drop whole codepoints from the front until the rest fits after a
+    // one-cell `…`.
+    var start: usize = 0;
+    while (start < shown.len and glyphwire.stringWidth(shown[start..]) + 1 > max_cols) {
+        start = lineedit.nextBoundary(shown, start);
+    }
+    const tail = shown[start..];
+    const ellipsis = "\u{2026}";
+    if (ellipsis.len + tail.len > buf.len) return copyOut(buf, tail);
+    @memcpy(buf[0..ellipsis.len], ellipsis);
+    @memcpy(buf[ellipsis.len .. ellipsis.len + tail.len], tail);
+    return buf[0 .. ellipsis.len + tail.len];
+}
+
+/// `text` copied into `buf` (as much as fits), so `displayPath` never
+/// returns a slice of its own stack.
+fn copyOut(buf: []u8, text: []const u8) []const u8 {
+    const n = @min(text.len, buf.len);
+    @memcpy(buf[0..n], text[0..n]);
+    return buf[0..n];
 }

@@ -105,110 +105,11 @@ const lsfmt = @import("applib").format;
 const lsentries = @import("applib").entries;
 const gridlayout = @import("applib").gridlayout;
 const fullscreen = @import("applib").fullscreen;
-
-// Every colour is a theme role the host resolves against this context's
-// theme -- the window's, or `salacommander.conf.lua`'s `theme` -- so the
-// names below just say which role each part of the screen is.
-const role = Color.role;
-
-const bg_pane = role(.bg);
-/// Every other listing row, a shade up from `bg_pane` so a wide pane's
-/// name and size columns stay on one line for the eye. Kept below the
-/// header/footer shade: a stripe shouldn't read as chrome.
-const bg_row_alt = role(.table_alt_row_bg);
-const bg_header = role(.table_header_bg);
-const bg_footer = role(.status_bg);
-const bg_title_active = role(.title_bg);
-const bg_title_inactive = role(.title_inactive_bg);
-/// A pane's tab strip, and its tabs that aren't shown (zoe's roles).
-const bg_tab_bar = role(.tab_bar_bg);
-const bg_tab = role(.tab_bg);
-const bg_cursor = role(.list_cursor_bg);
-const bg_cursor_inactive = role(.list_cursor_inactive_bg);
-const fg_cursor = role(.list_cursor_fg);
-const fg_cursor_inactive = role(.list_cursor_inactive_fg);
-const bg_bar = role(.keybar_bg);
-/// The Ctrl+` shell panel: darker than a pane, so it reads as a terminal
-/// dropped over the file manager rather than as part of it.
-const bg_shell = role(.shell_bg);
-const bg_bar_label = role(.keybar_label_bg);
-const bg_dialog = role(.dialog_bg);
-const bg_dialog_title = role(.dialog_title_bg);
-const bg_dialog_danger = role(.danger_bg);
-const bg_input = role(.input_bg);
-const bg_button_focus = role(.button_focus_bg);
-const bg_button = role(.button_bg);
-
-const fg_title_active = role(.title_fg);
-const fg_title_inactive = role(.title_inactive_fg);
-const fg_header = role(.table_header);
-const fg_file = role(.file);
-const fg_dir = role(.dir);
-const fg_link = role(.symlink);
-const fg_exec = role(.exec);
-const fg_other = role(.special);
-const fg_marked = role(.marked);
-const fg_detail = role(.fg_dim);
-const fg_footer = role(.status_fg);
-const fg_bar_key = role(.keybar_key);
-const fg_bar_label = role(.keybar_label);
-const fg_message = role(.message);
-const fg_dialog = role(.dialog_fg);
-/// The Alt+D field's dim hint: gw-shell's autosuggestion colour.
-const fg_hint = role(.suggestion);
-// The Alt+D field's Tab dropdown, in zoe's `:` line path menu colours.
-const bg_menu = role(.popup_bg);
-const bg_menu_selected = role(.popup_selected_bg);
-const fg_menu = role(.popup_label);
-const fg_menu_dir = role(.popup_kind);
-// The operations pane: a job's progress bar, and its state in words.
-// The accent rather than a button colour: the selected row's highlight
-// is `button_focus_bg`, and a bar on it would vanish. A paused job's bar
-// is the warning colour.
-const bg_progress = role(.accent);
-const bg_progress_paused = role(.diag_warning);
-const bg_progress_empty = role(.input_bg);
-const fg_ok = role(.success);
-const fg_error = role(.message_error);
-const fg_warn = role(.diag_warning);
-const path_menu_max_rows = 10;
-const path_menu_max_cols = 48;
-
-// The F3 finder popup (`applib/finderpopup.zig`, zoe's Ctrl+P): the
-// panes' text colours, directories in their blue, and wider than zoe's --
-// a file manager's search is rooted wherever the pane happens to be, so
-// its paths run longer.
-const finder_style: finderpopup.Style = .{
-    .selected_bg = bg_cursor,
-    .selected_fg = fg_cursor,
-    .text_fg = fg_file,
-    .dim_fg = fg_detail,
-    .dir_fg = fg_dir,
-    .empty_text = "Nothing matches",
-    .max_cols = 100,
-    .max_rows = 20,
-};
-
-/// Alt+Down's directory history: the palette's list widget, dropped
-/// over the active pane, as wide as the finder may be since what it
-/// lists is paths.
-const history_style: palette_mod.Style = blk: {
-    var s = palette_style;
-    s.empty_text = "No other directories this session";
-    s.max_cols = finder_style.max_cols;
-    break :blk s;
-};
-
-/// The Ctrl+Shift+P command palette (`applib/palette.zig`): the finder's
-/// colours, in the palette's own top-anchored shape.
-const palette_style: palette_mod.Style = blk: {
-    var s = palette_mod.default_style;
-    s.selected_bg = finder_style.selected_bg;
-    s.selected_fg = finder_style.selected_fg;
-    s.text_fg = finder_style.text_fg;
-    s.dim_fg = finder_style.dim_fg;
-    break :blk s;
-};
+const style = @import("style.zig");
+const launch = @import("launch.zig");
+const Landing = launch.Landing;
+const fieldview = @import("fieldview.zig");
+const homepath = @import("applib").homepath;
 
 /// Rows every pane spends on chrome: title, column header, footer. A
 /// pane with two or more tabs spends one more, on its tab strip above
@@ -223,29 +124,6 @@ const date_w = 16;
 /// The longest type-to-find prefix. Well past the point where a listing
 /// has one match left.
 const find_max = 64;
-
-/// A pane's directory being edited where it's shown: which side, and the
-/// field holding it.
-const PathEdit = struct {
-    pane: usize,
-    line: LineEdit,
-    /// The byte the field was last drawn from -- it scrolls with the
-    /// caret on a path wider than the pane -- so a click in the row can
-    /// be turned back into an offset in the text.
-    view_start: usize = 0,
-    /// The dim text after the caret that Right or End takes, while the
-    /// caret is at the end and no dropdown is open (`pathfield.zig`).
-    /// Owned.
-    hint: ?[]u8 = null,
-    /// Tab's dropdown under the field, while one is open.
-    menu: ?pathcomplete.Menu = null,
-
-    fn deinit(self: *PathEdit, alloc: std.mem.Allocator) void {
-        self.line.deinit(alloc);
-        if (self.hint) |h| alloc.free(h);
-        if (self.menu) |*m| m.deinit();
-    }
-};
 
 /// F2: the entry under the cursor being renamed where it's listed.
 const NameEdit = struct {
@@ -326,45 +204,6 @@ const Drag = struct {
     target: ?drag_mod.Target = null,
 };
 
-/// A program `runInSessionAs` started that hasn't been reaped yet. It
-/// runs in a context of its own while this one goes on handling events;
-/// `reapLaunched` picks its exit up on a later turn of the loop.
-const Launched = struct {
-    pid: std.posix.pid_t,
-    /// What the bar calls it. Owned.
-    name: []u8,
-    /// sudoedit's stderr, read for the bar once it exits. Owned: closed
-    /// with the entry.
-    complaint: ?sudo.Complaint,
-    /// Where to put the cursor once it exits. `land.path` is owned.
-    land: ?Landing,
-
-    fn deinit(self: Launched, alloc: std.mem.Allocator, io: std.Io) void {
-        alloc.free(self.name);
-        if (self.complaint) |c| c.close(io);
-        if (self.land) |l| alloc.free(l.path);
-    }
-};
-
-/// Shift+F4's new file, which only exists once the editor has saved it:
-/// when the editor exits, pane `pane` lands on `path` if it never left
-/// the directory it was showing. One that went elsewhere -- even back
-/// again -- has a cursor the user put there since, and keeps it.
-const Landing = struct {
-    pane: usize,
-    path: []const u8,
-    /// The pane's `visits` when the editor started.
-    visits: u64,
-    /// The side's `Ui.shown_serial` then: a different tab shown since
-    /// counts as having gone elsewhere, even one on the same directory.
-    serial: u64,
-};
-
-/// How long the loop waits for an event while a launched program is
-/// still running, so one that exits with nothing else happening is
-/// still noticed (and the panes reread) without a keystroke.
-const reap_poll_ms = 250;
-
 /// How often the bar's progress, and the operations pane when it's up,
 /// are redrawn while background jobs run. A finished job or a question
 /// wakes the loop at once (`opqueue.Waker`); this is only the progress.
@@ -378,21 +217,6 @@ const ops_pane_max_jobs = 8;
 /// How often a drag held over a pane's header or footer row scrolls it
 /// a row.
 const autoscroll_ms = 60;
-
-/// `pid`'s exit status if it has exited (and is now reaped), null while
-/// it's still running. Never waits. A pid waitpid no longer knows
-/// (ECHILD) counts as gone, with nothing to say about how. See
-/// `Ui.reapLaunched`.
-pub fn pollExit(pid: std.posix.pid_t) ?std.process.Child.Term {
-    var status: c_int = 0;
-    const r = std.c.waitpid(pid, &status, std.c.W.NOHANG);
-    if (r == 0) return null;
-    if (r < 0) return .{ .unknown = 0 };
-    const st: u32 = @bitCast(status);
-    if (std.c.W.IFEXITED(st)) return .{ .exited = std.c.W.EXITSTATUS(st) };
-    if (std.c.W.IFSIGNALED(st)) return .{ .signal = std.c.W.TERMSIG(st) };
-    return .{ .unknown = st };
-}
 
 pub const Ui = struct {
     alloc: std.mem.Allocator,
@@ -468,7 +292,7 @@ pub const Ui = struct {
     /// Alt+D: a pane's title row turned into a text field. While one is
     /// open its pane draws the field instead of its directory, and keys
     /// go there rather than through the keymap.
-    path_edit: ?PathEdit = null,
+    path_edit: ?pathfield.Field = null,
     /// F2: an entry's name turned into a text field, in the name column
     /// of its row. Keys go there, as for `path_edit`; the two are never
     /// open at once.
@@ -498,11 +322,9 @@ pub const Ui = struct {
     /// A transient bar message; cleared on the next key.
     message: ?[]u8 = null,
     pane_dirty: [2]PaneDirty = .{ .full, .full },
-    /// The context title last sent (`syncTitle`): `salacommander` and the
-    /// active pane's directory, which glyphwire-host shows in the window
-    /// title.
-    title_buf: [glyphwire.Context.max_title_len]u8 = undefined,
-    title_len: usize = 0,
+    /// The context title: `salacommander` and the active pane's
+    /// directory, which glyphwire-host shows in the window title.
+    title: fullscreen.Title = .{},
     /// The cursor row and scroll position each pane's layer was last
     /// drawn with. A `.rows` repaint diffs against these to know which
     /// two rows to redraw, and falls back to a full one when `top` has
@@ -513,13 +335,9 @@ pub const Ui = struct {
     /// The last `content_extent`/offset sent per pane, so an unchanged one
     /// isn't re-sent (and a host-driven scroll isn't echoed back).
     pushed_scroll: [2][2]usize = .{ .{ std.math.maxInt(usize), 0 }, .{ std.math.maxInt(usize), 0 } },
-    /// Each strip's sideways scroll, in strip columns.
-    strip_scroll: [2]usize = .{ 0, 0 },
-    /// What each strip last scrolled its shown tab into view for: an
-    /// arrow or the wheel can scroll it away until that changes.
-    strip_follow: [2]tabstrip.Follow = .{ .{}, .{} },
-    /// The `(extent, scroll)` last pushed to each strip's layer.
-    pushed_strip: [2][2]usize = .{ .{ std.math.maxInt(usize), 0 }, .{ std.math.maxInt(usize), 0 } },
+    /// Each side's tab strip: its spans as last laid out, its sideways
+    /// scroll, and what was last pushed to its layer.
+    strips: [2]tabs_mod.Strip = .{ .{}, .{} },
     /// The row the last plain left click landed on, or null after a click
     /// that must not start a double (a Ctrl+click or right-click mark).
     /// The host counts the clicks (`MouseButtonEvent.clicks`); this only
@@ -543,7 +361,7 @@ pub const Ui = struct {
     profile: bool = false,
     /// Programs started from here (an `open_actions` reader, the F4
     /// editor) that are still running. Quitting leaves them be.
-    launched: std.ArrayList(Launched) = .empty,
+    launcher: launch.Launcher,
     /// Every copy, move, trash and delete, run in the background
     /// (`opqueue.zig`). Wakes the loop through `listener` when a job
     /// finishes or has a question.
@@ -633,7 +451,7 @@ pub const Ui = struct {
             .title = "salacommander",
             .theme = opts.theme,
             .keep_theme = true,
-            .root_background = bg_pane,
+            .root_background = style.bg_pane,
         });
         errdefer opened.close(client);
         const context = opened.grant.context;
@@ -658,11 +476,11 @@ pub const Ui = struct {
         // F3's popup, over the panes and the panel (it can't be opened
         // while the panel has the keyboard, but the panel stays drawn
         // underneath). Placed per frame by `Popup.render`.
-        var finder = try finderpopup.Popup.init(alloc, client, fullscreen.panelFramed(finder_style, &self.th));
+        var finder = try finderpopup.Popup.init(alloc, client, fullscreen.panelFramed(style.finder_style, &self.th));
         errdefer finder.deinit();
-        var palette = try palette_mod.Popup.init(alloc, client, fullscreen.panelFramed(palette_style, &self.th));
+        var palette = try palette_mod.Popup.init(alloc, client, fullscreen.panelFramed(style.palette_style, &self.th));
         errdefer palette.deinit();
-        var history_popup = try palette_mod.Popup.init(alloc, client, fullscreen.panelFramed(history_style, &self.th));
+        var history_popup = try palette_mod.Popup.init(alloc, client, fullscreen.panelFramed(style.history_style, &self.th));
         errdefer history_popup.deinit();
         // The path field's dropdown, over the panes like the popups.
         const path_menu_layer = try client.createLayer(10, 1, 0);
@@ -677,23 +495,23 @@ pub const Ui = struct {
         const dialog_layer = try client.createLayer(10, 5, 0);
 
         for ([_]glyphwire.LayerHandle{ left_layer, right_layer }) |l| {
-            try client.setLayerBackground(l, bg_pane);
+            try client.setLayerBackground(l, style.bg_pane);
             try client.setLayerScrollMode(l, .client);
             try client.setLayerScrollbars(l, true, false);
         }
         for ([_]glyphwire.LayerHandle{ left_strip, right_strip }) |l| {
-            try client.setLayerBackground(l, bg_tab_bar);
+            try client.setLayerBackground(l, style.bg_tab_bar);
             // Scrolls sideways with no bar of its own, like zoe's strip:
             // the extent alone makes the host route the wheel to it.
             try client.setLayerScrollMode(l, .client);
             try client.setLayerScrollbars(l, false, false);
             try client.setLayerVisible(l, false);
         }
-        try client.setLayerBackground(bar_layer, bg_bar);
+        try client.setLayerBackground(bar_layer, style.bg_bar);
         // Opaque, and darker than the panes: the shell's own writes leave
         // the cells they don't touch transparent, and a prompt with a
         // file listing showing through it is unreadable.
-        try client.setLayerBackground(shell_layer, bg_shell);
+        try client.setLayerBackground(shell_layer, style.bg_shell);
         // A bar down its right edge for the shell's scrollback, so a
         // command that printed more than the panel holds can be scrolled
         // back to with the wheel or the thumb.
@@ -704,18 +522,18 @@ pub const Ui = struct {
         // user wants to copy -- and `gw-shell --embed` has no use for the
         // press. See `core.Layer.mouse_select`.
         try client.setLayerMouseSelect(shell_layer, true);
-        try client.setLayerBackground(dialog_layer, bg_dialog);
+        try client.setLayerBackground(dialog_layer, style.bg_dialog);
         // Host-drawn, so it follows the dialog as it's resized for each
         // question and hides with it.
         try client.setLayerShadow(dialog_layer, glyphwire.Shadow.dialog);
         try client.setLayerVisible(dialog_layer, false);
-        try client.setLayerBackground(path_menu_layer, bg_menu);
+        try client.setLayerBackground(path_menu_layer, style.bg_menu);
         try client.setLayerShadow(path_menu_layer, glyphwire.Shadow.dialog);
         try client.setLayerVisible(path_menu_layer, false);
-        try client.setLayerBackground(drag_layer, bg_dialog);
+        try client.setLayerBackground(drag_layer, style.bg_dialog);
         try client.setLayerShadow(drag_layer, glyphwire.Shadow.dialog);
         try client.setLayerVisible(drag_layer, false);
-        try client.setLayerBackground(ops_layer, bg_dialog);
+        try client.setLayerBackground(ops_layer, style.bg_dialog);
         try client.setLayerShadow(ops_layer, glyphwire.Shadow.dialog);
         try client.setLayerVisible(ops_layer, false);
 
@@ -738,6 +556,7 @@ pub const Ui = struct {
             .drag_layer = drag_layer,
             .ops_layer = ops_layer,
             .ops = .init(io, alloc, .{ .ctx = listener, .wakeFn = wakeListener }),
+            .launcher = .init(alloc, io),
             .finder = finder,
             .palette = palette,
             .history_popup = history_popup,
@@ -799,14 +618,14 @@ pub const Ui = struct {
             for (set.others.items) |*p| p.deinit();
             set.deinit(alloc);
         }
+        for (&self.strips) |*s| s.deinit(alloc);
         self.keymap.deinit(alloc);
         self.menu_keymap.deinit(alloc);
         self.cfg.deinit(alloc);
         if (self.message) |m| alloc.free(m);
         // Anything still running keeps its own context and outlives us;
         // only the bookkeeping goes.
-        for (self.launched.items) |l| l.deinit(alloc, self.io);
-        self.launched.deinit(alloc);
+        self.launcher.deinit();
         self.client.destroyContext(self.context) catch {};
         alloc.destroy(self);
     }
@@ -847,8 +666,8 @@ pub const Ui = struct {
                 .{ .duration = .{ .raw = .fromMilliseconds(autoscroll_ms), .clock = .awake } }
             else if (ops_busy)
                 .{ .duration = .{ .raw = .fromMilliseconds(ops_beat_ms), .clock = .awake } }
-            else if (self.launched.items.len > 0)
-                .{ .duration = .{ .raw = .fromMilliseconds(reap_poll_ms), .clock = .awake } }
+            else if (!self.launcher.isEmpty())
+                .{ .duration = .{ .raw = .fromMilliseconds(launch.poll_ms), .clock = .awake } }
             else
                 .none;
             var batch = self.listener.batch(timeout);
@@ -879,10 +698,7 @@ pub const Ui = struct {
                 if (self.finder.scrolled(so) or self.palette.scrolled(so) or self.history_popup.scrolled(so)) return;
                 // A wheel over a tab strip slides it; the shown tab stays.
                 for (self.strip_layers, 0..) |l, i| {
-                    if (so.layer != l or so.col == self.strip_scroll[i]) continue;
-                    self.strip_scroll[i] = so.col;
-                    self.pushed_strip[i][1] = so.col;
-                    self.markDirty(i, .full);
+                    if (so.layer == l and self.strips[i].hostScrolled(so.col)) self.markDirty(i, .full);
                 }
                 for (self.pane_layers, 0..) |l, i| {
                     if (so.layer != l) continue;
@@ -930,9 +746,8 @@ pub const Ui = struct {
             } else if (self.finder.isOpen()) {
                 try self.finder.text(t.text);
             } else if (self.path_edit) |*e| {
-                _ = try e.line.insert(self.alloc, t.text);
+                try e.insert(self.fieldEnv(e.pane), t.text);
                 self.markDirty(e.pane, .full);
-                try self.pathFieldChanged();
             } else if (self.name_edit) |*e| {
                 _ = try e.line.insert(self.alloc, t.text);
                 self.markDirty(e.pane, .full);
@@ -952,9 +767,9 @@ pub const Ui = struct {
     /// a nine-patch picked by name and has to be swapped.
     fn themeChanged(self: *Ui) !void {
         self.th = try self.client.getTheme();
-        try self.finder.setStyle(fullscreen.panelFramed(finder_style, &self.th));
-        try self.palette.setStyle(fullscreen.panelFramed(palette_style, &self.th));
-        try self.history_popup.setStyle(fullscreen.panelFramed(history_style, &self.th));
+        try self.finder.setStyle(fullscreen.panelFramed(style.finder_style, &self.th));
+        try self.palette.setStyle(fullscreen.panelFramed(style.palette_style, &self.th));
+        try self.history_popup.setStyle(fullscreen.panelFramed(style.history_style, &self.th));
         self.shell.setFrameStyle(self.th.panelStyle());
     }
 
@@ -1163,8 +978,9 @@ pub const Ui = struct {
                 // Tabs and all: each side's strip goes with its pane.
                 std.mem.swap(Pane, &self.panes[0], &self.panes[1]);
                 std.mem.swap(tabs_mod.TabSet(Pane), &self.tab_sets[0], &self.tab_sets[1]);
-                std.mem.swap(usize, &self.strip_scroll[0], &self.strip_scroll[1]);
-                std.mem.swap(tabstrip.Follow, &self.strip_follow[0], &self.strip_follow[1]);
+                std.mem.swap(tabs_mod.Strip, &self.strips[0], &self.strips[1]);
+                // What was pushed belongs to the layer, which stays put.
+                std.mem.swap([2]usize, &self.strips[0].pushed, &self.strips[1].pushed);
                 self.shown_serial[0] += 1;
                 self.shown_serial[1] += 1;
                 self.pane_dirty = .{ .full, .full };
@@ -1385,27 +1201,30 @@ pub const Ui = struct {
         self.markDirty(i, .full);
     }
 
-    /// Pane `i`'s strip laid out, in a slice the caller frees, with its
-    /// total width and where it shows in the pane (`tabstrip.window`).
-    fn stripLayout(self: *Ui, i: usize) !struct { spans: []tabs_mod.Span, total: usize, win: tabstrip.Window } {
+    /// Pane `i`'s tab labels, in tab order. Borrows from the panes; the
+    /// slice is the caller's to free.
+    fn stripLabels(self: *Ui, i: usize) ![][]const u8 {
         const set = &self.tab_sets[i];
-        const n = set.count();
-        const labels = try self.alloc.alloc([]const u8, n);
-        defer self.alloc.free(labels);
+        const labels = try self.alloc.alloc([]const u8, set.count());
         for (labels, 0..) |*l, k| l.* = tabs_mod.labelFor(set.at(&self.panes[i], k).path);
-        const spans = try self.alloc.alloc(tabs_mod.Span, n);
-        const total = tabs_mod.layout(labels, spans);
-        return .{ .spans = spans, .total = total, .win = tabstrip.window(total, self.paneWidth(i)) };
+        return labels;
+    }
+
+    /// Lays pane `i`'s strip out afresh, keeping its scroll.
+    fn layoutStrip(self: *Ui, i: usize) !void {
+        const labels = try self.stripLabels(i);
+        defer self.alloc.free(labels);
+        try tabs_mod.layoutStrip(self.alloc, &self.strips[i], labels, self.paneWidth(i));
     }
 
     /// What is under pane-local column `col` of pane `i`'s strip, and
     /// the tab there if it's on one.
     fn stripSpotAt(self: *Ui, i: usize, col: usize) !struct { spot: tabstrip.Spot, tab: ?usize } {
-        const l = try self.stripLayout(i);
-        defer self.alloc.free(l.spans);
-        const spot = l.win.at(self.strip_scroll[i], col);
+        try self.layoutStrip(i);
+        const strip = &self.strips[i];
+        const spot = strip.spotAt(col);
         const tab = switch (spot) {
-            .strip => |c| tabs_mod.hit(l.spans, c),
+            .strip => |c| tabs_mod.hit(strip.spans.items, c),
             .back, .forward, .past => null,
         };
         return .{ .spot = spot, .tab = tab };
@@ -1414,75 +1233,28 @@ pub const Ui = struct {
     /// A click on one of pane `i`'s strip arrows: the next tab hidden
     /// that way slides into view. The shown tab stays shown.
     fn stepStrip(self: *Ui, i: usize, forward: bool) !void {
-        const l = try self.stripLayout(i);
-        defer self.alloc.free(l.spans);
-        const scroll = self.strip_scroll[i];
-        const next = if (forward)
-            tabstrip.stepForward(l.spans, scroll, l.win, l.total)
-        else
-            tabstrip.stepBack(l.spans, scroll);
-        if (next == scroll) return;
-        self.strip_scroll[i] = next;
-        self.markDirty(i, .full);
+        try self.layoutStrip(i);
+        if (self.strips[i].step(forward)) self.markDirty(i, .full);
     }
 
-    /// Pane `i`'s strip, on its own layer over the pane's top row. The
-    /// shown tab wears the title's colours, so it reads as one piece with
-    /// the path under it; the rest sit a shade down. A tab slid partly
-    /// off the left edge shows as `…`. While the strip overflows the pane
-    /// it scrolls between two arrows (`applib.tabstrip`), and it keeps
-    /// the scroll an arrow or the wheel gave it until the shown tab or
-    /// the strip changes.
+    /// Pane `i`'s strip, on its own layer over the pane's top row
+    /// (`tabs.drawStrip`). While the strip overflows the pane it scrolls
+    /// between two arrows (`applib.tabstrip`), and it keeps the scroll an
+    /// arrow or the wheel gave it until the shown tab or the strip
+    /// changes.
     fn writeStrip(self: *Ui, b: *Batch, i: usize) !void {
         const layer = self.strip_layers[i];
         const w = self.paneWidth(i);
-        const set = &self.tab_sets[i];
-        const l = try self.stripLayout(i);
-        defer self.alloc.free(l.spans);
-        const win = l.win;
-
-        if (self.strip_follow[i].changed(set.active, l.spans.len, l.total, w)) {
-            const a = l.spans[set.active];
-            self.strip_scroll[i] = tabstrip.scrollToShow(a.start, a.end, win, self.strip_scroll[i], l.total);
-        } else {
-            self.strip_scroll[i] = win.clamp(self.strip_scroll[i], l.total);
-        }
-        const scroll = self.strip_scroll[i];
+        const labels = try self.stripLabels(i);
+        defer self.alloc.free(labels);
+        const strip = &self.strips[i];
+        try tabs_mod.layoutStrip(self.alloc, strip, labels, w);
+        strip.fit(self.tab_sets[i].active, w);
 
         try b.setLayerSize(layer, w, 1);
         try b.setLayerCellPosition(layer, self.pane_bounds[i].row, self.paneCol(i));
-        const pushed = [2]usize{ win.extent(l.total), scroll };
-        if (pushed[0] != self.pushed_strip[i][0]) try b.setLayerContentExtent(layer, pushed[0], 1);
-        if (!std.mem.eql(usize, &pushed, &self.pushed_strip[i])) try b.setLayerScrollOffset(layer, 0, scroll);
-        self.pushed_strip[i] = pushed;
-
-        try b.clear(.{ .layer = layer, .row = 0, .rows = 1, .bg = bg_tab_bar });
-        const lit = i == self.active;
-        // Strip columns `[scroll, scroll + win.cols)` show at pane
-        // columns `win.left` on.
-        const view_end = scroll + win.cols;
-        for (l.spans, 0..) |span, k| {
-            if (span.end <= scroll) continue;
-            if (span.start >= view_end) break;
-            const shown = k == set.active;
-            const bg = if (!shown) bg_tab else if (lit) bg_title_active else bg_title_inactive;
-            const fg = if (!shown) fg_detail else if (lit) fg_title_active else fg_title_inactive;
-            const label = tabs_mod.labelFor(set.at(&self.panes[i], k).path);
-            if (span.start < scroll) {
-                const cols = @min(span.end, view_end) - scroll;
-                try b.clear(.{ .layer = layer, .row = 0, .col = win.left, .rows = 1, .cols = cols, .bg = bg });
-                try b.writeText("…", .{ .layer = layer, .row = 0, .col = win.left, .fg = fg, .bg = bg });
-            } else {
-                const col = span.start - scroll + win.left;
-                const room = win.left + win.cols - col;
-                try b.clear(.{ .layer = layer, .row = 0, .col = col, .rows = 1, .cols = @min(span.end - span.start, room), .bg = bg });
-                try b.writeText(label, .{ .layer = layer, .row = 0, .col = col + 1, .fg = fg, .bg = bg, .max_cols = room -| 1 });
-            }
-            if (k + 1 < l.spans.len and span.end >= scroll and span.end < view_end) {
-                try b.writeText(tabs_mod.separator, .{ .layer = layer, .row = 0, .col = span.end - scroll + win.left, .fg = fg_detail, .bg = bg_tab_bar });
-            }
-        }
-        try tabstrip.drawArrows(b, layer, 0, win, scroll, l.total, .{ .fg = fg_title_inactive, .fg_dim = fg_detail, .bg = bg_tab_bar });
+        try strip.syncLayer(b, layer);
+        try tabs_mod.drawStrip(b, layer, strip, labels, self.tab_sets[i].active, i == self.active);
         try b.setLayerVisible(layer, true);
     }
 
@@ -1589,47 +1361,13 @@ pub const Ui = struct {
     }
 
     /// `runInSession`, named `name` in the bar, with stderr kept in
-    /// `complaint` (when given) so a failure can say why, and `land`
-    /// (when given) to put the cursor on once it exits. Takes
-    /// `complaint` over, closing it when the child is reaped or failed
-    /// to start; `land` is copied.
+    /// `complaint` and `land` to put the cursor on once it exits (see
+    /// `launch.Launcher.spawn`). A failure to start lands in the bar.
     fn runInSessionAs(self: *Ui, argv: []const []const u8, name: []const u8, complaint: ?sudo.Complaint, cwd: []const u8, land: ?Landing) !void {
-        // Everything the entry needs is in hand before the child starts:
-        // one that's running with nothing tracking it would never be
-        // reaped.
-        var entry = self.newLaunched(name, complaint, land) catch |err| {
-            if (complaint) |c| c.close(self.io);
-            return err;
+        self.launcher.spawn(argv, name, complaint, cwd, land) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return self.setMessage("{s}: {t}", .{ name, err }),
         };
-        const child = std.process.spawn(self.io, .{
-            .argv = argv,
-            .cwd = .{ .path = cwd },
-            .stdin = .ignore,
-            .stdout = .ignore,
-            .stderr = if (complaint) |c| c.stdio() else .ignore,
-            // A group of its own, like the shell panel's: a Ctrl+C the
-            // shell that started us sends our group, or the host's
-            // SIGHUP when our pane closes, is not for a program that has
-            // a context of its own and outlives us.
-            .pgid = 0,
-        }) catch |err| {
-            entry.deinit(self.alloc, self.io);
-            return self.setMessage("{s}: {t}", .{ name, err });
-        };
-        entry.pid = child.id.?;
-        self.launched.appendAssumeCapacity(entry);
-    }
-
-    /// A `launched` entry for a child not yet started (its `pid` is
-    /// filled in once it is), with room reserved for it in the list.
-    /// Owns copies of `name` and `land`, and takes `complaint` over only
-    /// on success.
-    fn newLaunched(self: *Ui, name: []const u8, complaint: ?sudo.Complaint, land: ?Landing) !Launched {
-        try self.launched.ensureUnusedCapacity(self.alloc, 1);
-        const owned_name = try self.alloc.dupe(u8, name);
-        errdefer self.alloc.free(owned_name);
-        const owned_land: ?Landing = if (land) |l| .{ .pane = l.pane, .path = try self.alloc.dupe(u8, l.path), .visits = l.visits, .serial = l.serial } else null;
-        return .{ .pid = 0, .name = owned_name, .complaint = complaint, .land = owned_land };
     }
 
     /// Collects every launched program that has exited, without waiting
@@ -1639,37 +1377,18 @@ pub const Ui = struct {
     /// rename field, a press or a drag -- which a reread would pull out
     /// from under it; the exit keeps until they're done.
     fn reapLaunched(self: *Ui) !void {
-        if (self.launched.items.len == 0) return;
+        if (self.launcher.isEmpty()) return;
         if (self.name_edit != null or self.press != null or self.drag != null) return;
         var reloaded = false;
-        var i: usize = 0;
-        while (i < self.launched.items.len) {
-            const term = pollExit(self.launched.items[i].pid) orelse {
-                i += 1;
-                continue;
-            };
-            const done = self.launched.orderedRemove(i);
-            defer done.deinit(self.alloc, self.io);
+        while (self.launcher.takeExited()) |done| {
+            defer done.launched.deinit(self.alloc, self.io);
             if (!reloaded) {
                 try self.reloadBoth();
                 reloaded = true;
             }
-            if (done.land) |l| self.landOn(l);
-            try self.reportExit(done, term);
-        }
-    }
-
-    /// A launched program's exit, in the bar when it went wrong: what it
-    /// last said on stderr if that was kept (sudoedit), else its status.
-    fn reportExit(self: *Ui, done: Launched, term: std.process.Child.Term) !void {
-        if (term.success()) return;
-        var why_buf: [512]u8 = undefined;
-        const why = if (done.complaint) |c| c.last(self.io, &why_buf) else "";
-        if (why.len > 0) return self.setMessage("{s}: {s}", .{ done.name, why });
-        switch (term) {
-            .exited => |code| try self.setMessage("{s} exited with {d}", .{ done.name, code }),
-            .unknown => {},
-            else => try self.setMessage("{s} was killed", .{done.name}),
+            if (done.launched.land) |l| self.landOn(l);
+            var msg_buf: [640]u8 = undefined;
+            if (self.launcher.exitMessage(done, &msg_buf)) |msg| try self.setMessage("{s}", .{msg});
         }
     }
 
@@ -1964,21 +1683,32 @@ pub const Ui = struct {
     // ── Editing a pane's path ───────────────────────────────────────────
 
     /// Alt+D: turn the active pane's title row into a text field holding
-    /// its directory. There's no dialog -- the path is edited where it's
-    /// shown, and until Enter or Escape every key goes to the field.
+    /// its directory (`pathfield.Field`). There's no dialog -- the path is
+    /// edited where it's shown, and until Enter or Escape every key goes
+    /// to the field.
     fn beginPathEdit(self: *Ui) !void {
         self.endPathEdit(); // Alt+D on the other side moves the field.
         self.endNameEdit();
-        const p = &self.panes[self.active];
-        self.path_edit = .{ .pane = self.active, .line = try LineEdit.init(self.alloc, p.path) };
+        self.path_edit = try pathfield.Field.init(self.fieldEnv(self.active), self.active);
         self.markDirty(self.active, .full);
-        try self.refreshPathHint();
+    }
+
+    /// What the path field on pane `i` reads from the panes.
+    fn fieldEnv(self: *const Ui, i: usize) pathfield.Env {
+        return .{
+            .alloc = self.alloc,
+            .io = self.io,
+            .home = self.home,
+            .base = self.panes[i].path,
+            .histories = .{ self.panes[i].history.recent.items, self.panes[1 - i].history.recent.items },
+            .menu_rows = self.pathMenuRows(),
+        };
     }
 
     /// Closes the field and puts the title back, keeping nothing typed.
     fn endPathEdit(self: *Ui) void {
         if (self.path_edit) |*e| {
-            if (e.menu != null) self.path_menu_dirty = true;
+            if (e.completer.isOpen()) self.path_menu_dirty = true;
             e.deinit(self.alloc);
             self.markDirty(e.pane, .full);
         }
@@ -1990,69 +1720,29 @@ pub const Ui = struct {
     /// click left of the text or past its end clamps to the ends.
     fn movePathCaret(self: *Ui, col: usize) void {
         const e = if (self.path_edit) |*pe| pe else return;
-        const cells = col -| (self.paneCol(e.pane) + 1);
-        e.line.caret = offsetAtCol(e.line.text(), e.view_start, cells);
+        e.clickAt(col -| (self.paneCol(e.pane) + 1));
         self.markDirty(e.pane, .full);
     }
 
-    /// Keys while a title row is a field: the shared `LineEdit`'s --
-    /// Home/Ctrl+A, End/Ctrl+E, Ctrl+Left/Right word jumps over the path
-    /// segments, Ctrl+Backspace to drop one -- with Enter going where the
-    /// field says and Escape putting the directory back. Nothing falls
-    /// through to the keymap: a `d` typed into a path isn't a command.
-    /// An Alt or Super chord is the exception the field itself declines
-    /// (`.ignored`), so Alt+D on the *other* pane still moves the field
-    /// there rather than being swallowed.
-    ///
-    /// Completion's keys come first (`pathfield.zig`): Right or End at
-    /// the end takes the dim hint, Tab completes, and while Tab's
-    /// dropdown is open Tab / Shift+Tab / Up / Down move its pick, Enter
-    /// puts the pick in the field (without going there, so Tab can go on
-    /// into it) and Escape closes only the dropdown.
+    /// Keys while a title row is a field (`pathfield.Field.key`). Nothing
+    /// falls through to the keymap: a `d` typed into a path isn't a
+    /// command. An Alt or Super chord is the exception the field itself
+    /// declines, so Alt+D on the *other* pane still moves the field there
+    /// rather than being swallowed.
     fn pathEditKey(self: *Ui, k: glyphwire.KeyEvent) !void {
         const e = if (self.path_edit) |*pe| pe else return;
-        const plain = !k.mods.ctrl and !k.mods.alt and !k.mods.super;
-        if (e.menu) |*m| {
-            const rows = self.pathMenuRows();
-            switch (k.key) {
-                .tab, .down, .up => {
-                    m.move(if (k.key == .up or (k.key == .tab and k.mods.shift)) -1 else 1, rows);
-                    self.path_menu_dirty = true;
-                    return;
-                },
-                .enter, .kp_enter => return self.acceptPathPick(),
-                .escape => return self.closePathMenu(),
-                else => {},
-            }
-        } else if (k.key == .tab and plain) {
-            return self.completePathField();
-        } else if ((k.key == .right or k.key == .end) and plain and !k.mods.shift) {
-            if (e.hint) |h| {
-                if (e.line.caret == e.line.text().len) {
-                    const len = e.line.text().len;
-                    return self.replaceFieldText(len, len, h);
-                }
-            }
-        }
-        switch (e.line.handleKey(k.key, k.mods)) {
-            .moved, .edited => {
-                self.markDirty(e.pane, .full);
-                return self.pathFieldChanged();
-            },
-            .cancel => return self.endPathEdit(),
-            .ignored => {
-                if (k.mods.alt or k.mods.super) {
-                    if (self.keymap.lookup(k.key, k.mods)) |action| {
-                        self.clearMessage();
-                        return self.perform(action);
-                    }
-                }
-                return;
+        switch (try e.key(self.fieldEnv(e.pane), k)) {
+            .none => {},
+            .changed => self.markDirty(e.pane, .full),
+            .cancel => self.endPathEdit(),
+            .ignored => if (self.keymap.lookup(k.key, k.mods)) |action| {
+                self.clearMessage();
+                return self.perform(action);
             },
             .submit => {
                 const i = e.pane;
                 // Copied: closing the field frees the text it's read from.
-                const typed = try self.alloc.dupe(u8, std.mem.trim(u8, e.line.text(), " "));
+                const typed = try self.alloc.dupe(u8, e.typed());
                 defer self.alloc.free(typed);
                 self.endPathEdit();
                 if (typed.len == 0) return;
@@ -2067,190 +1757,31 @@ pub const Ui = struct {
         }
     }
 
-    // ── Path field completion (`pathfield.zig`) ─────────────────────────
-
-    /// After the field's text or caret changed: a new hint, and an open
-    /// dropdown re-listed against what the caret is now on.
-    fn pathFieldChanged(self: *Ui) !void {
-        try self.syncPathMenu();
-        try self.refreshPathHint();
-    }
-
-    /// Recomputes the dim hint: none unless the caret is at the end and
-    /// no dropdown is open.
-    fn refreshPathHint(self: *Ui) !void {
-        const e = if (self.path_edit) |*pe| pe else return;
-        if (e.hint) |h| self.alloc.free(h);
-        e.hint = null;
-        const text = e.line.text();
-        if (e.menu != null or e.line.caret != text.len) return;
-        e.hint = try self.pathHint(e.pane, text);
-    }
-
-    /// The hint for `text` in pane `i`'s field: a directory either pane
-    /// has been to that extends it (this pane's first), skipping any
-    /// that have since gone, else the first directory on disk that
-    /// completes its last segment. Caller owns it.
-    fn pathHint(self: *Ui, i: usize, text: []const u8) !?[]u8 {
-        const typed = text[std.mem.indexOfNone(u8, text, " ") orelse text.len ..];
-        var buf: [std.Io.Dir.max_path_bytes + 2]u8 = undefined;
-        for ([2]usize{ i, 1 - i }) |side| {
-            for (self.panes[side].history.recent.items) |dir| {
-                const tail = pathfield.historyTail(typed, dir, self.home, &buf) orelse continue;
-                if (!self.dirExists(dir)) continue;
-                return try self.alloc.dupe(u8, tail);
-            }
-        }
-        const t = pathfield.target(text, text.len);
-        const matches = try self.scanFieldDirs(i, t);
-        defer pathcomplete.freeMatches(self.alloc, matches);
-        return pathfield.diskTail(self.alloc, t.prefix, matches);
-    }
-
-    fn dirExists(self: *Ui, path: []const u8) bool {
-        var d = std.Io.Dir.cwd().openDir(self.io, path, .{}) catch return false;
-        d.close(self.io);
-        return true;
-    }
-
-    /// The directories `t` can complete to, read from its directory part
-    /// resolved the way Enter would resolve it (`~`, relative to pane
-    /// `i`). Caller owns the result (`pathcomplete.freeMatches`).
-    fn scanFieldDirs(self: *Ui, i: usize, t: pathfield.Target) ![]pathcomplete.Match {
-        const base = self.panes[i].path;
-        const dir = if (t.dir.len == 0) try self.alloc.dupe(u8, base) else try self.resolveTyped(base, t.dir);
-        defer self.alloc.free(dir);
-        return pathcomplete.keepDirs(self.alloc, try pathcomplete.scanDir(self.alloc, self.io, dir, t.prefix));
-    }
-
-    /// Tab with no dropdown open. One match is filled in outright, with
-    /// its `/`; several fill in what they share and open the dropdown.
-    /// Nothing happens with no match.
-    fn completePathField(self: *Ui) !void {
-        const e = if (self.path_edit) |*pe| pe else return;
-        const caret = e.line.caret;
-        const t = pathfield.target(e.line.text(), caret);
-        const matches = try self.scanFieldDirs(e.pane, t);
-        if (matches.len == 0) return pathcomplete.freeMatches(self.alloc, matches);
-        if (matches.len == 1) {
-            defer pathcomplete.freeMatches(self.alloc, matches);
-            const ins = try pathcomplete.insertion(self.alloc, matches[0]);
-            defer self.alloc.free(ins);
-            return self.replaceFieldText(t.seg_start, caret, ins);
-        }
-
-        var names: std.ArrayList([]const u8) = .empty;
-        defer names.deinit(self.alloc);
-        for (matches) |m| try names.append(self.alloc, m.name);
-        const lcp = pathcomplete.commonPrefixLen(names.items);
-        // The dropdown owns `matches` from here on, so the shared part
-        // is copied out before the field's text changes.
-        const shared: ?[]u8 = if (lcp > t.prefix.len) try self.alloc.dupe(u8, matches[0].name[0..lcp]) else null;
-        defer if (shared) |x| self.alloc.free(x);
-        self.closePathMenu();
-        e.menu = pathcomplete.Menu.init(self.alloc, matches, t.seg_start);
-        self.path_menu_dirty = true;
-        if (shared) |x| try self.replaceFieldText(t.seg_start, caret, x) else try self.refreshPathHint();
-    }
-
-    /// Enter in the dropdown: the pick replaces the segment, and the
-    /// dropdown closes. The field stays open, so a second Enter goes
-    /// there and a Tab lists inside it.
-    fn acceptPathPick(self: *Ui) !void {
-        const e = if (self.path_edit) |*pe| pe else return;
-        const m = e.menu orelse return;
-        const pick = m.current() orelse return self.closePathMenu();
-        const ins = try pathcomplete.insertion(self.alloc, pick);
-        defer self.alloc.free(ins);
-        const start = m.seg_start;
-        self.closePathMenu();
-        try self.replaceFieldText(start, e.line.caret, ins);
-    }
-
-    /// After the field changed under an open dropdown: re-list against
-    /// what the caret is now on, closing it once nothing matches.
-    fn syncPathMenu(self: *Ui) !void {
-        const e = if (self.path_edit) |*pe| pe else return;
-        if (e.menu == null) return;
-        const t = pathfield.target(e.line.text(), e.line.caret);
-        const matches = try self.scanFieldDirs(e.pane, t);
-        self.closePathMenu();
-        if (matches.len == 0) return pathcomplete.freeMatches(self.alloc, matches);
-        e.menu = pathcomplete.Menu.init(self.alloc, matches, t.seg_start);
-        self.path_menu_dirty = true;
-    }
-
-    fn closePathMenu(self: *Ui) void {
-        const e = if (self.path_edit) |*pe| pe else return;
-        if (e.menu) |*m| {
-            m.deinit();
-            e.menu = null;
-            self.path_menu_dirty = true;
-        }
-    }
-
-    /// Replaces bytes `[start, end)` of the field with `text`, leaving
-    /// the caret just after it, and brings the hint up to date.
-    fn replaceFieldText(self: *Ui, start: usize, end: usize, text: []const u8) !void {
-        const e = if (self.path_edit) |*pe| pe else return;
-        const line = e.line.text();
-        const joined = try std.mem.concat(self.alloc, u8, &.{ line[0..start], text, line[end..] });
-        defer self.alloc.free(joined);
-        try e.line.setText(self.alloc, joined);
-        _ = e.line.moveTo(start + text.len);
-        self.markDirty(e.pane, .full);
-        try self.refreshPathHint();
-    }
-
-    /// Rows the dropdown shows: as many matches as fit between the
-    /// field and the pane's footer, up to `path_menu_max_rows`.
+    /// Rows Tab's dropdown has: as many matches as fit between the field
+    /// and the pane's footer.
     fn pathMenuRows(self: *const Ui) usize {
         const e = if (self.path_edit) |*pe| pe else return 0;
-        const m = if (e.menu) |*mm| mm else return 0;
-        const avail = self.paneHeight() -| (self.titleRow(e.pane) + 2);
-        return @min(@min(m.count(), path_menu_max_rows), avail);
+        return e.dropdownRows(self.paneHeight() -| (self.titleRow(e.pane) + 2));
     }
 
-    /// Draws the dropdown, or hides it: one directory per row with its
-    /// `/`, hung from the field's row with its names lined up under the
-    /// segment they would replace.
+    // ── Path field completion (`pathfield.zig`) ─────────────────────────
+
+    /// Draws the dropdown, or hides it: hung from the field's row with
+    /// its names lined up under the segment they would replace.
     fn renderPathMenu(self: *Ui) !void {
         self.path_menu_dirty = false;
         const layer = self.path_menu_layer;
-        const rows = self.pathMenuRows();
         const e = if (self.path_edit) |*pe| pe else return self.hidePathMenu();
-        const m = if (e.menu) |*mm| mm else return self.hidePathMenu();
-        const pane_w = self.paneWidth(e.pane);
-        if (rows == 0 or pane_w < 8) return self.hidePathMenu();
-        m.list.follow(rows);
-
-        var want: usize = 12;
-        for (0..rows) |r| {
-            const it = m.visible(r) orelse break;
-            want = @max(want, 1 + glyphwire.stringWidth(it.name) + 2);
-        }
-        const cols = @min(@min(want, path_menu_max_cols), pane_w);
-        // The field starts one cell in and is drawn from `view_start`;
-        // the names start one cell into the dropdown.
-        const text = e.line.text();
-        const seg_col = 1 + if (m.seg_start > e.view_start) lineedit.cellWidth(text[e.view_start..m.seg_start]) else 0;
-        const col = self.paneCol(e.pane) + @min(seg_col -| 1, pane_w - cols);
-        const row = self.pane_bounds[e.pane].row + self.titleRow(e.pane) + 1;
+        e.completer.changed = false;
+        const rows = self.pathMenuRows();
+        const place = e.dropdownPlace(rows, self.paneWidth(e.pane)) orelse return self.hidePathMenu();
 
         var b = self.client.batch();
         defer b.deinit();
-        try b.setLayerSize(layer, cols, rows);
-        try b.setLayerCellPosition(layer, row, col);
-        try b.clear(.{ .layer = layer, .bg = bg_menu });
-        for (0..rows) |r| {
-            const it = m.visible(r) orelse break;
-            const bg = if (m.list.top + r == m.list.selected) bg_menu_selected else bg_menu;
-            try b.writeSpans(&.{
-                .{ .text = " " },
-                .{ .text = it.name, .fg = fg_menu_dir },
-                .{ .text = "/", .fg = fg_menu_dir },
-            }, .{ .layer = layer, .row = r, .col = 0, .fg = fg_menu, .bg = bg, .max_cols = cols, .pad = true, .selectable = false });
-        }
+        try b.setLayerSize(layer, place.cols, rows);
+        try b.setLayerCellPosition(layer, self.pane_bounds[e.pane].row + self.titleRow(e.pane) + 1, self.paneCol(e.pane) + place.col);
+        try b.clear(.{ .layer = layer, .bg = style.bg_menu });
+        try e.paintDropdown(&b, layer, rows, place.cols);
         try b.setLayerVisible(layer, true);
         var sent = try b.send();
         sent.deinit();
@@ -2621,9 +2152,9 @@ pub const Ui = struct {
         const layer = self.drag_layer;
         try b.setLayerSize(layer, card_cols, 1);
         try b.setLayerCellPosition(layer, row, col);
-        try b.clear(.{ .layer = layer, .bg = bg_dialog });
-        if (d.copy) try b.writeText("+", .{ .layer = layer, .row = 0, .col = 1, .fg = fg_marked, .bg = bg_dialog });
-        try b.writeText(label, .{ .layer = layer, .row = 0, .col = 6, .fg = fg_dialog, .bg = bg_dialog, .max_cols = label_cols });
+        try b.clear(.{ .layer = layer, .bg = style.bg_dialog });
+        if (d.copy) try b.writeText("+", .{ .layer = layer, .row = 0, .col = 1, .fg = style.fg_marked, .bg = style.bg_dialog });
+        try b.writeText(label, .{ .layer = layer, .row = 0, .col = 6, .fg = style.fg_dialog, .bg = style.bg_dialog, .max_cols = label_cols });
         try b.drawIcon(0, 3, d.icon, .{ .layer = layer, .scale = .natural,
             .h_align = .start,
             .v_align = .center,
@@ -3435,17 +2966,17 @@ pub const Ui = struct {
         defer b.deinit();
         try b.setLayerSize(layer, w, h);
         try b.setLayerCellPosition(layer, row0, col0);
-        try b.clear(.{ .layer = layer, .bg = bg_dialog });
+        try b.clear(.{ .layer = layer, .bg = style.bg_dialog });
         var title_buf: [64]u8 = undefined;
         const title = if (vs.len > vis)
             std.fmt.bufPrint(&title_buf, " Operations ({d}-{d} of {d}) ", .{ self.ops_cursor.top + 1, self.ops_cursor.top + shown, vs.len }) catch " Operations "
         else
             " Operations ";
-        try b.clear(.{ .layer = layer, .row = 0, .rows = 1, .bg = bg_dialog_title });
-        try b.writeText(title, .{ .layer = layer, .row = 0, .col = (w -| glyphwire.stringWidth(title)) / 2, .fg = fg_title_active, .bg = bg_dialog_title, .max_cols = w });
+        try b.clear(.{ .layer = layer, .row = 0, .rows = 1, .bg = style.bg_dialog_title });
+        try b.writeText(title, .{ .layer = layer, .row = 0, .col = (w -| glyphwire.stringWidth(title)) / 2, .fg = style.fg_title_active, .bg = style.bg_dialog_title, .max_cols = w });
 
         if (shown == 0) {
-            try b.writeText("Nothing running or queued.", .{ .layer = layer, .row = 2, .col = 3, .fg = fg_detail, .bg = bg_dialog, .max_cols = w -| 4 });
+            try b.writeText("Nothing running or queued.", .{ .layer = layer, .row = 2, .col = 3, .fg = style.fg_detail, .bg = style.bg_dialog, .max_cols = w -| 4 });
         }
         const now = std.Io.Clock.awake.now(self.io).nanoseconds;
         for (vs[self.ops_cursor.top..][0..shown], 0..) |v, k| {
@@ -3457,7 +2988,7 @@ pub const Ui = struct {
         for (opspane.hints) |hint| {
             const hw = glyphwire.stringWidth(hint);
             if (hcol + hw + 2 > w) break;
-            try b.writeText(hint, .{ .layer = layer, .row = h - 1, .col = hcol, .fg = fg_detail, .bg = bg_dialog });
+            try b.writeText(hint, .{ .layer = layer, .row = h - 1, .col = hcol, .fg = style.fg_detail, .bg = style.bg_dialog });
             hcol += hw + 3;
         }
 
@@ -3482,7 +3013,7 @@ pub const Ui = struct {
     fn writeOpsJob(self: *Ui, b: *Batch, v: opqueue.Queue.View, row: usize, w: usize, selected: bool, now: i96) !void {
         const layer = self.ops_layer;
         const j = v.job;
-        const bg = if (selected) bg_button_focus else bg_dialog;
+        const bg = if (selected) style.bg_button_focus else style.bg_dialog;
         try b.clear(.{ .layer = layer, .row = row, .rows = opspane.job_rows, .col = 1, .cols = w -| 2, .bg = bg });
 
         var sbuf: [160]u8 = undefined;
@@ -3490,22 +3021,22 @@ pub const Ui = struct {
         const status = opspane.statusText(&sbuf, v, &j.control, elapsed);
         const status_w = glyphwire.stringWidth(status);
         const status_fg = if (v.status == .asking)
-            fg_warn
+            style.fg_warn
         else if (v.status == .done and (v.failure or v.result.failed > 0))
-            fg_error
+            style.fg_error
         else if (v.status == .done and !v.result.cancelled)
-            fg_ok
+            style.fg_ok
         else if (v.status == .running)
-            fg_dialog
+            style.fg_dialog
         else
-            fg_detail;
+            style.fg_detail;
         const status_col = w -| (status_w + 2);
         try b.writeText(status, .{ .layer = layer, .row = row, .col = status_col, .fg = status_fg, .bg = bg, .max_cols = w -| 2 });
 
         var dbuf: [256]u8 = undefined;
         var ebuf: [256]u8 = undefined;
         const what = opspane.ellipsizeMiddle(&ebuf, j.describe(&dbuf), status_col -| 7);
-        try b.writeText(what, .{ .layer = layer, .row = row, .col = 5, .fg = fg_dialog, .bg = bg, .max_cols = status_col -| 6 });
+        try b.writeText(what, .{ .layer = layer, .row = row, .col = 5, .fg = style.fg_dialog, .bg = bg, .max_cols = status_col -| 6 });
 
         // Second row.
         const r2 = row + 1;
@@ -3519,7 +3050,7 @@ pub const Ui = struct {
                     .no_trash => |n| std.fmt.bufPrint(&qbuf, "no trash for {s}  (Enter to answer)", .{std.fs.path.basename(n.path)}) catch "no trash",
                 };
                 var lbuf: [256]u8 = undefined;
-                try b.writeText(opspane.ellipsizeMiddle(&lbuf, line, text_max), .{ .layer = layer, .row = r2, .col = 5, .fg = fg_warn, .bg = bg, .max_cols = text_max });
+                try b.writeText(opspane.ellipsizeMiddle(&lbuf, line, text_max), .{ .layer = layer, .row = r2, .col = 5, .fg = style.fg_warn, .bg = bg, .max_cols = text_max });
             },
             .done => {
                 var errbuf: [256]u8 = undefined;
@@ -3529,23 +3060,23 @@ pub const Ui = struct {
                     std.fmt.bufPrint(&errbuf, "first error: {s}", .{errorText(e)}) catch ""
                 else
                     "";
-                if (line.len > 0) try b.writeText(line, .{ .layer = layer, .row = r2, .col = 5, .fg = fg_error, .bg = bg, .max_cols = text_max });
+                if (line.len > 0) try b.writeText(line, .{ .layer = layer, .row = r2, .col = 5, .fg = style.fg_error, .bg = bg, .max_cols = text_max });
             },
             .queued => {
                 var fbuf: [256]u8 = undefined;
                 const line = std.fmt.bufPrint(&fbuf, "from {s}", .{j.from}) catch "";
                 var lbuf: [256]u8 = undefined;
-                try b.writeText(opspane.ellipsizeMiddle(&lbuf, line, text_max), .{ .layer = layer, .row = r2, .col = 5, .fg = fg_detail, .bg = bg, .max_cols = text_max });
+                try b.writeText(opspane.ellipsizeMiddle(&lbuf, line, text_max), .{ .layer = layer, .row = r2, .col = 5, .fg = style.fg_detail, .bg = bg, .max_cols = text_max });
             },
             .running => {
                 const bar_w: usize = @min(30, w / 3);
                 const filled = if (j.control.fraction()) |f| opspane.filledCells(f, bar_w) else 0;
-                try b.clear(.{ .layer = layer, .row = r2, .rows = 1, .col = 5, .cols = bar_w, .bg = bg_progress_empty });
-                const fill = if (v.paused) bg_progress_paused else bg_progress;
+                try b.clear(.{ .layer = layer, .row = r2, .rows = 1, .col = 5, .cols = bar_w, .bg = style.bg_progress_empty });
+                const fill = if (v.paused) style.bg_progress_paused else style.bg_progress;
                 if (filled > 0) try b.clear(.{ .layer = layer, .row = r2, .rows = 1, .col = 5, .cols = filled, .bg = fill });
                 var nbuf: [256]u8 = undefined;
                 const name = j.control.currentName(self.io, &nbuf);
-                try b.writeText(name, .{ .layer = layer, .row = r2, .col = 5 + bar_w + 2, .fg = fg_detail, .bg = bg, .max_cols = w -| (bar_w + 9) });
+                try b.writeText(name, .{ .layer = layer, .row = r2, .col = 5 + bar_w + 2, .fg = style.fg_detail, .bg = bg, .max_cols = w -| (bar_w + 9) });
             },
         }
     }
@@ -3587,8 +3118,8 @@ pub const Ui = struct {
         const need = text_w + 5;
         if (need + 10 > self.win.cols) return 0;
         const col = self.win.cols - need;
-        const fg = if (c.asking > 0) fg_warn else fg_bar_key;
-        try b.writeText(text, .{ .layer = layer, .row = 0, .col = col + 3, .fg = fg, .bg = bg_bar });
+        const fg = if (c.asking > 0) style.fg_warn else style.fg_bar_key;
+        try b.writeText(text, .{ .layer = layer, .row = 0, .col = col + 3, .fg = fg, .bg = style.bg_bar });
         try b.drawIcon(0, col, icon, .{
             .layer = layer,
             .scale = .natural,
@@ -3599,17 +3130,10 @@ pub const Ui = struct {
         return need;
     }
 
-    /// A path typed into a dialog, made absolute: `~` is the home
-    /// directory and a relative path is taken from `base` (the pane's
-    /// directory, where the user is looking). Caller owns the result.
+    /// A path typed into a dialog or the path field, made absolute
+    /// against `base` (`pathfield.resolve`). Caller owns the result.
     fn resolveTyped(self: *Ui, base: []const u8, typed: []const u8) ![]u8 {
-        const t = std.mem.trim(u8, typed, " ");
-        if (self.home) |home| {
-            if (std.mem.eql(u8, t, "~")) return std.fs.path.resolve(self.alloc, &.{home});
-            if (std.mem.startsWith(u8, t, "~/")) return std.fs.path.resolve(self.alloc, &.{ home, t[2..] });
-        }
-        if (std.fs.path.isAbsolute(t)) return std.fs.path.resolve(self.alloc, &.{t});
-        return std.fs.path.resolve(self.alloc, &.{ base, t });
+        return pathfield.resolve(self.alloc, self.home, base, typed);
     }
 
     // ── Dialogs ─────────────────────────────────────────────────────────
@@ -3699,20 +3223,20 @@ pub const Ui = struct {
         defer b.deinit();
         try b.setLayerSize(layer, w, h);
         try b.setLayerCellPosition(layer, row0, col0);
-        try b.clear(.{ .layer = layer, .bg = bg_dialog });
+        try b.clear(.{ .layer = layer, .bg = style.bg_dialog });
 
-        const title_bg = if (d.danger) bg_dialog_danger else bg_dialog_title;
+        const title_bg = if (d.danger) style.bg_dialog_danger else style.bg_dialog_title;
         var title_buf: [256]u8 = undefined;
         const title = std.fmt.bufPrint(&title_buf, " {s} ", .{d.title}) catch d.title;
         const title_col = (w -| glyphwire.stringWidth(title)) / 2;
         try b.clear(.{ .layer = layer, .row = 0, .rows = 1, .bg = title_bg });
-        try b.writeText(title, .{ .layer = layer, .row = 0, .col = title_col, .fg = fg_title_active, .bg = title_bg, .max_cols = w });
+        try b.writeText(title, .{ .layer = layer, .row = 0, .col = title_col, .fg = style.fg_title_active, .bg = title_bg, .max_cols = w });
 
         var row: usize = 2;
         it = std.mem.splitScalar(u8, d.message, '\n');
         while (it.next()) |line| : (row += 1) {
             if (row >= h -| 2) break;
-            try b.writeText(line, .{ .layer = layer, .row = row, .col = 2, .fg = fg_dialog, .bg = bg_dialog, .max_cols = w -| 4 });
+            try b.writeText(line, .{ .layer = layer, .row = row, .col = 2, .fg = style.fg_dialog, .bg = style.bg_dialog, .max_cols = w -| 4 });
         }
         row += 1;
 
@@ -3726,12 +3250,12 @@ pub const Ui = struct {
                 dialog_mod.maskText(&mask_buf, in.text(), in.caret)
             else
                 dialog_mod.Shown{ .text = in.text(), .caret = in.caret };
-            const view = fieldView(shown.text, shown.caret, field_w);
-            try b.writeText(shown.text[view.start..], .{ .layer = layer, .row = row, .col = 2, .fg = fg_dialog, .bg = bg_input, .max_cols = field_w, .pad = true, .masked = d.masked });
+            const view = fieldview.fieldView(shown.text, shown.caret, field_w);
+            try b.writeText(shown.text[view.start..], .{ .layer = layer, .row = row, .col = 2, .fg = style.fg_dialog, .bg = style.bg_input, .max_cols = field_w, .pad = true, .masked = d.masked });
             // The caret: the character under it (or a blank past the end)
             // drawn in reverse.
             const under = if (shown.caret < shown.text.len) shown.text[shown.caret..nextCodepoint(shown.text, shown.caret)] else " ";
-            try b.writeText(under, .{ .layer = layer, .row = row, .col = 2 + view.caret_col, .fg = bg_input, .bg = fg_dialog, .masked = d.masked });
+            try b.writeText(under, .{ .layer = layer, .row = row, .col = 2 + view.caret_col, .fg = style.bg_input, .bg = style.fg_dialog, .masked = d.masked });
             row += 2;
         }
 
@@ -3742,12 +3266,12 @@ pub const Ui = struct {
             const label = btn.label();
             const bw = label.len + 4;
             const focused = i == d.focus;
-            const bg = if (focused) bg_button_focus else bg_button;
+            const bg = if (focused) style.bg_button_focus else style.bg_button;
             var lbuf: [32]u8 = undefined;
             const text = std.fmt.bufPrint(&lbuf, "[ {s} ]", .{label}) catch label;
-            try b.writeText(text, .{ .layer = layer, .row = row, .col = col, .fg = fg_dialog, .bg = bg });
+            try b.writeText(text, .{ .layer = layer, .row = row, .col = col, .fg = style.fg_dialog, .bg = bg });
             if (d.input == null) {
-                try b.writeText(label[0..1], .{ .layer = layer, .row = row, .col = col + 2, .fg = fg_marked, .bg = bg });
+                try b.writeText(label[0..1], .{ .layer = layer, .row = row, .col = col + 2, .fg = style.fg_marked, .bg = bg });
             }
             if (i < self.button_spans.len) self.button_spans[i] = .{ .row = row, .col = col, .w = bw };
             col += bw + 1;
@@ -3848,13 +3372,13 @@ pub const Ui = struct {
         self.dialog_pos = .{ .row = row0, .col = col0 };
         try b.setLayerSize(layer, w, h);
         try b.setLayerCellPosition(layer, row0, col0);
-        try b.clear(.{ .layer = layer, .bg = bg_dialog });
+        try b.clear(.{ .layer = layer, .bg = style.bg_dialog });
 
-        const title_bg = if (danger) bg_dialog_danger else bg_dialog_title;
+        const title_bg = if (danger) style.bg_dialog_danger else style.bg_dialog_title;
         var title_buf: [256]u8 = undefined;
         const shown = std.fmt.bufPrint(&title_buf, " {s} ", .{title}) catch title;
         try b.clear(.{ .layer = layer, .row = 0, .rows = 1, .bg = title_bg });
-        try b.writeText(shown, .{ .layer = layer, .row = 0, .col = (w -| glyphwire.stringWidth(shown)) / 2, .fg = fg_title_active, .bg = title_bg, .max_cols = w });
+        try b.writeText(shown, .{ .layer = layer, .row = 0, .col = (w -| glyphwire.stringWidth(shown)) / 2, .fg = style.fg_title_active, .bg = title_bg, .max_cols = w });
         return .{ .w = w, .h = h };
     }
 
@@ -3880,17 +3404,17 @@ pub const Ui = struct {
 
         for (menu.entries, 0..) |entry, i| {
             const row = 2 + i;
-            const bg = if (i == menu.focus) bg_button_focus else bg_dialog;
+            const bg = if (i == menu.focus) style.bg_button_focus else style.bg_dialog;
             try b.clear(.{ .layer = layer, .row = row, .rows = 1, .col = 1, .cols = size.w -| 2, .bg = bg });
             if (self.menu_keymap.chordFor(entry)) |chord| {
                 var kbuf: [48]u8 = undefined;
-                try b.writeText(chord.format(&kbuf), .{ .layer = layer, .row = row, .col = 2, .fg = fg_marked, .bg = bg });
+                try b.writeText(chord.format(&kbuf), .{ .layer = layer, .row = row, .col = 2, .fg = style.fg_marked, .bg = bg });
             }
             const action = menu.shown(i, held);
-            const fg = if (actions.isRoot(action)) fg_message else fg_dialog;
+            const fg = if (actions.isRoot(action)) style.fg_message else style.fg_dialog;
             try b.writeText(actions.menuLabel(action), .{ .layer = layer, .row = row, .col = 5, .fg = fg, .bg = bg, .max_cols = size.w -| 6 });
         }
-        try b.writeText(hint, .{ .layer = layer, .row = 3 + n, .col = 2, .fg = fg_detail, .bg = bg_dialog, .max_cols = size.w -| 4 });
+        try b.writeText(hint, .{ .layer = layer, .row = 3 + n, .col = 2, .fg = style.fg_detail, .bg = style.bg_dialog, .max_cols = size.w -| 4 });
 
         try b.setLayerVisible(layer, true);
         var sent = try b.send();
@@ -3909,21 +3433,21 @@ pub const Ui = struct {
             if (wd.row >= size.h or wd.col >= size.w) continue;
             const focused = i == f.focus;
             const room = size.w - wd.col;
-            const at: glyphwire.Client.TextOpts = .{ .layer = layer, .row = wd.row, .col = wd.col, .fg = fg_dialog, .bg = bg_dialog, .max_cols = room };
+            const at: glyphwire.Client.TextOpts = .{ .layer = layer, .row = wd.row, .col = wd.col, .fg = style.fg_dialog, .bg = style.bg_dialog, .max_cols = room };
             switch (wd.kind) {
                 .text => |t| try b.writeText(t, at),
                 .field => |fl| {
                     const width = @min(fl.width, room);
                     const text = fl.edit.text();
-                    const view = fieldView(text, fl.edit.caret, width);
+                    const view = fieldview.fieldView(text, fl.edit.caret, width);
                     var o = at;
-                    o.bg = bg_input;
+                    o.bg = style.bg_input;
                     o.max_cols = width;
                     o.pad = true;
                     try b.writeText(text[view.start..], o);
                     if (focused and view.caret_col < width) {
                         const under = if (fl.edit.caret < text.len) text[fl.edit.caret..nextCodepoint(text, fl.edit.caret)] else " ";
-                        try b.writeText(under, .{ .layer = layer, .row = wd.row, .col = wd.col + view.caret_col, .fg = bg_input, .bg = fg_dialog });
+                        try b.writeText(under, .{ .layer = layer, .row = wd.row, .col = wd.col + view.caret_col, .fg = style.bg_input, .bg = style.fg_dialog });
                     }
                 },
                 .check, .radio => |t| {
@@ -3932,27 +3456,27 @@ pub const Ui = struct {
                         else => if (t.on) "(\u{2022})" else "( )",
                     };
                     var o = at;
-                    if (focused) o.bg = bg_button_focus;
-                    if (t.on) o.fg = fg_marked;
+                    if (focused) o.bg = style.bg_button_focus;
+                    if (t.on) o.fg = style.fg_marked;
                     try b.writeText(box, o);
                     if (t.label.len > 0 and room > 4) {
                         var lo = at;
                         lo.col = wd.col + 4;
                         lo.max_cols = room - 4;
-                        if (focused) lo.bg = bg_button_focus;
+                        if (focused) lo.bg = style.bg_button_focus;
                         try b.writeText(t.label, lo);
                     }
                 },
                 .button => |btn| {
                     var lbuf: [32]u8 = undefined;
                     var o = at;
-                    o.bg = if (focused) bg_button_focus else bg_button;
+                    o.bg = if (focused) style.bg_button_focus else style.bg_button;
                     try b.writeText(std.fmt.bufPrint(&lbuf, "[ {s} ]", .{btn.label()}) catch btn.label(), o);
                 },
             }
         }
         if (f.err) |e| {
-            try b.writeText(e, .{ .layer = layer, .row = f.error_row, .col = 2, .fg = fg_message, .bg = bg_dialog, .max_cols = size.w -| 4 });
+            try b.writeText(e, .{ .layer = layer, .row = f.error_row, .col = 2, .fg = style.fg_message, .bg = style.bg_dialog, .max_cols = size.w -| 4 });
         }
 
         try b.setLayerVisible(layer, true);
@@ -4010,7 +3534,7 @@ pub const Ui = struct {
     }
 
     /// The field open on pane `i`'s title row, if that's where it is.
-    fn pathEditFor(self: *Ui, i: usize) ?*PathEdit {
+    fn pathEditFor(self: *Ui, i: usize) ?*pathfield.Field {
         if (self.path_edit) |*e| {
             if (e.pane == i) return e;
         }
@@ -4101,7 +3625,7 @@ pub const Ui = struct {
             }
         }
         if (self.bar_dirty) try self.renderBar();
-        if (self.path_menu_dirty) try self.renderPathMenu();
+        if (self.path_menu_dirty or (self.path_edit != null and self.path_edit.?.completer.changed)) try self.renderPathMenu();
         if (self.finder.dirty) try self.renderFinder();
         if (self.palette.dirty) try self.renderPalette();
         if (self.history_popup.dirty) try self.renderHistory();
@@ -4250,7 +3774,7 @@ pub const Ui = struct {
 
         var b = self.client.batch();
         defer b.deinit();
-        try b.clear(.{ .layer = layer, .bg = bg_pane });
+        try b.clear(.{ .layer = layer, .bg = style.bg_pane });
 
         if (self.stripRows(i) > 0) {
             try self.writeStrip(&b, i);
@@ -4263,14 +3787,14 @@ pub const Ui = struct {
         // unless Alt+D has made this row a field, which takes the whole
         // row and shows the path in full, from the caret back.
         {
-            const bg = if (active) bg_title_active else bg_title_inactive;
-            const fg = if (active) fg_title_active else fg_title_inactive;
+            const bg = if (active) style.bg_title_active else style.bg_title_inactive;
+            const fg = if (active) style.fg_title_active else style.fg_title_inactive;
             const row = self.titleRow(i);
             try b.clear(.{ .layer = layer, .row = row, .rows = 1, .bg = bg });
             if (self.pathEditFor(i)) |e| {
-                e.view_start = try writeField(&b, layer, &e.line, e.hint, row, 1, w -| 2);
+                e.view_start = try fieldview.writeField(&b, layer, &e.line, e.hint, row, 1, w -| 2);
                 // It hangs from the field, which may have scrolled.
-                if (e.menu != null) self.path_menu_dirty = true;
+                if (e.completer.isOpen()) self.path_menu_dirty = true;
             } else {
                 var pbuf: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
                 const shown = self.displayPath(&pbuf, p.path, w -| 2);
@@ -4282,14 +3806,14 @@ pub const Ui = struct {
         // Size label is right-aligned in its column the way the sizes
         // under it are, so the arrow sits against the numbers.
         var head_buf: [32]u8 = undefined;
-        try b.clear(.{ .layer = layer, .row = self.headerRow(i), .rows = 1, .bg = bg_header });
-        try b.writeText(headerLabel(&head_buf, "Name", p.sort, .name), .{ .layer = layer, .row = self.headerRow(i), .col = cols.name_col, .fg = fg_header, .bg = bg_header });
+        try b.clear(.{ .layer = layer, .row = self.headerRow(i), .rows = 1, .bg = style.bg_header });
+        try b.writeText(headerLabel(&head_buf, "Name", p.sort, .name), .{ .layer = layer, .row = self.headerRow(i), .col = cols.name_col, .fg = style.fg_header, .bg = style.bg_header });
         if (cols.size_col) |c| {
             const label = headerLabel(&head_buf, "Size", p.sort, .size);
             const pad = size_w -| gridlayout.displayWidth(label);
-            try b.writeText(label, .{ .layer = layer, .row = self.headerRow(i), .col = c + pad, .fg = fg_header, .bg = bg_header });
+            try b.writeText(label, .{ .layer = layer, .row = self.headerRow(i), .col = c + pad, .fg = style.fg_header, .bg = style.bg_header });
         }
-        if (cols.date_col) |c| try b.writeText(headerLabel(&head_buf, "Modified", p.sort, .time), .{ .layer = layer, .row = self.headerRow(i), .col = c, .fg = fg_header, .bg = bg_header });
+        if (cols.date_col) |c| try b.writeText(headerLabel(&head_buf, "Modified", p.sort, .time), .{ .layer = layer, .row = self.headerRow(i), .col = c, .fg = style.fg_header, .bg = style.bg_header });
 
         // Rows: text first, icons last -- a text write clears a cell's
         // foreground icon, and a tall icon spills into the row below.
@@ -4298,7 +3822,7 @@ pub const Ui = struct {
         // The F2 field over its row's name, before the icons for the
         // same reason the rows are.
         if (self.nameEditFor(i)) |e| {
-            if (e.row >= p.list.top and e.row < end) _ = try writeField(&b, layer, &e.line, null, self.listTop(i) + (e.row - p.list.top) * rh, cols.name_col, cols.name_w);
+            if (e.row >= p.list.top and e.row < end) _ = try fieldview.writeField(&b, layer, &e.line, null, self.listTop(i) + (e.row - p.list.top) * rh, cols.name_col, cols.name_w);
         }
         const icon_px = self.iconPx(p.view);
         for (p.list.top..end) |row| {
@@ -4359,8 +3883,8 @@ pub const Ui = struct {
     /// without the text -- the two have to agree or a highlight move
     /// would leave the wrong stripe behind.
     fn rowBg(p: *const Pane, row: usize, active_pane: bool) glyphwire.Color {
-        if (row == p.list.selected) return if (active_pane) bg_cursor else bg_cursor_inactive;
-        return if (row % 2 == 1) bg_row_alt else bg_pane;
+        if (row == p.list.selected) return if (active_pane) style.bg_cursor else style.bg_cursor_inactive;
+        return if (row % 2 == 1) style.bg_row_alt else style.bg_pane;
     }
 
     /// A listing row's text colours: `name` for the name column, `detail`
@@ -4373,12 +3897,12 @@ pub const Ui = struct {
 
     fn rowFg(p: *const Pane, row: usize, active_pane: bool) RowFg {
         if (row == p.list.selected) {
-            const c = if (active_pane) fg_cursor else fg_cursor_inactive;
+            const c = if (active_pane) style.fg_cursor else style.fg_cursor_inactive;
             return .{ .name = c, .detail = c };
         }
-        if (p.isMarked(row)) return .{ .name = fg_marked, .detail = fg_marked };
-        const name = if (p.entryAt(row)) |e| entryColor(e.*) else fg_dir;
-        return .{ .name = name, .detail = fg_detail };
+        if (p.isMarked(row)) return .{ .name = style.fg_marked, .detail = style.fg_marked };
+        const name = if (p.entryAt(row)) |e| entryColor(e.*) else style.fg_dir;
+        return .{ .name = name, .detail = style.fg_detail };
     }
 
     /// One listing row's colours and nothing else: a `set_bg` over the
@@ -4454,7 +3978,7 @@ pub const Ui = struct {
     /// entries are listed and what they add up to (`Pane.totalBytes`,
     /// this directory only).
     fn writeFooter(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row: usize, w: usize) !void {
-        try b.clear(.{ .layer = layer, .row = row, .rows = 1, .bg = bg_footer });
+        try b.clear(.{ .layer = layer, .row = row, .rows = 1, .bg = style.bg_footer });
         var buf: [std.Io.Dir.max_path_bytes + 64]u8 = undefined;
         const marked = p.markedCount();
         const text: []const u8 = if (marked > 0) blk: {
@@ -4476,11 +4000,11 @@ pub const Ui = struct {
         // with a gap, and is cut to it rather than running underneath.
         var left_max = w -| 2;
         if (total_w > 0 and w >= total_w + 3) {
-            try b.writeText(total, .{ .layer = layer, .row = row, .col = w - 1 - total_w, .fg = fg_detail, .bg = bg_footer });
+            try b.writeText(total, .{ .layer = layer, .row = row, .col = w - 1 - total_w, .fg = style.fg_detail, .bg = style.bg_footer });
             left_max = w -| (total_w + 3);
         }
         if (text.len > 0 and left_max > 0) {
-            try b.writeText(text, .{ .layer = layer, .row = row, .col = 1, .fg = if (marked > 0) fg_marked else fg_footer, .bg = bg_footer, .max_cols = left_max });
+            try b.writeText(text, .{ .layer = layer, .row = row, .col = 1, .fg = if (marked > 0) style.fg_marked else style.fg_footer, .bg = style.bg_footer, .max_cols = left_max });
         }
     }
 
@@ -4494,7 +4018,7 @@ pub const Ui = struct {
         const layer = self.bar_layer;
         var b = self.client.batch();
         defer b.deinit();
-        try b.clear(.{ .layer = layer, .bg = bg_bar });
+        try b.clear(.{ .layer = layer, .bg = style.bg_bar });
 
         // Background jobs at the right end, whatever else the bar says
         // (but not over the shell's): a question waiting must not hide
@@ -4506,7 +4030,7 @@ pub const Ui = struct {
         } else if (!std.meta.eql(self.held, glyphwire.Mods{})) {
             try self.writeModifiedBar(&b);
         } else if (self.message) |m| {
-            try b.writeText(m, .{ .layer = layer, .row = 0, .col = 1, .fg = fg_message, .bg = bg_bar, .max_cols = room -| 2 });
+            try b.writeText(m, .{ .layer = layer, .row = 0, .col = 1, .fg = style.fg_message, .bg = style.bg_bar, .max_cols = room -| 2 });
         } else {
             var col: usize = 0;
             for (actions.bar_actions) |a| {
@@ -4516,11 +4040,11 @@ pub const Ui = struct {
                 const label = actions.barLabel(a);
                 const need = key.len + label.len + 2;
                 if (col + need > room) break;
-                try b.writeText(key, .{ .layer = layer, .row = 0, .col = col, .fg = fg_bar_key, .bg = bg_bar });
+                try b.writeText(key, .{ .layer = layer, .row = 0, .col = col, .fg = style.fg_bar_key, .bg = style.bg_bar });
                 col += key.len;
                 var lbuf: [32]u8 = undefined;
                 const padded = std.fmt.bufPrint(&lbuf, "{s} ", .{label}) catch label;
-                try b.writeText(padded, .{ .layer = layer, .row = 0, .col = col, .fg = fg_bar_label, .bg = bg_bar_label });
+                try b.writeText(padded, .{ .layer = layer, .row = 0, .col = col, .fg = style.fg_bar_label, .bg = style.bg_bar_label });
                 col += padded.len + 1;
             }
         }
@@ -4536,16 +4060,16 @@ pub const Ui = struct {
     fn writeTerminalBar(self: *Ui, b: *Batch) !void {
         const layer = self.bar_layer;
         const focus = " Focus: terminal ";
-        try b.writeText(focus, .{ .layer = layer, .row = 0, .col = 0, .fg = fg_bar_label, .bg = bg_bar_label });
+        try b.writeText(focus, .{ .layer = layer, .row = 0, .col = 0, .fg = style.fg_bar_label, .bg = style.bg_bar_label });
         var col: usize = focus.len + 2;
         const chord = self.keymap.chordFor(.toggleShell) orelse return;
         var kbuf: [48]u8 = undefined;
         const key = chord.format(&kbuf);
         const label = " Files ";
         if (col + key.len + label.len > self.win.cols) return;
-        try b.writeText(key, .{ .layer = layer, .row = 0, .col = col, .fg = fg_bar_key, .bg = bg_bar });
+        try b.writeText(key, .{ .layer = layer, .row = 0, .col = col, .fg = style.fg_bar_key, .bg = style.bg_bar });
         col += key.len;
-        try b.writeText(label, .{ .layer = layer, .row = 0, .col = col, .fg = fg_bar_label, .bg = bg_bar_label });
+        try b.writeText(label, .{ .layer = layer, .row = 0, .col = col, .fg = style.fg_bar_label, .bg = style.bg_bar_label });
     }
 
     /// `renderBar` with modifiers held: `Ctrl+` (whatever is down), then
@@ -4563,7 +4087,7 @@ pub const Ui = struct {
             if (m.shift) "Shift+" else "",
             if (m.super) "Super+" else "",
         }) catch "";
-        try b.writeText(prefix, .{ .layer = layer, .row = 0, .col = 0, .fg = fg_bar_key, .bg = bg_bar });
+        try b.writeText(prefix, .{ .layer = layer, .row = 0, .col = 0, .fg = style.fg_bar_key, .bg = style.bg_bar });
         var col: usize = prefix.len + 1;
         var shown: std.EnumSet(Action) = .empty;
         for (0..12) |n| {
@@ -4587,12 +4111,12 @@ pub const Ui = struct {
         const label = actions.barLabel(action);
         const need = key.len + label.len + 2;
         if (col.* + need > self.win.cols) return false;
-        try b.writeText(key, .{ .layer = layer, .row = 0, .col = col.*, .fg = fg_bar_key, .bg = bg_bar });
+        try b.writeText(key, .{ .layer = layer, .row = 0, .col = col.*, .fg = style.fg_bar_key, .bg = style.bg_bar });
         col.* += key.len;
         var lbuf: [32]u8 = undefined;
         const padded = std.fmt.bufPrint(&lbuf, "{s} ", .{label}) catch label;
-        const bg = if (actions.isRoot(action)) bg_dialog_danger else bg_bar_label;
-        try b.writeText(padded, .{ .layer = layer, .row = 0, .col = col.*, .fg = fg_bar_label, .bg = bg });
+        const bg = if (actions.isRoot(action)) style.bg_dialog_danger else style.bg_bar_label;
+        try b.writeText(padded, .{ .layer = layer, .row = 0, .col = col.*, .fg = style.fg_bar_label, .bg = bg });
         col.* += padded.len + 1;
         return true;
     }
@@ -4602,37 +4126,13 @@ pub const Ui = struct {
     /// gets noticed; an unchanged title sends nothing.
     fn syncTitle(self: *Ui) void {
         var path_buf: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
-        const dir = self.displayPath(&path_buf, self.panes[self.active].path, 0);
-        var next: [glyphwire.Context.max_title_len]u8 = undefined;
-        const title = std.fmt.bufPrint(&next, "salacommander {s}", .{dir}) catch "salacommander";
-        if (std.mem.eql(u8, title, self.title_buf[0..self.title_len])) return;
-        self.client.setContextTitle(title) catch return;
-        @memcpy(self.title_buf[0..title.len], title);
-        self.title_len = title.len;
+        self.title.set(self.client, "salacommander", self.displayPath(&path_buf, self.panes[self.active].path, 0));
     }
 
     /// `path` with `$HOME` shown as `~`, cut from the left with a leading
     /// `…` when wider than `max_cols`. Borrows `buf`.
     fn displayPath(self: *const Ui, buf: []u8, path: []const u8, max_cols: usize) []const u8 {
-        var shown = path;
-        if (self.home) |home| {
-            if (home.len > 1 and std.mem.startsWith(u8, path, home) and (path.len == home.len or path[home.len] == '/')) {
-                shown = std.fmt.bufPrint(buf, "~{s}", .{path[home.len..]}) catch path;
-            }
-        }
-        if (max_cols == 0 or glyphwire.stringWidth(shown) <= max_cols) return shown;
-        // Drop whole codepoints from the front until the rest fits after a
-        // one-cell `…`.
-        var start: usize = 0;
-        while (start < shown.len and glyphwire.stringWidth(shown[start..]) + 1 > max_cols) {
-            start = nextCodepoint(shown, start);
-        }
-        const tail = shown[start..];
-        var out: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
-        const joined = std.fmt.bufPrint(&out, "\u{2026}{s}", .{tail}) catch return tail;
-        if (joined.len > buf.len) return tail;
-        @memcpy(buf[0..joined.len], joined);
-        return buf[0..joined.len];
+        return homepath.displayPath(buf, path, self.home, max_cols);
     }
 
     fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) !void {
@@ -4652,10 +4152,10 @@ pub const Ui = struct {
 
 fn entryColor(e: FileEntry) Color {
     return switch (e.kind) {
-        .directory => fg_dir,
-        .sym_link => fg_link,
-        .other => fg_other,
-        .file => if (e.mode & 0o111 != 0) fg_exec else fg_file,
+        .directory => style.fg_dir,
+        .sym_link => style.fg_link,
+        .other => style.fg_other,
+        .file => if (e.mode & 0o111 != 0) style.fg_exec else style.fg_file,
     };
 }
 
@@ -4821,32 +4321,6 @@ const nextCodepoint = lineedit.nextBoundary;
 /// Alt+D row resolves through and the tests reach for it by name.
 pub const offsetAtCol = lineedit.offsetAtCol;
 
-/// Draws a one-row text field at (`row`, `col`), `width` cells wide,
-/// scrolled so the caret stays in it: the text on the input background
-/// and the caret as the character under it (or a blank past the end) in
-/// reverse, as a dialog's field draws it. A `hint` (only ever given with
-/// the caret at the end) follows the text dimmed, the caret over its
-/// first character, as gw-shell draws its autosuggestion. Returns the
-/// byte the text was drawn from, which a click in the field needs to
-/// find its offset.
-fn writeField(b: *Batch, layer: glyphwire.LayerHandle, in: *const LineEdit, hint: ?[]const u8, row: usize, col: usize, width: usize) !usize {
-    const view = fieldView(in.text(), in.caret, width);
-    try b.writeText(in.text()[view.start..], .{ .layer = layer, .row = row, .col = col, .fg = fg_dialog, .bg = bg_input, .max_cols = width, .pad = true });
-    const at_end = in.caret == in.text().len;
-    const shown_hint: []const u8 = if (at_end) hint orelse "" else "";
-    if (shown_hint.len > 0) {
-        try b.writeText(shown_hint, .{ .layer = layer, .row = row, .col = col + view.caret_col, .fg = fg_hint, .bg = bg_input, .max_cols = width -| view.caret_col });
-    }
-    const under = if (!at_end)
-        in.text()[in.caret..nextCodepoint(in.text(), in.caret)]
-    else if (shown_hint.len > 0)
-        shown_hint[0..nextCodepoint(shown_hint, 0)]
-    else
-        " ";
-    try b.writeText(under, .{ .layer = layer, .row = row, .col = col + view.caret_col, .fg = bg_input, .bg = fg_dialog });
-    return view.start;
-}
-
 /// Where F2 puts the caret in `name`. Shared with zoe's sidebar rename;
 /// see `applib/fsops.zig`.
 pub const renameCaret = @import("applib").fsops.renameCaret;
@@ -4863,18 +4337,6 @@ pub fn typesText(key: glyphwire.Key, mods: glyphwire.Mods) bool {
         .kp_decimal, .kp_divide, .kp_multiply, .kp_subtract, .kp_add, .kp_equal => true,
         else => false,
     };
-}
-
-/// Which part of a text field's contents to show so the caret stays in a
-/// `width`-cell field: the byte to start drawing from, and the caret's
-/// column within the field.
-fn fieldView(text: []const u8, caret: usize, width: usize) struct { start: usize, caret_col: usize } {
-    const w = @max(width, 2);
-    var start: usize = 0;
-    while (start < caret and lineedit.cellWidth(text[start..caret]) >= w) {
-        start = nextCodepoint(text, start);
-    }
-    return .{ .start = start, .caret_col = lineedit.cellWidth(text[start..caret]) };
 }
 
 /// `paths` as one clipboard line: space-separated, in the order given,

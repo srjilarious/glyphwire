@@ -29,21 +29,24 @@
 //!   `history`    the command history file format (gw-shell, gw-hist,
 //!                zoe's `:` and `/` lines)
 //!   `pathcomplete` filename completion of a typed word (gw-shell's
-//!                Tab, zoe's `:` line)
+//!                Tab), and a field's Tab completer and its dropdown
+//!                (zoe's `:` line, salacommander's Alt+D field)
 //!   `fsops`      make a directory / file, rename in place
 //!                (salacommander, zoe's sidebar)
-//!   `tabstrip`   a tab strip's scroll arrows and window (zoe,
-//!                salacommander)
+//!   `tabstrip`   a tab strip's scroll arrows, window and scroll state
+//!                (zoe, salacommander)
 //!   `fileops`    copy / move / trash / delete over absolute paths, with
 //!                the questions going out through hooks (salacommander's
 //!                F5/F6/F8, zoe's sidebar `p`)
 //!   `trash`      the freedesktop.org trash: move an entry to it
 //!                (`fileops`, salacommander's F8, zoe's sidebar `d`)
-//!   `homepath`   `~` <-> `$HOME` (gw-shell, zoe), and a typed path
+//!   `homepath`   `~` <-> `$HOME` (gw-shell, zoe, salacommander's
+//!                titles), and a typed path
 //!                made absolute (gw-ls, gw-grep, gw-read, gwmd,
 //!                salacommander, zoe)
 //!   `fullscreen` opening a program's own context: title, caret, theme,
-//!                size (gwmd, gw-read, salacommander, zoe, gw-hist)
+//!                size (gwmd, gw-read, salacommander, zoe, gw-hist), and
+//!                keeping its title current (zoe, salacommander)
 //!   `cli`        exit with a message, connect client + listener
 //!                (gwmd, gw-read, gw-grep, gw-hist, gmux, salacommander,
 //!                zoe, glyphwire-probe)

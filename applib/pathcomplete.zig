@@ -5,13 +5,20 @@
 //! line and salacommander's Alt+D path field. The string helpers are
 //! pure; `scanDir` is the one directory read, kept here so all of them
 //! agree on which entries a prefix matches (a dotfile only once the
-//! prefix starts with `.`). `Menu` is the dropdown's list -- the
-//! candidates and the pick -- shared by zoe and salacommander; drawing it
-//! and the edits to the caller's own line stay with the caller.
+//! prefix starts with `.`).
+//!
+//! zoe's `:` line and salacommander's Alt+D field share the rest too:
+//! `Completer` is what Tab, Enter and typing do to a `LineEdit` and its
+//! dropdown (`Menu`), and `paintMenu` draws that dropdown's rows. Each
+//! program still decides what the segment under the caret is (zoe's
+//! depends on the command, salacommander's field is one path), where
+//! the dropdown hangs, and what else repaints after an edit.
 
 const std = @import("std");
 const wordsplit = @import("wordsplit.zig");
 const ListCursor = @import("listcursor").ListCursor;
+const glyphwire = @import("glyphwire");
+const LineEdit = @import("lineedit.zig").LineEdit;
 
 /// One directory entry that matched a completion prefix.
 pub const Match = struct {
@@ -212,3 +219,168 @@ pub const Menu = struct {
         self.list.follow(rows);
     }
 };
+
+/// The segment Tab completes, as the caller found it on its line.
+pub const Segment = struct {
+    /// Byte offset of the segment's start: the text a pick replaces, up
+    /// to the caret.
+    seg_start: usize,
+    /// The directory to list, ready to read (`~` expanded, made absolute
+    /// or left relative to the cwd as the caller wants).
+    dir: []const u8,
+    /// What entries must start with.
+    prefix: []const u8,
+    /// Only directories are candidates.
+    dirs_only: bool,
+};
+
+/// Tab completion on one `LineEdit`, and its dropdown while it is open.
+/// Never draws: `changed` says the dropdown opened, closed or moved to
+/// another list, and the caller repaints it with `paintMenu`.
+pub const Completer = struct {
+    menu: ?Menu = null,
+    /// Set by anything that changes what the dropdown shows. The caller
+    /// clears it when it draws.
+    changed: bool = false,
+
+    pub fn deinit(self: *Completer) void {
+        self.close();
+    }
+
+    pub fn isOpen(self: *const Completer) bool {
+        return self.menu != null;
+    }
+
+    pub fn close(self: *Completer) void {
+        if (self.menu) |*m| {
+            m.deinit();
+            self.menu = null;
+            self.changed = true;
+        }
+    }
+
+    /// Tab with no dropdown open. One match is filled in outright (a
+    /// directory with its `/`, ready for the next Tab); several fill in
+    /// what they share and open the dropdown. Nothing with no match.
+    /// True when `line`'s text changed.
+    pub fn complete(self: *Completer, alloc: std.mem.Allocator, io: std.Io, line: *LineEdit, seg: Segment) !bool {
+        const matches = try scan(alloc, io, seg);
+        if (matches.len == 0) {
+            freeMatches(alloc, matches);
+            return false;
+        }
+        const caret = line.caret;
+        if (matches.len == 1) {
+            defer freeMatches(alloc, matches);
+            const ins = try insertion(alloc, matches[0]);
+            defer alloc.free(ins);
+            try replaceRange(alloc, line, seg.seg_start, caret, ins);
+            return true;
+        }
+
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(alloc);
+        for (matches) |m| try names.append(alloc, m.name);
+        const lcp = commonPrefixLen(names.items);
+        // The dropdown owns `matches` from here on, so the shared part is
+        // copied out before the line changes.
+        const shared: ?[]u8 = if (lcp > seg.prefix.len) try alloc.dupe(u8, matches[0].name[0..lcp]) else null;
+        defer if (shared) |x| alloc.free(x);
+        self.close();
+        self.menu = Menu.init(alloc, matches, seg.seg_start);
+        self.changed = true;
+        if (shared) |x| try replaceRange(alloc, line, seg.seg_start, caret, x);
+        return shared != null;
+    }
+
+    /// Enter in the dropdown: the pick replaces the segment and the
+    /// dropdown closes. Null when nothing was picked (it closes anyway);
+    /// otherwise whether the pick was a directory, which zoe goes on to
+    /// list straight away.
+    pub fn accept(self: *Completer, alloc: std.mem.Allocator, line: *LineEdit) !?bool {
+        const m = self.menu orelse return null;
+        const pick = m.current() orelse {
+            self.close();
+            return null;
+        };
+        const ins = try insertion(alloc, pick);
+        defer alloc.free(ins);
+        const is_dir = pick.is_dir;
+        const start = m.seg_start;
+        self.close();
+        try replaceRange(alloc, line, start, line.caret, ins);
+        return is_dir;
+    }
+
+    /// After the line changed under an open dropdown (typing, Backspace, a
+    /// caret move): re-list for `seg`, closing once nothing matches or
+    /// there is no segment (null) any more.
+    pub fn resync(self: *Completer, alloc: std.mem.Allocator, io: std.Io, seg: ?Segment) !void {
+        if (self.menu == null) return;
+        const s = seg orelse return self.close();
+        const matches = try scan(alloc, io, s);
+        self.close();
+        if (matches.len == 0) return freeMatches(alloc, matches);
+        self.menu = Menu.init(alloc, matches, s.seg_start);
+        self.changed = true;
+    }
+
+    fn scan(alloc: std.mem.Allocator, io: std.Io, seg: Segment) ![]Match {
+        const all = try scanDir(alloc, io, seg.dir, seg.prefix);
+        return if (seg.dirs_only) keepDirs(alloc, all) else all;
+    }
+};
+
+/// Replaces bytes `[start, end)` of `line` with `text`, the caret just
+/// after it.
+pub fn replaceRange(alloc: std.mem.Allocator, line: *LineEdit, start: usize, end: usize, text: []const u8) !void {
+    const old = line.text();
+    const joined = try std.mem.concat(alloc, u8, &.{ old[0..start], text, old[end..] });
+    defer alloc.free(joined);
+    try line.setText(alloc, joined);
+    _ = line.moveTo(start + text.len);
+}
+
+/// The dropdown's colours.
+pub const MenuColors = struct {
+    file: glyphwire.Color,
+    dir: glyphwire.Color,
+    bg: glyphwire.Color,
+    selected_bg: glyphwire.Color,
+};
+
+/// How wide the dropdown wants to be to show its first `rows` visible
+/// names (one cell of margin, the name, its `/`), at least 12 and at
+/// most `max_cols`.
+pub fn menuCols(menu: *const Menu, rows: usize, max_cols: usize) usize {
+    var want: usize = 12;
+    for (0..rows) |r| {
+        const it = menu.visible(r) orelse break;
+        want = @max(want, 1 + glyphwire.stringWidth(it.name) + 2);
+    }
+    return @min(want, max_cols);
+}
+
+/// Writes the dropdown's `rows` rows into `layer`, already placed and
+/// sized `cols` wide: one name per row, a directory with its `/`, the
+/// pick highlighted.
+pub fn paintMenu(batch: *glyphwire.client.Client.Batch, layer: glyphwire.LayerHandle, menu: *const Menu, rows: usize, cols: usize, colors: MenuColors) !void {
+    for (0..rows) |r| {
+        const it = menu.visible(r) orelse break;
+        const selected = menu.list.top + r == menu.list.selected;
+        try batch.writeSpans(&.{
+            .{ .text = " " },
+            .{ .text = it.name, .fg = if (it.is_dir) colors.dir else colors.file },
+            .{ .text = if (it.is_dir) "/" else "", .fg = colors.dir },
+        }, .{
+            .layer = layer,
+            .row = r,
+            .col = 0,
+            .fg = colors.file,
+            .bg = if (selected) colors.selected_bg else colors.bg,
+            .max_cols = cols,
+            .pad = true,
+            .selectable = false,
+        });
+    }
+}

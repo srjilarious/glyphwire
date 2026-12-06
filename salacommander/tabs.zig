@@ -29,6 +29,10 @@
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
+const tabstrip = @import("applib").tabstrip;
+const style = @import("style.zig");
+
+const Batch = glyphwire.Client.Batch;
 
 pub fn TabSet(comptime T: type) type {
     return struct {
@@ -149,4 +153,50 @@ pub fn hit(spans: []const Span, col: usize) ?usize {
         if (col >= s.start and col < s.end) return i;
     }
     return null;
+}
+
+/// One side's strip: its spans, scroll and what was pushed to its layer.
+pub const Strip = tabstrip.Strip(Span);
+
+/// Lays `labels` out into `strip` for a `cols`-wide pane, without moving
+/// its scroll: what a click is hit-tested against.
+pub fn layoutStrip(alloc: std.mem.Allocator, strip: *Strip, labels: []const []const u8, cols: usize) !void {
+    try strip.spans.resize(alloc, labels.len);
+    strip.total = layout(labels, strip.spans.items);
+    strip.win = tabstrip.window(strip.total, cols);
+}
+
+/// Draws `strip` (already laid out and fitted) into its one-row `layer`.
+/// The shown tab wears the title's colours, so it reads as one piece
+/// with the path under it, lit on the active side (`lit`); the rest sit
+/// a shade down. A tab slid partly off the left edge shows as `…`.
+pub fn drawStrip(b: *Batch, layer: glyphwire.LayerHandle, strip: *const Strip, labels: []const []const u8, shown: usize, lit: bool) !void {
+    const win = strip.win;
+    const scroll = strip.scroll;
+    const spans = strip.spans.items;
+    try b.clear(.{ .layer = layer, .row = 0, .rows = 1, .bg = style.bg_tab_bar });
+    // Strip columns `[scroll, scroll + win.cols)` show at pane columns
+    // `win.left` on.
+    const view_end = scroll + win.cols;
+    for (spans, labels, 0..) |span, label, k| {
+        if (span.end <= scroll) continue;
+        if (span.start >= view_end) break;
+        const is_shown = k == shown;
+        const bg = if (!is_shown) style.bg_tab else if (lit) style.bg_title_active else style.bg_title_inactive;
+        const fg = if (!is_shown) style.fg_detail else if (lit) style.fg_title_active else style.fg_title_inactive;
+        if (span.start < scroll) {
+            const cols = @min(span.end, view_end) - scroll;
+            try b.clear(.{ .layer = layer, .row = 0, .col = win.left, .rows = 1, .cols = cols, .bg = bg });
+            try b.writeText("\u{2026}", .{ .layer = layer, .row = 0, .col = win.left, .fg = fg, .bg = bg });
+        } else {
+            const col = span.start - scroll + win.left;
+            const room = win.left + win.cols - col;
+            try b.clear(.{ .layer = layer, .row = 0, .col = col, .rows = 1, .cols = @min(span.end - span.start, room), .bg = bg });
+            try b.writeText(label, .{ .layer = layer, .row = 0, .col = col + 1, .fg = fg, .bg = bg, .max_cols = room -| 1 });
+        }
+        if (k + 1 < spans.len and span.end >= scroll and span.end < view_end) {
+            try b.writeText(separator, .{ .layer = layer, .row = 0, .col = span.end - scroll + win.left, .fg = style.fg_detail, .bg = style.bg_tab_bar });
+        }
+    }
+    try strip.paintArrows(b, layer, 0, .{ .fg = style.fg_title_inactive, .fg_dim = style.fg_detail, .bg = style.bg_tab_bar });
 }

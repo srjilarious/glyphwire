@@ -2757,7 +2757,7 @@ pub fn configReadsMenuKeysTest(_: std.Io, alloc: std.mem.Allocator) !void {
 /// Polls `pollExit` for `pid` for up to two seconds.
 fn awaitExit(io: std.Io, pid: std.posix.pid_t) ?std.process.Child.Term {
     for (0..200) |_| {
-        if (sala.ui.pollExit(pid)) |term| return term;
+        if (sala.launch.pollExit(pid)) |term| return term;
         std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
     }
     return null;
@@ -2798,7 +2798,7 @@ pub fn pollExitWaitsForNothingAndSeesSignalsTest(_: std.Io, alloc: std.mem.Alloc
         .stderr = .ignore,
     });
     const pid = child.id.?;
-    try testz.expectTrue(sala.ui.pollExit(pid) == null);
+    try testz.expectTrue(sala.launch.pollExit(pid) == null);
     try std.posix.kill(pid, .TERM);
     const term = awaitExit(io, pid) orelse {
         _ = child.wait(io) catch {};
