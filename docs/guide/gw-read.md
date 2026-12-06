@@ -8,7 +8,7 @@ it shows a speech bubble's text you can click word by word for a
 dictionary entry, asks an AI to translate a bubble, and makes Anki cards
 from what you look up.
 
-This page covers `gw-read` 0.14.0.
+This page covers `gw-read` 0.15.0.
 
 ![gw-read with a word highlighted in a speech bubble and its dictionary entry](../images/gw-read.png)
 
@@ -70,9 +70,21 @@ text bubble is and what it says.
   (a phrase like 名の売れた, not just the word 売れた the lookup found).
   The selection is looked up whole in the dictionary; when it isn't
   there, Ctrl+G asks the AI for its reading and meaning in context. Tab
-  moves between the word, reading, meaning (senses split by ` / `) and AI
-  notes fields, Enter applies and Escape goes back. Ctrl+X drops the span,
-  making a sentence card.
+  moves between the sentence, word, reading, meaning (senses split by
+  ` / `) and AI notes fields, Enter applies and Escape goes back. Ctrl+X
+  drops the span, making a sentence card.
+- The **sentence** field fixes what OCR got wrong, such as furigana read
+  in with the kanji. The dialog shows the fixed text while you edit, so
+  the span is still picked over it, and the span moves with an edit (or
+  clears, when the edit cuts across one of its ends). Only the card
+  changes, not the book's OCR.
+- **`b`** bookmarks the open bubble, with the word looked up in it;
+  **`b`** again takes the bookmark away. **`B`** lists the book's
+  bookmarks: Enter goes back to one, reopening its bubble and looking its
+  word up again, and `d` deletes one. Bookmarks are kept by the book's
+  file name in `read.bookmarks.sqlite3` in the config directory, so a
+  volume moved to another folder keeps them. The table is the same as
+  wns-reader's.
 
 ## Study mode
 
@@ -131,15 +143,18 @@ config = {
 }
 ```
 
-**Dictionary.** Point `dictionary` at an *unzipped* Yomitan-format
-dictionary (Jitendex, for example), and optionally
-`frequency_dictionary` at a frequency list (JPDB is the usual choice for
-manga), which ranks results commonest-first. The first open builds an
-index inside the dictionary's directory, once.
+**Dictionary.** Point `dictionary` at a Yomitan-format dictionary
+(Jitendex, for example), and optionally `frequency_dictionary` at a
+frequency list (JPDB is the usual choice for manga), which ranks results
+commonest-first. Either can be the `.zip` as downloaded or a directory
+it was unzipped into. The first open builds an index, once: a zip is
+unpacked and indexed into `read-dicts/<zip name>/` in the config
+directory, keeping only the index, and rebuilt when a new download
+replaces it; a directory gets its index inside it.
 
 ```lua
 config = {
-    dictionary = "~/.config/glyphwire/dicts/jitendex",
+    dictionary = "~/Downloads/jitendex-yomitan.zip",
     frequency_dictionary = "~/.config/glyphwire/dicts/jpdb",
     ocr_dialog_placement = "margin",   -- or "bubble"
 }
@@ -201,5 +216,5 @@ gw-read a theme of its own.
 - No automatic two-page spreads.
 - OCR, lookup and cards need a mokuro sidecar made beforehand; gw-read
   doesn't run OCR itself.
-- Dictionaries must be unzipped by hand once; gw-read doesn't read the
-  `.zip` directly.
+- No EPUBs and no languages but Japanese yet; wns-reader, which shares
+  gw-read's reading core, has both.

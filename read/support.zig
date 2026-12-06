@@ -16,6 +16,7 @@ pub const pages = gw_yomi.pages;
 pub const zoom = @import("glyphwire").zoom;
 pub const cache = @import("cache.zig");
 pub const state = @import("state.zig");
+pub const bookmarks = @import("bookmarks.zig");
 pub const config = @import("config.zig");
 pub const actions = @import("actions.zig");
 pub const archive = gw_yomi.archive;

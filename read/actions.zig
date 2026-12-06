@@ -92,6 +92,19 @@ pub const Action = enum {
     /// learner log.
     markKnown,
     markUnknown,
+    /// Bookmarks the open bubble with the word looked up in it, or takes
+    /// its bookmark away.
+    toggleBookmark,
+    /// The book's bookmarks, to jump back to one.
+    showBookmarks,
+
+    // ── bookmark list ────────────────────────────────────────────────
+
+    /// The list's cursor up / down.
+    markPrev,
+    markNext,
+    /// Deletes the bookmark under the cursor.
+    deleteMark,
 
     // ── study quiz ───────────────────────────────────────────────────
 
@@ -128,15 +141,15 @@ pub const Default = keybind.Default(Action);
 /// `page` is the reader itself; `card` is an Anki card in progress (crop,
 /// preview, sending); `confirm` is the AI panel asking before its first
 /// send; `busy` is an AI request in flight; `quiz` is a study question
-/// waiting for its answer.
-pub const Scope = enum { page, card, confirm, busy, quiz };
+/// waiting for its answer; `marks` is the bookmark list.
+pub const Scope = enum { page, card, confirm, busy, quiz, marks };
 
 /// A card takes every key: a page turn under it would pull the page out
-/// from beneath the crop. The AI states take what they bind and pass the
-/// rest to the page.
+/// from beneath the crop. So does the bookmark list, a modal popup. The AI
+/// states take what they bind and pass the rest to the page.
 fn parentScope(scope: Scope) ?Scope {
     return switch (scope) {
-        .page, .card => null,
+        .page, .card, .marks => null,
         .confirm, .busy, .quiz => .page,
     };
 }
@@ -191,6 +204,22 @@ pub const page_defaults = [_]Default{
     .{ .chord = "shift+l", .action = .toggleStudy },
     .{ .chord = "shift+k", .action = .markKnown },
     .{ .chord = "shift+u", .action = .markUnknown },
+    .{ .chord = "b", .action = .toggleBookmark },
+    .{ .chord = "shift+b", .action = .showBookmarks },
+};
+
+pub const marks_defaults = [_]Default{
+    .{ .chord = "up", .action = .markPrev },
+    .{ .chord = "k", .action = .markPrev },
+    .{ .chord = "down", .action = .markNext },
+    .{ .chord = "j", .action = .markNext },
+    .{ .chord = "enter", .action = .accept },
+    .{ .chord = "kp_enter", .action = .accept },
+    .{ .chord = "d", .action = .deleteMark },
+    .{ .chord = "delete", .action = .deleteMark },
+    .{ .chord = "escape", .action = .cancel },
+    .{ .chord = "shift+b", .action = .cancel },
+    .{ .chord = "q", .action = .cancel },
 };
 
 pub const card_defaults = [_]Default{
@@ -240,4 +269,5 @@ pub const defaults: Keymaps.Defaults = .init(.{
     .confirm = &confirm_defaults,
     .busy = &busy_defaults,
     .quiz = &quiz_defaults,
+    .marks = &marks_defaults,
 });

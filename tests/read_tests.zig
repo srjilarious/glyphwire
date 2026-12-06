@@ -1033,3 +1033,79 @@ pub fn carrySpanComparesWholeCharactersTest(_: std.Io, _: std.mem.Allocator) !vo
     // Span 日 itself is replaced inside: kept, same length.
     try expectSpan(anki.carrySpan("日本", "旦本", 0, 3), 0, 3);
 }
+
+// ─── bookmarks ─────────────────────────────────────────────────────────
+
+const rbookmarks = @import("read_support").bookmarks;
+
+/// A store in a throwaway file, named per thread so parallel runs don't
+/// share one. `deinit` closes and deletes it.
+const TempMarks = struct {
+    io: std.Io,
+    store: rbookmarks.Store,
+    path_buf: [64]u8,
+    path_len: usize,
+
+    fn init(io: std.Io, alloc: std.mem.Allocator) !TempMarks {
+        var t: TempMarks = undefined;
+        const path = try std.fmt.bufPrint(&t.path_buf, "bookmarks-test-{d}.sqlite3", .{std.Thread.getCurrentId()});
+        std.Io.Dir.cwd().deleteFile(io, path) catch {};
+        t.io = io;
+        t.path_len = path.len;
+        t.store = try rbookmarks.Store.open(alloc, path);
+        return t;
+    }
+
+    fn deinit(self: *TempMarks) void {
+        self.store.close();
+        std.Io.Dir.cwd().deleteFile(self.io, self.path_buf[0..self.path_len]) catch {};
+    }
+};
+
+pub fn bookmarksKeyIsTheFileNameTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqualStr(rbookmarks.bookKey("/manga/Series A/Vol1.cbz"), "Vol1.cbz");
+    try testz.expectEqualStr(rbookmarks.bookKey("/manga/Vol2/"), "Vol2");
+}
+
+pub fn bookmarksSaveListAndDeleteTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var t = try TempMarks.init(io, alloc);
+    defer t.deinit();
+
+    const later = try t.store.save(.{ .book = "/a/Vol1.cbz", .page = 9, .block = 2, .text = "今日は", .word = "今日", .word_start = 0 });
+    _ = try t.store.save(.{ .book = "/a/Vol1.cbz", .page = 3, .block = 0, .text = "食べる" });
+    _ = try t.store.save(.{ .book = "/a/Vol2.cbz", .page = 1, .block = 0, .text = "other book" });
+
+    // Same file name from another folder: the same book's list.
+    var l = try t.store.list(alloc, "/moved/Vol1.cbz");
+    defer l.deinit();
+    try testz.expectEqual(l.marks.len, 2);
+    try testz.expectEqual(l.marks[0].page, 3);
+    try testz.expectEqualStr(l.marks[1].word, "今日");
+    try testz.expectEqual(l.marks[1].id, later);
+
+    try testz.expectEqual((try t.store.find("/a/Vol1.cbz", 9, 2)).?, later);
+    try t.store.delete(later);
+    try testz.expectTrue((try t.store.find("/a/Vol1.cbz", 9, 2)) == null);
+}
+
+pub fn bookmarksOnePerBubbleTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var t = try TempMarks.init(io, alloc);
+    defer t.deinit();
+
+    const first = try t.store.save(.{ .book = "Vol1.cbz", .page = 4, .block = 1, .text = "名の売れた", .word = "名" });
+    const again = try t.store.save(.{ .book = "Vol1.cbz", .page = 4, .block = 1, .text = "名の売れた", .word = "売れた", .word_start = 2 });
+    try testz.expectEqual(again, first);
+    var l = try t.store.list(alloc, "Vol1.cbz");
+    defer l.deinit();
+    try testz.expectEqual(l.marks.len, 1);
+    try testz.expectEqualStr(l.marks[0].word, "売れた");
+    try testz.expectEqual(l.marks[0].word_start, 2);
+}
+
+pub fn bookmarksCodepointOffsetsRoundTripTest(_: std.Io, _: std.mem.Allocator) !void {
+    const text = "名の売れた";
+    // 売 is the third character, byte 6.
+    try testz.expectEqual(rbookmarks.codepointsBefore(text, 6), 2);
+    try testz.expectEqual(rbookmarks.byteOfCodepoint(text, 2), 6);
+    try testz.expectEqual(rbookmarks.byteOfCodepoint(text, 99), text.len);
+}

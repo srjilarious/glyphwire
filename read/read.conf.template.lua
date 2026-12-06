@@ -132,23 +132,29 @@
 --     -- goes either way.
 --     ocr_dialog_placement = "margin",
 --
---     -- Path to an already-*unzipped* Yomitan-format dictionary
---     -- directory -- e.g. a Jitendex download
---     -- (https://jitendex.org/pages/downloads.html) extracted once by
---     -- hand -- for word lookup out of the OCR dialog: click a word in
---     -- the open dialog to see its entry. Point this at the directory
---     -- containing index.json / term_bank_*.json, not at the .zip
---     -- itself; unzipping it on every book opened would be real time to
---     -- pay more than once for a dictionary this size. The first time
---     -- gw-read opens this directory it builds `index.sqlite3` inside
---     -- it from the term banks, a one-time cost; every book after that
---     -- just queries the file directly. Delete `index.sqlite3` to force
---     -- a rebuild after replacing the dictionary's contents. Empty --
---     -- the default -- leaves the feature off, the same as having no
---     -- mokuro sidecar.
+--     -- A Yomitan-format dictionary -- e.g. a Jitendex download
+--     -- (https://jitendex.org/pages/downloads.html) -- for word lookup
+--     -- out of the OCR dialog: click a word in the open dialog to see
+--     -- its entry. Either:
+--     --
+--     --   * the .zip as downloaded. The first open unpacks it and builds
+--     --     an index into read-dicts/<zip name>/ in this directory,
+--     --     keeping only `index.sqlite3` (the term banks are several
+--     --     hundred MB nothing reads again). A new download dropped over
+--     --     the old zip (a different size or mtime) is rebuilt on the
+--     --     next open.
+--     --   * a directory it was unzipped into, holding index.json /
+--     --     term_bank_*.json. The first open builds `index.sqlite3`
+--     --     inside it; delete that file to force a rebuild after
+--     --     replacing the dictionary's contents.
+--     --
+--     -- Either way the build is a one-time cost behind a progress panel;
+--     -- every book after that just queries the index. Empty -- the
+--     -- default -- leaves the feature off, the same as having no mokuro
+--     -- sidecar.
 --     dictionary = "",
 --
---     -- A *second* unzipped Yomitan dictionary directory, holding word
+--     -- A *second* Yomitan dictionary (zip or directory), holding word
 --     -- frequency data (term_meta_bank_*.json) rather than definitions.
 --     -- With one configured, lookup results are ranked commonest-first
 --     -- instead of fewest-deinflections-first, which is what makes a
@@ -173,10 +179,10 @@
 --     --     Japanese, i.e. weighted toward newspapers and books rather
 --     --     than dialogue. Also on Kuuuube's list above.
 --     --
---     -- Unzip it next to the term dictionary and point this at the
---     -- directory, same as `dictionary`. It gets its own index.sqlite3
---     -- inside its own directory, so swapping the frequency list does
---     -- not force the (much larger) term index to be rebuilt.
+--     -- Point this at the zip or its directory, same as `dictionary`.
+--     -- It gets its own index.sqlite3 in its own directory, so swapping
+--     -- the frequency list does not force the (much larger) term index
+--     -- to be rebuilt.
 --     frequency_dictionary = "",
 --
 --     -- Which direction `frequency_dictionary`'s numbers run, because
@@ -366,6 +372,7 @@
 --     --   busy     an AI request in flight; falls through to `page`
 --     --   quiz     a study question waiting for its answer; falls
 --     --            through to `page`
+--     --   marks    the bookmark list (B): takes every key
 --     --
 --     -- Chords are "mod+mod+key", case-insensitive: ctrl, alt, shift,
 --     -- super; keys are glyphwire key names (up, page_down, F5, a, one)
@@ -386,7 +393,8 @@
 --     --   nextBlock tab, prevBlock shift+tab, toggleHints o,
 --     --   cycleLayout v, peek z (hold), toggleDialogHidden \,
 --     --   cycleDictScale s, cycleOcrScale shift+s, startCard c, startAi a,
---     --   askFollowUp i, toggleStudy shift+l, markKnown shift+k, markUnknown shift+u
+--     --   askFollowUp i, toggleStudy shift+l, markKnown shift+k, markUnknown shift+u,
+--     --   toggleBookmark b, showBookmarks shift+b
 --     -- card: accept enter, cancel escape, recrop r, editCard e, nudgeLeft left / h,
 --     --   nudgeRight right / l, nudgeUp up / k, nudgeDown down / j,
 --     --   cropGrow + / =, cropShrink -, scrollPanelDown page_down,
@@ -394,6 +402,8 @@
 --     -- confirm: accept enter / a, cancel escape
 --     -- busy: cancel escape
 --     -- quiz: choose1 1, choose2 2, choose3 3, choose4 4, cancel escape
+--     -- marks: markPrev up / k, markNext down / j, accept enter,
+--     --   deleteMark d / delete, cancel escape / shift+b / q
 --     keys = {
 --         -- page = { ["n"] = "nextPage", ["p"] = "prevPage" },
 --     },
