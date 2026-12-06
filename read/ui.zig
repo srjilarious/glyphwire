@@ -320,6 +320,10 @@ const Chat = struct {
 /// `e` on the preview opening the editor (`CardEdit`) in between.
 const Card = struct {
     note: anki.Note,
+    /// Owned: the bubble's OCR text, as the card was captured. The note's
+    /// sentence may since have been fixed in the editor; this is how the
+    /// dialog still knows the bubble is the card's (`Ui.dialogText`).
+    bubble: []u8,
     phase: union(enum) {
         /// Choosing the context image (`Ui.crop_rects`). `drag` is a
         /// pointer drag in progress: where it started and the box as it
@@ -353,27 +357,40 @@ const Card = struct {
 /// Ctrl+G asks the AI for a reading and meaning when the dictionary hasn't
 /// got it (a set phrase like 名の売れた, past the longest match 売れた).
 /// Enter re-creates the note from the fields; Escape leaves them.
+///
+/// The Sentence field fixes what OCR got wrong (furigana read in with the
+/// kanji, a misread character) on the card alone, not in the book's OCR.
+/// While the editor is open the dialog shows the edited text, so the span
+/// is still picked over it; an edit carries the span along
+/// (`anki.carrySpan`) or, when it crosses one of the span's ends, clears
+/// it.
 const CardEdit = struct {
-    /// Byte span in the bubble's joined text; `start == end` is a
+    /// Byte span in the Sentence field's text; `start == end` is a
     /// sentence card.
     start: usize,
     end: usize,
     /// A click set `start`; the next click sets the end.
     picking_end: bool = false,
     fields: [field_count]LineEdit,
-    focus: usize = 0,
+    /// Starts on Word, the field most edits are for.
+    focus: usize = word,
     status: Status = .none,
     /// Owned: why the AI gave no definition, shown with `.failed`.
     failure: ?[]u8 = null,
     /// The AI definition that's out.
     request: ?struct { job: *ai.Job, future: std.Io.Future(void), key: ai_cache.Key, text: []u8 } = null,
 
-    const field_count = 4;
-    const word = 0;
-    const reading = 1;
-    const meaning = 2;
-    const notes = 3;
-    const labels = [field_count][]const u8{ "Word", "Reading", "Meaning", "AI notes" };
+    const field_count = 5;
+    const sentence = 0;
+    const word = 1;
+    const reading = 2;
+    const meaning = 3;
+    const notes = 4;
+    const labels = [field_count][]const u8{ "Sentence", "Word", "Reading", "Meaning", "AI notes" };
+
+    fn text(self: *const CardEdit) []const u8 {
+        return self.fields[sentence].text();
+    }
     /// How the meaning field joins and splits senses: one field, many senses.
     const sense_sep = " / ";
 
@@ -1430,7 +1447,7 @@ pub const Ui = struct {
 
         // Joined and re-wrapped: mokuro's lines follow the bubble's
         // columns, not the sentence. See `mokuro.joinLines`.
-        const joined = try mokuro.joinLines(self.alloc, block.lines);
+        const joined = try self.dialogText(block);
         // Until `o.text` takes them over; after that, freeing them here
         // would leave `o.text` pointing at freed memory.
         var handed_over = false;
@@ -1468,8 +1485,29 @@ pub const Ui = struct {
         if (shape.vertical) try self.drawVerticalDialog(o, shape, at) else try self.drawHorizontalDialog(o, shape, at);
 
         // The lookup's highlight is in panel cells, which a re-wrap, a
-        // move into a margin or a new text scale (`S`) just changed.
-        if (self.lookup != null) self.highlightLookup();
+        // move into a margin or a new text scale (`S`) just changed. In
+        // the card editor the card's span stands in for it.
+        if (self.cardEdit()) |ed| {
+            self.client.clearSelection(self.dialog_layer) catch {};
+            self.highlightSpan(ed.start, ed.end);
+        } else if (self.lookup != null) self.highlightLookup();
+    }
+
+    /// The text the dialog shows for `block`, owned: its OCR lines joined,
+    /// or, while the card editor is open on this bubble, the card's
+    /// Sentence field, so a fixed OCR mistake shows where the span is
+    /// picked. Everything that reads `Ocr.text.joined` meanwhile is the
+    /// editor's (it holds the keyboard and the dialog's clicks); leaving
+    /// it redraws the OCR.
+    fn dialogText(self: *Ui, block: *const mokuro.Block) ![]u8 {
+        const joined = try mokuro.joinLines(self.alloc, block.lines);
+        const cd = &(self.card orelse return joined);
+        const ed = self.cardEdit() orelse return joined;
+        if (!std.mem.eql(u8, joined, cd.bubble) or std.mem.eql(u8, joined, ed.text())) return joined;
+        // A Sentence field emptied out still shows something to click.
+        if (ed.text().len == 0) return joined;
+        defer self.alloc.free(joined);
+        return self.alloc.dupe(u8, ed.text());
     }
 
     /// A bubble's text laid out for the dialog but not yet placed: the
@@ -3018,7 +3056,12 @@ pub const Ui = struct {
             return;
         }
         if (self.cardEdit()) |ed| {
-            if (try ed.fields[ed.focus].insert(self.alloc, text)) self.side_dirty = true;
+            const before = try self.sentenceBeforeEdit(ed);
+            defer if (before) |b| self.alloc.free(b);
+            if (try ed.fields[ed.focus].insert(self.alloc, text)) {
+                self.side_dirty = true;
+                if (before) |b| self.sentenceEdited(ed, b);
+            }
             return;
         }
 
@@ -3454,9 +3497,13 @@ pub const Ui = struct {
     /// on every `]`/`[` and the highlight resizes to match.
     fn highlightLookup(self: *Ui) void {
         const lk = self.lookup orelse return;
+        self.highlightSpan(lk.source_start, lk.source_start + lk.current().source_len);
+    }
+
+    /// Tints bytes `[start, end)` of the dialog's text as its selection.
+    fn highlightSpan(self: *Ui, start: usize, end: usize) void {
         const o = &(self.ocr orelse return);
-        const start = lk.source_start;
-        const end = start + lk.current().source_len;
+        if (end <= start or end > o.text.joined.len) return;
         const pitch = o.pitch;
         if (o.text.vertical) {
             // Ends on the first and last characters' own slots; the
@@ -4186,11 +4233,16 @@ pub const Ui = struct {
         const block = o.current() orelse return self.cardMessage("open a bubble and click a word first", .{});
 
         const note = self.captureNote(o) catch |err| return self.cardMessage("couldn't start the card ({t})", .{err});
-        const captured = note orelse return self.cardMessage("click a word to look it up, or ask the AI (a), then press c", .{});
+        var captured = note orelse return self.cardMessage("click a word to look it up, or ask the AI (a), then press c", .{});
+        const bubble = self.alloc.dupe(u8, o.text.joined) catch {
+            captured.deinit(self.alloc);
+            return self.cardMessage("couldn't start the card (out of memory)", .{});
+        };
 
         const bounds: crop.Size = .{ .w = self.page_px.w, .h = self.page_px.h };
         self.card = .{
             .note = captured,
+            .bubble = bubble,
             .phase = .{ .crop = .{} },
             .box = crop.initial(self.ocrImageRect(page, block.box), bounds),
         };
@@ -4369,14 +4421,42 @@ pub const Ui = struct {
         const meaning = std.mem.join(alloc, CardEdit.sense_sep, n.glossary) catch return;
         defer alloc.free(meaning);
 
-        var fields: [CardEdit.field_count]LineEdit = .{ .empty, .empty, .empty, .empty };
-        const values = [CardEdit.field_count][]const u8{ if (n.kind == .word) n.term else "", n.reading, meaning, n.ai };
+        var fields: [CardEdit.field_count]LineEdit = .{ .empty, .empty, .empty, .empty, .empty };
+        const values = [CardEdit.field_count][]const u8{ n.sentence, if (n.kind == .word) n.term else "", n.reading, meaning, n.ai };
         for (&fields, values) |*f, v| f.setText(alloc, v) catch {};
         const start = n.cloze_before.len;
         cd.phase = .{ .edit = .{ .start = start, .end = start + n.cloze_inside.len, .fields = fields } };
         self.cardMessage("editing the card: drag over the bubble, or click its first and last character, to set what it's about", .{});
         self.side_dirty = true;
         self.side_reset_scroll = true;
+        // The dialog shows the card's sentence (fixed, if it was) and span.
+        self.dialog_dirty = true;
+    }
+
+    /// The Sentence field changed from `old`: the span carried along, or
+    /// cleared when the edit crossed one of its ends, and the dialog
+    /// redrawn with the new text.
+    fn sentenceEdited(self: *Ui, ed: *CardEdit, old: []const u8) void {
+        self.dialog_dirty = true;
+        self.side_dirty = true;
+        ed.picking_end = false;
+        if (ed.end <= ed.start) return;
+        if (anki.carrySpan(old, ed.text(), ed.start, ed.end)) |s| {
+            ed.start = s.start;
+            ed.end = s.end;
+            return;
+        }
+        ed.start = 0;
+        ed.end = 0;
+        ed.status = .none;
+        self.cardMessage("the edit crossed the span: pick it again, or leave none for a sentence card", .{});
+    }
+
+    /// A copy of the Sentence field's text when it has the focus (and so
+    /// may be about to change), for `sentenceEdited`. Owned.
+    fn sentenceBeforeEdit(self: *Ui, ed: *const CardEdit) !?[]u8 {
+        if (ed.focus != CardEdit.sentence) return null;
+        return try self.alloc.dupe(u8, ed.text());
     }
 
     /// Frees the editor, cancelling an AI definition that's out.
@@ -4412,6 +4492,7 @@ pub const Ui = struct {
         cd.phase = .preview;
         self.side_dirty = true;
         self.side_reset_scroll = true;
+        self.dialog_dirty = true;
         self.cardMessage("edit discarded", .{});
     }
 
@@ -4431,10 +4512,16 @@ pub const Ui = struct {
             self.side_dirty = true;
             return;
         }
+        const before = try self.sentenceBeforeEdit(ed);
+        defer if (before) |b| self.alloc.free(b);
         switch (ed.fields[ed.focus].handleKey(key, k.mods)) {
             .submit => return self.applyEdit(),
             .cancel => return self.leaveEdit(),
-            .moved, .edited => self.side_dirty = true,
+            .moved => self.side_dirty = true,
+            .edited => {
+                self.side_dirty = true;
+                if (before) |b| self.sentenceEdited(ed, b);
+            },
             .ignored => {
                 const action = self.keymaps.lookup(.card, key, k.mods) orelse return;
                 return self.performCard(action);
@@ -4447,8 +4534,9 @@ pub const Ui = struct {
     /// click its last (either order).
     fn editSpanFromDialog(self: *Ui, ed: *CardEdit, anchor: glyphwire.SelectionPoint, active: glyphwire.SelectionPoint, moved: bool) void {
         const o = &(self.ocr orelse return);
-        const cd = &(self.card orelse return);
-        if (!std.mem.eql(u8, o.text.joined, cd.note.sentence)) {
+        // `dialogText` shows the Sentence field over the card's bubble, so
+        // anything else is another bubble (or an emptied field).
+        if (!std.mem.eql(u8, o.text.joined, ed.text())) {
             return self.cardMessage("the dialog shows another bubble than the card's", .{});
         }
         if (moved) {
@@ -4472,17 +4560,18 @@ pub const Ui = struct {
     /// a match fills the word, reading and meaning; none leaves the word
     /// as the selection and the rest as it was, for Ctrl+G or typing.
     fn setEditSpan(self: *Ui, ed: *CardEdit, start: usize, end: usize) void {
-        const cd = &(self.card orelse return);
         const alloc = self.alloc;
         ed.start = start;
         ed.end = end;
         ed.picking_end = false;
         self.side_dirty = true;
+        // Redrawn so the dialog's tint is the span (`renderDialog`).
+        self.dialog_dirty = true;
         if (end <= start) {
             ed.status = .none;
             return self.cardMessage("no span: this will be a sentence card", .{});
         }
-        const text = cd.note.sentence[start..end];
+        const text = ed.text()[start..end];
         if (self.dict) |*d| {
             const freq: ?*dict_mod.Dict = if (self.freq) |*f| f else null;
             if (dict_mod.lookup(alloc, d, freq, self.conf.frequency_order, text) catch null) |m| {
@@ -4509,7 +4598,6 @@ pub const Ui = struct {
     /// bubble (gw-yomi's `define`), from the AI cache when it has been
     /// asked before.
     fn askDefine(self: *Ui, ed: *CardEdit) void {
-        const cd = &(self.card orelse return);
         const alloc = self.alloc;
         if (ed.request != null) return;
         if (ed.end <= ed.start) return self.cardMessage("select what the card is about first", .{});
@@ -4517,8 +4605,8 @@ pub const Ui = struct {
         const provider = self.conf.ai_provider;
         if (provider.needsKey() and self.ai_api_key == null) return self.cardMessage("no API key: ${s} is not set", .{self.conf.aiApiKeyEnv()});
 
-        const text = cd.note.sentence[ed.start..ed.end];
-        const prompt = define_mod.buildPrompt(alloc, .{ .text = text, .sentence = cd.note.sentence, .level = self.conf.learn_level }) catch return;
+        const text = ed.text()[ed.start..ed.end];
+        const prompt = define_mod.buildPrompt(alloc, .{ .text = text, .sentence = ed.text(), .level = self.conf.learn_level }) catch return;
         defer prompt.deinit(alloc);
         const key = ai_cache.key(provider, self.conf.aiModel(), prompt);
         if (self.cacheGet(key)) |cached| {
@@ -4616,7 +4704,9 @@ pub const Ui = struct {
         const ed = &cd.phase.edit;
         const alloc = self.alloc;
         const old = &cd.note;
-        const spanned = ed.end > ed.start;
+        const sentence = ed.text();
+        if (std.mem.trim(u8, sentence, " \t").len == 0) return self.cardMessage("the sentence is empty", .{});
+        const spanned = ed.end > ed.start and ed.end <= sentence.len;
 
         var senses: std.ArrayList([]const u8) = .empty;
         defer senses.deinit(alloc);
@@ -4628,9 +4718,9 @@ pub const Ui = struct {
         const word = std.mem.trim(u8, ed.fields[CardEdit.word].text(), " \t");
         var note = anki.Note.create(alloc, .{
             .kind = if (spanned) .word else .sentence,
-            .term = if (!spanned) old.sentence else if (word.len > 0) word else old.sentence[ed.start..ed.end],
+            .term = if (!spanned) sentence else if (word.len > 0) word else sentence[ed.start..ed.end],
             .reading = if (spanned) std.mem.trim(u8, ed.fields[CardEdit.reading].text(), " \t") else "",
-            .sentence = old.sentence,
+            .sentence = sentence,
             .span_start = if (spanned) ed.start else 0,
             .span_end = if (spanned) ed.end else 0,
             .glossary = senses.items,
@@ -4655,15 +4745,17 @@ pub const Ui = struct {
         self.startAudioProbe();
         self.side_dirty = true;
         self.side_reset_scroll = true;
+        // Back to the bubble's own OCR; the fix lives on the card alone.
+        self.dialog_dirty = true;
         self.cardMessage("card updated", .{});
     }
 
     /// The editor in the side panel: the bubble with the span in brackets,
     /// what the lookup found, the fields with the focused one's caret, and
     /// the keys.
-    fn appendEdit(self: *Ui, a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), ed: *const CardEdit, note: *const anki.Note, width: usize) !void {
+    fn appendEdit(self: *Ui, a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), ed: *const CardEdit, width: usize) !void {
         _ = self;
-        const sentence = note.sentence;
+        const sentence = ed.text();
         const marked = if (ed.end > ed.start)
             try std.fmt.allocPrint(a, "{s}\u{3010}{s}\u{3011}{s}", .{ sentence[0..ed.start], sentence[ed.start..ed.end], sentence[ed.end..] })
         else
@@ -4690,7 +4782,7 @@ pub const Ui = struct {
             try appendWrapped(a, lines, line, width, if (focused) fg_lookup_term else fg_dialog);
         }
         try lines.append(a, .{ .text = "" });
-        try appendWrapped(a, lines, "drag over the bubble, or click its first and last character, to set the span; senses are split by \" / \"", width, fg_dim);
+        try appendWrapped(a, lines, "drag over the bubble, or click its first and last character, to set the span; fix OCR mistakes in Sentence (the card only); senses are split by \" / \"", width, fg_dim);
         try lines.append(a, .{ .text = "tab  field   enter  apply   esc  back", .fg = fg_dim });
         try lines.append(a, .{ .text = "ctrl+g  ask AI   ctrl+x  no span", .fg = fg_dim });
     }
@@ -4722,6 +4814,7 @@ pub const Ui = struct {
             .crop, .preview => {},
         }
         cd.note.deinit(self.alloc);
+        self.alloc.free(cd.bubble);
         self.card = null;
         self.crop_dirty = true;
         self.dialog_dirty = true;
@@ -5079,7 +5172,7 @@ pub const Ui = struct {
         try lines.append(a, .{ .text = "" });
 
         if (cd.phase == .edit) {
-            try self.appendEdit(a, &lines, &cd.phase.edit, &cd.note, inner_max);
+            try self.appendEdit(a, &lines, &cd.phase.edit, inner_max);
             return self.drawSidePanel(lines.items, inner_max, null);
         }
 

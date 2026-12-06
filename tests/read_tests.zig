@@ -991,3 +991,45 @@ pub fn dictzipRefusesAZipWithNoBanksTest(io: std.Io, alloc: std.mem.Allocator) !
     defer s.deinit();
     try testz.expectError(s.openAll(), error.NotAYomitanDictionary);
 }
+
+// ─── anki.carrySpan: the card's span across a sentence edit ───────────
+
+fn expectSpan(got: ?anki.Span, start: usize, end: usize) !void {
+    const s = got orelse return error.SpanDropped;
+    try testz.expectEqual(s.start, start);
+    try testz.expectEqual(s.end, end);
+}
+
+pub fn carrySpanShiftsForAnEditBeforeItTest(_: std.Io, _: std.mem.Allocator) !void {
+    // "ねこがたべる" -> "くろいねこがたべる", span たべる (bytes 9..18).
+    try expectSpan(anki.carrySpan("ねこがたべる", "くろいねこがたべる", 9, 18), 18, 27);
+    // And back: the inserted kana taken out again.
+    try expectSpan(anki.carrySpan("くろいねこがたべる", "ねこがたべる", 18, 27), 9, 18);
+}
+
+pub fn carrySpanLeavesItForAnEditAfterItTest(_: std.Io, _: std.mem.Allocator) !void {
+    try expectSpan(anki.carrySpan("名の売れた男", "名の売れた人", 0, 15), 0, 15);
+}
+
+pub fn carrySpanResizesItForAnEditInsideItTest(_: std.Io, _: std.mem.Allocator) !void {
+    // Furigana OCR read in with the kanji, removed from the word itself:
+    // "食たべる" (span the whole word) -> "食べる".
+    try expectSpan(anki.carrySpan("食たべる", "食べる", 0, 12), 0, 9);
+}
+
+pub fn carrySpanDropsItForAnEditAcrossAnEndTest(_: std.Io, _: std.mem.Allocator) !void {
+    // Span 売れ (6..12) in 名の売れた; replacing の売 crosses its start.
+    try testz.expectTrue(anki.carrySpan("名の売れた", "名が売れた", 3, 9) != null);
+    try testz.expectTrue(anki.carrySpan("名の売れた", "名に買れた", 6, 12) == null);
+    // Deleting the whole span leaves nothing to carry.
+    try testz.expectTrue(anki.carrySpan("名の売れた", "名のた", 6, 12) == null);
+}
+
+pub fn carrySpanComparesWholeCharactersTest(_: std.Io, _: std.mem.Allocator) !void {
+    // 日 (E6 97 A5) -> 旦 (E6 97 A6): the shared lead bytes are not a
+    // shared character, so the edit starts at byte 0 and crosses a span
+    // starting there only if it touches it. Span 本 (3..6) follows it.
+    try expectSpan(anki.carrySpan("日本", "旦本", 3, 6), 3, 6);
+    // Span 日 itself is replaced inside: kept, same length.
+    try expectSpan(anki.carrySpan("日本", "旦本", 0, 3), 0, 3);
+}
