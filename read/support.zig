@@ -22,6 +22,7 @@ pub const archive = gw_yomi.archive;
 pub const mokuro = @import("mokuro.zig");
 pub const place = @import("place.zig");
 pub const dict = gw_yomi.dict;
+pub const dictzip = @import("dictzip.zig");
 pub const kana = gw_yomi.kana;
 pub const ai = @import("ai.zig");
 pub const ai_cache = gw_yomi.ai_cache;

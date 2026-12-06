@@ -857,3 +857,137 @@ pub fn readConfigKeysOverDefaultsTest(_: std.Io, alloc: std.mem.Allocator) !void
     try testz.expectEqual(km.lookup(.page, .space, .{}).?, ractions.Action.none);
     try testz.expectEqual(km.lookup(.card, .y, .{}).?, ractions.Action.accept);
 }
+
+// ─── dictzip: a Yomitan .zip as `dictionary` ───────────────────────────
+
+const dictzip = @import("read_support").dictzip;
+const ydict = @import("read_support").dict;
+
+const mini_dict_zip = @embedFile("data/mini-dict.zip");
+const mini_freq_zip = @embedFile("data/mini-freq.zip");
+
+/// A throwaway config directory holding one zip, named per thread so
+/// parallel runs don't share one.
+const ZipScratch = struct {
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    root: []u8,
+    zip: []u8,
+
+    fn init(io: std.Io, alloc: std.mem.Allocator, zip_bytes: []const u8, name: []const u8) !ZipScratch {
+        const root = try std.fmt.allocPrint(alloc, "dictzip-test-{d}", .{std.Thread.getCurrentId()});
+        errdefer alloc.free(root);
+        std.Io.Dir.cwd().deleteTree(io, root) catch {};
+        try std.Io.Dir.cwd().createDirPath(io, root);
+        const zip = try std.fs.path.join(alloc, &.{ root, name });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = zip, .data = zip_bytes });
+        return .{ .io = io, .alloc = alloc, .root = root, .zip = zip };
+    }
+
+    fn deinit(self: *ZipScratch) void {
+        std.Io.Dir.cwd().deleteTree(self.io, self.root) catch {};
+        self.alloc.free(self.zip);
+        self.alloc.free(self.root);
+    }
+
+    /// `dictzip.open`, stepping a build through to the opened dictionary.
+    fn openAll(self: *ZipScratch) !struct { d: ydict.Dict, built: bool } {
+        switch (try dictzip.open(self.alloc, self.io, self.zip, self.root)) {
+            .ready => |d| return .{ .d = d, .built = false },
+            .building => |j| {
+                var job = j;
+                while (!job.isDone()) job.step() catch |err| {
+                    job.deinit();
+                    return err;
+                };
+                return .{ .d = try job.finish(), .built = true };
+            },
+        }
+    }
+};
+
+pub fn dictzipInstallDirIsTheZipNameUnderReadDictsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const dir = try dictzip.installDir(alloc, "/cfg", "/dl/jitendex-yomitan.ZIP");
+    defer alloc.free(dir);
+    try testz.expectEqualStr(dir, "/cfg/read-dicts/jitendex-yomitan");
+    try testz.expectTrue(dictzip.isZip("a.zip"));
+    try testz.expectFalse(dictzip.isZip("/dicts/jitendex"));
+}
+
+pub fn dictzipSourceRoundTripsAndNoticesAChangeTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const src: dictzip.Source = .{ .path = "/dl/j.zip", .size = 1234, .mtime_ns = 1_765_000_000_123_456_789 };
+    const json = try dictzip.writeSource(alloc, src);
+    defer alloc.free(json);
+    try testz.expectTrue(dictzip.sourceMatches(alloc, json, src));
+    var newer = src;
+    newer.mtime_ns += 1;
+    try testz.expectFalse(dictzip.sourceMatches(alloc, json, newer));
+    var moved = src;
+    moved.path = "/dl/other.zip";
+    try testz.expectFalse(dictzip.sourceMatches(alloc, json, moved));
+    try testz.expectFalse(dictzip.sourceMatches(alloc, "not json", src));
+}
+
+pub fn dictzipInstallsAZipAndKeepsOnlyTheIndexTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try ZipScratch.init(io, alloc, mini_dict_zip, "mini-dict.zip");
+    defer s.deinit();
+
+    var first = try s.openAll();
+    defer first.d.deinit();
+    try testz.expectTrue(first.built);
+    const m = (try ydict.lookup(alloc, &first.d, null, .rank, "食べた")) orelse return error.NoMatch;
+    defer m.deinit(alloc);
+    try testz.expectEqualStr(m.hits[0].entry.term, "食べる");
+
+    // Only the index and its source note are kept; the staging tree is gone.
+    const target = try dictzip.installDir(alloc, s.root, s.zip);
+    defer alloc.free(target);
+    var dir = try std.Io.Dir.cwd().openDir(io, target, .{ .iterate = true });
+    defer dir.close(io);
+    var names: usize = 0;
+    var it = dir.iterate();
+    while (try it.next(io)) |e| {
+        names += 1;
+        try testz.expectTrue(std.mem.eql(u8, e.name, ydict.db_file_name) or std.mem.eql(u8, e.name, dictzip.source_file_name));
+    }
+    try testz.expectEqual(names, 2);
+    const staging = try std.mem.concat(alloc, u8, &.{ target, ".staging" });
+    defer alloc.free(staging);
+    try testz.expectTrue(std.meta.isError(std.Io.Dir.cwd().statFile(io, staging, .{})));
+}
+
+pub fn dictzipOpensAnInstalledZipWithoutRebuildingTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try ZipScratch.init(io, alloc, mini_freq_zip, "mini-freq.zip");
+    defer s.deinit();
+    var first = try s.openAll();
+    first.d.deinit();
+    try testz.expectTrue(first.built);
+
+    var again = try s.openAll();
+    defer again.d.deinit();
+    try testz.expectFalse(again.built);
+    try testz.expectTrue(ydict.hasFrequency(&again.d));
+}
+
+pub fn dictzipRebuildsWhenTheZipChangesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try ZipScratch.init(io, alloc, mini_dict_zip, "words.zip");
+    defer s.deinit();
+    var first = try s.openAll();
+    first.d.deinit();
+
+    // A different download under the same name: other size, other mtime.
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = s.zip, .data = mini_freq_zip });
+    var again = try s.openAll();
+    defer again.d.deinit();
+    try testz.expectTrue(again.built);
+    try testz.expectTrue(ydict.hasFrequency(&again.d));
+}
+
+pub fn dictzipRefusesAZipWithNoBanksTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    // probe.cbz-shaped: a zip, but not a dictionary. An empty zip is the
+    // 22-byte end-of-central-directory record alone.
+    const empty_zip = "PK\x05\x06" ++ "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    var s = try ZipScratch.init(io, alloc, empty_zip, "nothing.zip");
+    defer s.deinit();
+    try testz.expectError(s.openAll(), error.NotAYomitanDictionary);
+}

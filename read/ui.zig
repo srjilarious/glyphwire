@@ -62,6 +62,7 @@ const learn = @import("gw_yomi").learn;
 const quiz_mod = @import("gw_yomi").quiz;
 const chat_mod = @import("gw_yomi").chat;
 const define_mod = @import("gw_yomi").define;
+const dictzip = @import("dictzip.zig");
 const LineEdit = @import("applib").LineEdit;
 const StatusMessage = @import("applib").StatusMessage;
 const zoom = @import("glyphwire").zoom;
@@ -540,12 +541,12 @@ pub const Ui = struct {
     crop_dirty: bool = false,
 
     /// Set for as long as `conf.dictionary` is being indexed for the
-    /// first time -- `run` steps it one `term_bank_*.json` file per tick
-    /// rather than blocking on `dict_mod.loadFromDir` up front, so the
-    /// reader stays responsive and `dict_build_layer` can show progress.
-    /// Null once the build finishes (or never started, because the
-    /// directory was already indexed).
-    dict_build: ?dict_mod.Builder = null,
+    /// first time (or, for a `.zip`, unpacked and indexed: `dictzip`) --
+    /// `run` steps it a small unit per tick rather than blocking on the
+    /// whole build up front, so the reader stays responsive and
+    /// `dict_build_layer` can show progress. Null once the build finishes
+    /// (or never started, because the dictionary was already indexed).
+    dict_build: ?dictzip.Job = null,
     dict_build_dirty: bool = false,
     /// Whether `dict_build` is indexing the frequency list rather than the
     /// term dictionary. The two never build at once -- the frequency build
@@ -685,7 +686,9 @@ pub const Ui = struct {
         return self;
     }
 
-    /// Opens `conf.dictionary`, if one is set. Best effort, the same
+    /// Opens `conf.dictionary`, if one is set: an unzipped directory or a
+    /// Yomitan `.zip` (installed under the config directory, `dictzip`).
+    /// Best effort, the same
     /// policy `loadOcr` follows: a missing directory or a bank that
     /// parses to nothing just leaves `dict` null and word lookup off,
     /// because a book you can still read without a dictionary is not a
@@ -698,7 +701,7 @@ pub const Ui = struct {
     /// takes.
     fn loadDict(self: *Ui) void {
         if (self.conf.dictionary.len == 0) return;
-        const load = dict_mod.openOrBeginBuild(self.alloc, self.client.io, self.conf.dictionary) catch |err| {
+        const load = dictzip.open(self.alloc, self.client.io, self.conf.dictionary, self.config_dir) catch |err| {
             std.log.warn("gw-read: couldn't load dictionary '{s}' ({t}); lookup off", .{ self.conf.dictionary, err });
             return;
         };
@@ -722,7 +725,7 @@ pub const Ui = struct {
     /// competing for the one progress panel.
     fn loadFreqDict(self: *Ui) void {
         if (self.conf.frequency_dictionary.len == 0) return;
-        const load = dict_mod.openOrBeginBuild(self.alloc, self.client.io, self.conf.frequency_dictionary) catch |err| {
+        const load = dictzip.open(self.alloc, self.client.io, self.conf.frequency_dictionary, self.config_dir) catch |err| {
             std.log.warn(
                 "gw-read: couldn't load frequency dictionary '{s}' ({t}); ranking unchanged",
                 .{ self.conf.frequency_dictionary, err },
@@ -2418,23 +2421,30 @@ pub const Ui = struct {
     fn renderDictBuild(self: *Ui) !void {
         self.dict_build_dirty = false;
         const c = self.client;
-        const b = self.dict_build orelse {
+        const job = &(self.dict_build orelse {
             try c.setLayerVisible(self.dict_build_layer, false);
             return;
-        };
+        });
+        const p = job.progress();
 
-        const line1 = if (self.dict_build_is_freq)
+        const line1 = if (p.phase == .unpacking)
+            (if (self.dict_build_is_freq) "Unpacking frequency list..." else "Unpacking dictionary...")
+        else if (self.dict_build_is_freq)
             "Building frequency index..."
         else
             "Building dictionary index...";
-        const line2 = if (self.dict_build_is_freq) try std.fmt.allocPrint(
+        const line2 = if (p.phase == .unpacking) try std.fmt.allocPrint(
+            self.alloc,
+            "file {d} / {d}",
+            .{ p.done, p.total },
+        ) else if (self.dict_build_is_freq) try std.fmt.allocPrint(
             self.alloc,
             "file {d} / {d} -- {d} frequencies indexed",
-            .{ b.file_idx, b.totalFiles(), b.freqs_indexed },
+            .{ p.done, p.total, p.freqs },
         ) else try std.fmt.allocPrint(
             self.alloc,
             "file {d} / {d} -- {d} terms indexed",
-            .{ b.file_idx, b.totalFiles(), b.terms_indexed },
+            .{ p.done, p.total, p.terms },
         );
         defer self.alloc.free(line2);
 
