@@ -251,7 +251,9 @@ An `ls` replacement. An icon grid, or `-l` for a long listing in a
 server-side table that stays sortable by clicking a header after `gw-ls`
 has exited. On Wayland any entry, even from scrollback, can be Alt+dragged
 into another program. Clicking a directory in its output `cd`s there and
-lists it with the same flags (`gw-ls -aS` stays `-aS`).
+lists it with the same flags (`gw-ls -aS` stays `-aS`). Inside a git
+working tree, ignored entries are dimmed and changed ones carry a mark
+after the name, from one time-boxed `git status` per listed directory.
 
 ## gw-grep
 

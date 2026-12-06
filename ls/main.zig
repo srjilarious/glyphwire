@@ -12,6 +12,8 @@ const lsfmt = @import("applib").format;
 const lsicons = @import("applib").icons;
 const lsconfig = @import("ls_support").config;
 const listargs = @import("ls_support").listargs;
+const gitstatus = @import("ls_support").gitstatus;
+const GitState = gitstatus.State;
 const lsentries = @import("applib").entries;
 
 const EntryKind = lsentries.EntryKind;
@@ -93,6 +95,8 @@ pub fn main(init: std.process.Init) !void {
             .{ .longName = "small", .shortName = "S", .description = "Small format: smaller icons (ls.conf.lua small_icon_px, 16 by default) in both the normal and long (-l) listing", .maxNumParams = 0 },
             .{ .longName = "human", .shortName = "h", .description = "Human-readable sizes (KB/MB/GB) -- the default; the explicit opposite of --bytes", .maxNumParams = 0 },
             .{ .longName = "bytes", .description = "Show sizes as a raw byte count instead of KB/MB/GB (wins unless -h is also given)", .maxNumParams = 0 },
+            .{ .longName = "git", .description = "Show git status: ignored entries dimmed, a mark after changed ones (on by default; ls.conf.lua git). Wins over --no-git if both are given", .maxNumParams = 0 },
+            .{ .longName = "no-git", .description = "Don't show git status", .maxNumParams = 0 },
             .{ .longName = "help", .description = "Print this help and exit", .skipsPositionalChecks = true },
             .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
@@ -117,24 +121,34 @@ pub fn main(init: std.process.Init) !void {
     // `--bytes` still gets the readable format).
     const raw_bytes = args.hasOption("bytes") and !args.hasOption("human");
 
+    // `--git` / `--no-git` as given (`--git` wins, so it can force marks
+    // back on under an aliased `--no-git`), null for neither.
+    const git_flag: ?bool = if (args.hasOption("git"))
+        true
+    else if (args.hasOption("no-git"))
+        false
+    else
+        null;
+
     // Never empty: defaultPositionalArgs fills in "." when none are given.
     const operands = args.positionals();
 
+    // Icon sizes and git settings from `~/.config/glyphwire/ls.conf.lua`
+    // (see `ls/config.zig`), or the built-in defaults if there's no file.
+    // Read once here and passed to `writeGrid` / `writeLongTable`.
+    const cfg = cfg: {
+        const dir = glyphwire.configDirPath(alloc, init.environ_map) catch break :cfg lsconfig.LsConfig{};
+        defer alloc.free(dir);
+        break :cfg lsconfig.loadFromDir(alloc, io, dir);
+    };
+
     const listings = try classifyAndList(io, alloc, operands, show_hidden, long_list);
     defer freeListings(alloc, listings);
+    if (git_flag orelse cfg.git) try addGitStates(io, alloc, listings, cfg.git_timeout_ms);
 
     if (glyphwire.Client.connectFromEnv(io, alloc, init.environ_map)) |connected| {
         var client = connected;
         defer client.deinit();
-        // Icon sizes from `~/.config/glyphwire/ls.conf.lua` (see
-        // `ls/config.zig`), or the built-in 32 / 16px defaults if there's
-        // no file. Read once here and passed to `writeGrid` /
-        // `writeLongTable`.
-        const cfg = cfg: {
-            const dir = glyphwire.configDirPath(alloc, init.environ_map) catch break :cfg lsconfig.LsConfig{};
-            defer alloc.free(dir);
-            break :cfg lsconfig.loadFromDir(alloc, io, dir);
-        };
         // Large icons by default in both views; `-S` opts into small ones
         // (also in both); `-L` wins if both are given, so it can force
         // large back on even under an inherited/aliased `-S`. Resolved
@@ -149,6 +163,7 @@ pub fn main(init: std.process.Init) !void {
             .long = long_list,
             .large = large,
             .raw_bytes = raw_bytes,
+            .git = git_flag,
         }, &args_buf);
         for (listings, 0..) |listing, i| {
             // A blank separator row between blocks (only when there's more
@@ -165,9 +180,9 @@ pub fn main(init: std.process.Init) !void {
                 try client.setCursor(c2.row + 1, 0, .{});
             }
             if (long_list) {
-                try writeLongTable(&client, listing.entries, large, raw_bytes, cfg, list_args);
+                try writeLongTable(&client, listing.entries, listing.git, large, raw_bytes, cfg, list_args);
             } else {
-                try writeGrid(&client, listing.entries, large, cfg, list_args);
+                try writeGrid(&client, listing.entries, listing.git, large, cfg, list_args);
             }
         }
     } else |_| {
@@ -185,6 +200,12 @@ const Listing = struct {
     /// unlabeled block.
     header: ?[]const u8,
     entries: []FileEntry,
+    /// The directory operand whose contents `entries` are, or null for the
+    /// loose-files block. Borrowed from the command line.
+    dir: ?[]const u8,
+    /// Each entry's git state, parallel to `entries`, or empty when git
+    /// status is off or unavailable (`addGitStates`). Owned.
+    git: []GitState = &.{},
 };
 
 /// Build a `FileEntry` for a single path named directly on the command
@@ -281,7 +302,7 @@ fn classifyAndList(io: std.Io, alloc: std.mem.Allocator, operands: []const []con
 
     if (loose.items.len > 0) {
         const owned = try loose.toOwnedSlice(alloc); // `loose` is now empty
-        listings.append(alloc, .{ .header = null, .entries = owned }) catch |err| {
+        listings.append(alloc, .{ .header = null, .entries = owned, .dir = null }) catch |err| {
             freeEntries(alloc, owned);
             return err;
         };
@@ -301,7 +322,7 @@ fn classifyAndList(io: std.Io, alloc: std.mem.Allocator, operands: []const []con
             }
         else
             null;
-        listings.append(alloc, .{ .header = header, .entries = entries }) catch |err| {
+        listings.append(alloc, .{ .header = header, .entries = entries, .dir = dir_op }) catch |err| {
             if (header) |h| alloc.free(h);
             freeEntries(alloc, entries);
             return err;
@@ -315,8 +336,105 @@ fn freeListings(alloc: std.mem.Allocator, listings: []Listing) void {
     for (listings) |l| {
         if (l.header) |h| alloc.free(h);
         freeEntries(alloc, l.entries);
+        alloc.free(l.git);
     }
     alloc.free(listings);
+}
+
+/// One `git status` run feeding a listing: a directory operand's
+/// contents, or the loose-file operands that share one parent directory.
+const GitRun = struct {
+    pending: gitstatus.Pending,
+    listing: usize,
+    /// For a loose-files run, the parent directory its entries share
+    /// (`looseParent`); null for a directory listing.
+    parent: ?[]const u8,
+};
+
+/// Fills each listing's `git` from `git status` (see `ls/gitstatus.zig`).
+/// Every run is started before any is read, so they overlap, and all of
+/// them share one `timeout_ms` budget: a listing whose git misses it is
+/// drawn without marks, the others keep theirs.
+fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeout_ms: u32) !void {
+    var runs: std.ArrayList(GitRun) = .empty;
+    defer runs.deinit(alloc);
+    // Whatever's still pending on an error: reaped, not leaked as zombies.
+    errdefer for (runs.items) |*r| gitstatus.cancel(io, alloc, &r.pending);
+
+    const deadline = std.Io.Timestamp.now(io, .awake).toMilliseconds() + timeout_ms;
+
+    for (listings, 0..) |listing, li| {
+        if (listing.entries.len == 0) continue;
+        if (listing.dir) |dir| {
+            try runs.ensureUnusedCapacity(alloc, 1);
+            if (try gitstatus.start(io, alloc, dir, &.{"."})) |p| {
+                runs.appendAssumeCapacity(.{ .pending = p, .listing = li, .parent = null });
+            }
+            continue;
+        }
+        // Loose operands: one run per parent directory, limited to the
+        // operands' own names, so `gw-ls *.zig` is one git and not one per
+        // file.
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(alloc);
+        for (listing.entries, 0..) |entry, ei| {
+            const parent = looseParent(entry.name);
+            const seen = for (listing.entries[0..ei]) |earlier| {
+                if (std.mem.eql(u8, looseParent(earlier.name), parent)) break true;
+            } else false;
+            if (seen) continue;
+            names.clearRetainingCapacity();
+            for (listing.entries[ei..]) |e| {
+                if (std.mem.eql(u8, looseParent(e.name), parent)) try names.append(alloc, std.fs.path.basename(e.name));
+            }
+            try runs.ensureUnusedCapacity(alloc, 1);
+            if (try gitstatus.start(io, alloc, parent, names.items)) |p| {
+                runs.appendAssumeCapacity(.{ .pending = p, .listing = li, .parent = parent });
+            }
+        }
+    }
+
+    // From here on every run is finished (reaped) whatever happens, so
+    // the errdefer above has nothing left to cancel.
+    const all = try runs.toOwnedSlice(alloc);
+    defer alloc.free(all);
+    for (all, 0..) |*run, ri| {
+        var marks = gitstatus.finish(io, alloc, &run.pending, deadline) orelse continue;
+        defer marks.deinit(alloc);
+        const listing = &listings[run.listing];
+        if (listing.git.len == 0) {
+            listing.git = alloc.alloc(GitState, listing.entries.len) catch |err| {
+                for (all[ri + 1 ..]) |*rest| gitstatus.cancel(io, alloc, &rest.pending);
+                return err;
+            };
+            @memset(listing.git, .none);
+        }
+        for (listing.entries, 0..) |entry, ei| {
+            if (run.parent) |parent| {
+                if (!std.mem.eql(u8, looseParent(entry.name), parent)) continue;
+                listing.git[ei] = marks.get(std.fs.path.basename(entry.name));
+            } else {
+                listing.git[ei] = marks.get(entry.name);
+            }
+        }
+    }
+}
+
+/// The directory a loose operand sits in, as git's `-C` takes it.
+fn looseParent(operand: []const u8) []const u8 {
+    return std.fs.path.dirname(operand) orelse ".";
+}
+
+/// `git[i]`, or `.none` when the listing carries no git states.
+fn gitStateAt(git: []const GitState, i: usize) GitState {
+    return if (i < git.len) git[i] else .none;
+}
+
+/// Whether any entry gets a mark after its name: what decides if the
+/// grid reserves columns for one.
+fn anyGitMark(git: []const GitState) bool {
+    for (git) |g| if (g.mark() != null) return true;
+    return false;
 }
 
 // ── Styling ────────────────────────────────────────────────────────────────
@@ -386,6 +504,30 @@ fn permTypeColor(kind: EntryKind) glyphwire.Color {
         .sym_link => symlink_color,
         .other => role(.special), // device/socket/fifo
         .file => perm_none,
+    };
+}
+
+/// The name colour for an entry, dimmed to the `hidden` roles (what
+/// zoe's tree uses for an ignored file shown anyway) when git ignores it.
+fn nameColor(kind: EntryKind, git: GitState) glyphwire.Color {
+    if (git == .ignored) return if (kind == .directory) role(.hidden_dir) else role(.hidden);
+    return switch (kind) {
+        .directory => dir_color,
+        .sym_link => symlink_color,
+        else => file_color,
+    };
+}
+
+/// The colour of a git mark (`GitState.mark`), by how much it wants
+/// attention: a conflict red, unstaged work yellow, staged green, an
+/// untracked file the quiet cyan of something git doesn't know yet.
+fn gitMarkColor(git: GitState) glyphwire.Color {
+    return switch (git) {
+        .conflict => ansi(.bright, .red),
+        .modified => ansi(.normal, .yellow),
+        .staged, .renamed => ansi(.normal, .green),
+        .untracked => ansi(.normal, .cyan),
+        .none, .ignored => file_color,
     };
 }
 
@@ -501,7 +643,7 @@ fn maxDisplayLen(entries: []const FileEntry) usize {
 /// other tools) doesn't have to share this process's cwd, and a listing
 /// that mixes directories (the multi-operand loose-files block) still
 /// tags each entry with its own real path.
-fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, large: bool, cfg: lsconfig.LsConfig, list_args: []const []const u8) !void {
+fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, git: []const GitState, large: bool, cfg: lsconfig.LsConfig, list_args: []const []const u8) !void {
     if (entries.len == 0) return;
     const alloc = client.alloc;
     var buf: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
@@ -548,7 +690,10 @@ fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, large: bool,
     // allows (single-column if it doesn't fit two), then fill them
     // column-major.
     const layer = try client.getSize();
-    const grid = gridlayout.compute(entries.len, maxDisplayLen(entries), layer.cols, .{
+    // A git mark is a space and one cell after the name; every name area
+    // makes room for it when any entry has one, so marks never get cut.
+    const mark_cols: usize = if (anyGitMark(git)) 2 else 0;
+    const grid = gridlayout.compute(entries.len, maxDisplayLen(entries) + mark_cols, layer.cols, .{
         .icon_cols = icon_col_width,
         .block_rows = block_rows,
     });
@@ -647,15 +792,19 @@ fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, large: bool,
             // into the next column. A single-column listing keeps the
             // full name -- nothing to collide with.
             const name_text = if (grid.cols > 1)
-                gridlayout.truncateToCols(&name_buf, raw_name, grid.name_cols)
+                gridlayout.truncateToCols(&name_buf, raw_name, grid.name_cols -| mark_cols)
             else
                 raw_name;
-            const name_fg: glyphwire.Color = switch (entry.kind) {
-                .directory => dir_color,
-                .sym_link => symlink_color,
-                else => file_color,
-            };
-            try draw_batch.writeText(name_text, .{ .fg = name_fg, .metadata_id = metadata_id });
+            const git_state = gitStateAt(git, index);
+            try draw_batch.writeText(name_text, .{ .fg = nameColor(entry.kind, git_state), .metadata_id = metadata_id });
+            if (git_state.mark()) |mark| {
+                // Right after the name rather than in a column of its
+                // own, so it reads as part of the entry; tagged with the
+                // entry's id so a click on it picks the entry too.
+                var mark_buf: [8]u8 = undefined;
+                const mark_text = std.fmt.bufPrint(&mark_buf, " {s}", .{mark}) catch mark;
+                try draw_batch.writeText(mark_text, .{ .fg = gitMarkColor(git_state), .metadata_id = metadata_id });
+            }
             // Mark the name's first cell as the entry's focus cell, the
             // same landing point the `-l` table gets from its `focus`
             // Name column. The icon cells ahead of it are blank, so
@@ -781,7 +930,7 @@ const id_name_col_max = 16;
 /// whole viewport (it scrolled the layer as it drew, terminal-style), so
 /// there's no spare on-screen row: the cursor lands on the last line and
 /// one newline is emitted to scroll a blank gap in before the prompt.
-fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, large: bool, raw_bytes: bool, cfg: lsconfig.LsConfig, list_args: []const []const u8) !void {
+fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, git: []const GitState, large: bool, raw_bytes: bool, cfg: lsconfig.LsConfig, list_args: []const []const u8) !void {
     const alloc = client.alloc;
     const cur = try client.getCursor(.{});
 
@@ -810,6 +959,12 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, large: 
     defer {
         for (scratch.items) |s| alloc.free(s);
         scratch.deinit(alloc);
+    }
+    // The two-span Name cells of entries with a git mark, same lifetime.
+    var span_scratch: std.ArrayList([]glyphwire.Client.TableSpanInput) = .empty;
+    defer {
+        for (span_scratch.items) |s| alloc.free(s);
+        span_scratch.deinit(alloc);
     }
 
     // Resolve owner / group *names* for every entry up front: the User
@@ -937,26 +1092,17 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, large: 
     for (entries, 0..) |entry, i| {
         const metadata_id = metas[i];
 
-        var name_text: []u8 = undefined;
-        var name_fg: glyphwire.Color = undefined;
-        switch (entry.kind) {
-            .directory => {
-                name_text = try std.fmt.allocPrint(alloc, "{s}/", .{entry.name});
-                name_fg = dir_color;
-            },
-            .sym_link => {
-                name_text = if (entry.link_target) |tgt|
-                    try std.fmt.allocPrint(alloc, "{s} -> {s}", .{ entry.name, tgt })
-                else
-                    try alloc.dupe(u8, entry.name);
-                name_fg = symlink_color;
-            },
-            else => {
-                name_text = try alloc.dupe(u8, entry.name);
-                name_fg = file_color;
-            },
-        }
+        const name_text: []u8 = switch (entry.kind) {
+            .directory => try std.fmt.allocPrint(alloc, "{s}/", .{entry.name}),
+            .sym_link => if (entry.link_target) |tgt|
+                try std.fmt.allocPrint(alloc, "{s} -> {s}", .{ entry.name, tgt })
+            else
+                try alloc.dupe(u8, entry.name),
+            else => try alloc.dupe(u8, entry.name),
+        };
         try scratch.append(alloc, name_text);
+        const git_state = gitStateAt(git, i);
+        const name_fg = nameColor(entry.kind, git_state);
 
         var size_buf: [24]u8 = undefined;
         const size_text = try alloc.dupe(u8, lsfmt.formatSize(&size_buf, entry.size, raw_bytes));
@@ -994,6 +1140,19 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, large: 
         // `"name -> target"`), so the table's Name sort matches
         // `sortEntries` and a plain `ls` exactly.
         row[8] = .{ .display = name_text, .sort_key = .{ .text = entry.name }, .icon = iconForEntry(entry), .fg = name_fg, .metadata_id = metadata_id };
+        if (git_state.mark()) |mark| {
+            // The git mark follows the name inside the same cell, as a
+            // second span in its own colour: same place the grid puts it,
+            // and no extra column to size.
+            const mark_text = try std.fmt.allocPrint(alloc, " {s}", .{mark});
+            try scratch.append(alloc, mark_text);
+            const spans = try alloc.alloc(glyphwire.Client.TableSpanInput, 2);
+            try span_scratch.append(alloc, spans);
+            spans[0] = .{ .text = name_text };
+            spans[1] = .{ .text = mark_text, .fg = gitMarkColor(git_state) };
+            row[8].display = "";
+            row[8].spans = spans;
+        }
         rows[i] = row;
     }
 
@@ -1055,7 +1214,7 @@ fn writePlain(io: std.Io, listings: []const Listing, long_list: bool, raw_bytes:
             var total_buf: [24]u8 = undefined;
             try w.interface.print("total {s}\n", .{std.mem.trim(u8, lsfmt.formatSize(&total_buf, total_bytes, raw_bytes), " ")});
         }
-        for (listing.entries) |entry| {
+        for (listing.entries, 0..) |entry, ei| {
             // Same exa-style column order the glyphwire `-l` table uses:
             // perms, size, owner:group, time, then the name.
             if (long_list) {
@@ -1078,6 +1237,9 @@ fn writePlain(io: std.Io, listings: []const Listing, long_list: bool, raw_bytes:
                     try w.interface.print("{s}", .{entry.name}),
                 else => try w.interface.print("{s}", .{entry.name}),
             }
+            // The mark, uncoloured; ignored entries can't dim in plain
+            // text, so they go unmarked.
+            if (gitStateAt(listing.git, ei).mark()) |mark| try w.interface.print(" {s}", .{mark});
             try w.interface.print("\n", .{});
         }
     }

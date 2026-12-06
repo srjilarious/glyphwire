@@ -393,3 +393,124 @@ pub fn entryMetadataCarriesListArgsOnDirectoriesTest(_: std.Io, alloc: std.mem.A
     defer alloc.free(f);
     try testz.expectTrue(std.mem.indexOf(u8, f, "list_args") == null);
 }
+
+/// `--git` / `--no-git` ride along only when one was given; null leaves
+/// the next listing to `ls.conf.lua`.
+pub fn listArgsCarryGitOnlyWhenGivenTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [listargs.max][]const u8 = undefined;
+    const unset = listargs.args(.{ .hidden = false, .long = false, .large = true, .raw_bytes = false }, &buf);
+    try testz.expectEqual(unset.len, 1);
+
+    const off = listargs.args(.{ .hidden = true, .long = true, .large = false, .raw_bytes = true, .git = false }, &buf);
+    try testz.expectEqual(off.len, listargs.max);
+    try testz.expectEqualStr(off[4], "--no-git");
+
+    const on = listargs.args(.{ .hidden = false, .long = false, .large = true, .raw_bytes = false, .git = true }, &buf);
+    try testz.expectEqualStr(on[1], "--git");
+}
+
+// ─── ls.conf.lua git keys ───────────────────────────────────────────────
+
+pub fn lsConfigGitDefaultsAndOverridesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var d = lsconfig.load(alloc, "");
+    defer d.deinit(alloc);
+    try testz.expectTrue(d.config.git);
+    try testz.expectEqual(d.config.git_timeout_ms, @as(u32, 250));
+
+    var r = lsconfig.load(alloc, "config = { git = false, git_timeout_ms = 99999 }");
+    defer r.deinit(alloc);
+    try testz.expectFalse(r.config.git);
+    try testz.expectEqual(r.config.git_timeout_ms, lsconfig.git_timeout_max);
+}
+
+// ─── gitstatus.parse ────────────────────────────────────────────────────
+
+const gitstatus = @import("ls_support").gitstatus;
+
+/// Porcelain v2 records, NUL-separated as `-z` writes them, for a listing
+/// of the working tree's top.
+const porcelain_top =
+    "1 .M N... 100644 100644 100644 aaaa bbbb build.zig\x00" ++
+    "1 M. N... 100644 100644 100644 aaaa bbbb staged.zig\x00" ++
+    "1 MM N... 100644 100644 100644 aaaa bbbb both.zig\x00" ++
+    "2 R. N... 100644 100644 100644 aaaa bbbb R100 new name.zig\x00old.zig\x00" ++
+    "u UU N... 100644 100644 100644 100644 aaaa bbbb cccc merge.zig\x00" ++
+    "? notes.md\x00" ++
+    "! zig-out/\x00" ++
+    "! src/gen.zig\x00" ++
+    "1 .M N... 100644 100644 100644 aaaa bbbb src/a.zig\x00" ++
+    "? src/new.zig\x00" ++
+    "? docs/draft.md\x00" ++
+    "u AA N... 100644 100644 100644 100644 aaaa bbbb cccc deep/x/y.zig\x00";
+
+pub fn gitParseDirectStatesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.parse(alloc, porcelain_top, "");
+    defer m.deinit(alloc);
+    try testz.expectEqual(m.get("build.zig"), .modified);
+    try testz.expectEqual(m.get("staged.zig"), .staged);
+    // Staged and then changed again: the working tree wins.
+    try testz.expectEqual(m.get("both.zig"), .modified);
+    // A path with a space, and the rename's old path is not an entry.
+    try testz.expectEqual(m.get("new name.zig"), .renamed);
+    try testz.expectEqual(m.get("old.zig"), .none);
+    try testz.expectEqual(m.get("merge.zig"), .conflict);
+    try testz.expectEqual(m.get("notes.md"), .untracked);
+    // An ignored directory comes with a trailing `/`.
+    try testz.expectEqual(m.get("zig-out"), .ignored);
+    try testz.expectEqual(m.get("clean.zig"), .none);
+}
+
+/// A directory shows the worst state below it, and ignored files inside
+/// a tracked directory don't make it ignored.
+pub fn gitParseRollsUpDirectoriesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.parse(alloc, porcelain_top, "");
+    defer m.deinit(alloc);
+    try testz.expectEqual(m.get("src"), .modified);
+    try testz.expectEqual(m.get("docs"), .untracked);
+    try testz.expectEqual(m.get("deep"), .conflict);
+}
+
+/// Listing a subdirectory keeps only its children, by their own names.
+pub fn gitParseSubdirectoryPrefixTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.parse(alloc, porcelain_top, "src/");
+    defer m.deinit(alloc);
+    try testz.expectEqual(m.get("a.zig"), .modified);
+    try testz.expectEqual(m.get("new.zig"), .untracked);
+    try testz.expectEqual(m.get("gen.zig"), .ignored);
+    try testz.expectEqual(m.get("build.zig"), .none);
+
+    var deep = try gitstatus.parse(alloc, porcelain_top, "deep/");
+    defer deep.deinit(alloc);
+    try testz.expectEqual(deep.get("x"), .conflict);
+}
+
+/// Inside an untracked or ignored directory git names only that
+/// directory; every child listed shares its state.
+pub fn gitParseInsideReportedDirectoryTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.parse(alloc, "! zig-out/\x00", "zig-out/bin/");
+    defer m.deinit(alloc);
+    try testz.expectEqual(m.get("gw-ls"), .ignored);
+
+    var same = try gitstatus.parse(alloc, "? scratch/\x00", "scratch/");
+    defer same.deinit(alloc);
+    try testz.expectEqual(same.get("anything"), .untracked);
+}
+
+pub fn gitParseSkipsMalformedRecordsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.parse(alloc, "# branch.oid abc\x001 .M\x00?\x00zz\x00? ok.txt\x00", "");
+    defer m.deinit(alloc);
+    try testz.expectEqual(m.map.count(), 1);
+    try testz.expectEqual(m.get("ok.txt"), .untracked);
+}
+
+pub fn gitPrefixOfTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [64]u8 = undefined;
+    try testz.expectEqualStr(gitstatus.prefixOf(&buf, "/r", "/r").?, "");
+    try testz.expectEqualStr(gitstatus.prefixOf(&buf, "/r", "/r/a/b").?, "a/b/");
+    try testz.expectEqualStr(gitstatus.prefixOf(&buf, "/", "/etc").?, "etc/");
+}
+
+/// `findTop` refuses a path inside `.git`, where status means nothing.
+pub fn gitFindTopRefusesGitDirTest(io: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectTrue(gitstatus.findTop(io, "/nowhere/.git/objects") == null);
+}

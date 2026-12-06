@@ -7,7 +7,8 @@
 //! `ls_support` module so
 //! `tests/ls_tests.zig` can exercise the parse without a running client.
 //!
-//! Right now `ls.conf.lua` only carries the on-screen icon sizes; colour
+//! Right now `ls.conf.lua` carries the on-screen icon sizes and the git
+//! status marks (`ls/gitstatus.zig`); colour
 //! overrides are expected to land here later as a nested `colors = { ... }`
 //! table, which is why it's a Lua script and not a flat key=value file.
 
@@ -28,7 +29,20 @@ pub const LsConfig = struct {
     large_icon_px: u32 = 32,
     /// The default grid and `-l` (non-`-L`) table rows.
     small_icon_px: u32 = 16,
+    /// Git status on names: ignored entries dimmed, a mark after changed
+    /// ones. `--git` / `--no-git` override it for one run.
+    git: bool = true,
+    /// How long gw-ls waits for `git status` before drawing the listing
+    /// without marks. gw-ls runs on every `cd` the shell lists, so this is
+    /// what a huge repository can add to a prompt, at most.
+    git_timeout_ms: u32 = 250,
 };
+
+/// Bounds for `git_timeout_ms`: at least long enough for git to start,
+/// at most a delay you'd still accept on every listing.
+pub const git_timeout_min: u32 = 10;
+pub const git_timeout_max: u32 = 5000;
+const git_timeout: luaconf.Range(u32) = .{ .min = git_timeout_min, .max = git_timeout_max };
 
 /// Sane bounds for the icon-size keys -- below `min` an icon is a few
 /// unreadable pixels, above `max` one entry's band would swallow the
@@ -63,6 +77,8 @@ pub fn load(alloc: std.mem.Allocator, source: [:0]const u8) LoadResult {
 fn apply(cfg: *LsConfig, lua: *Lua) void {
     if (conf.uint(lua, u32, "large_icon_px", icon_px)) |v| cfg.large_icon_px = v;
     if (conf.uint(lua, u32, "small_icon_px", icon_px)) |v| cfg.small_icon_px = v;
+    if (conf.boolean(lua, "git")) |v| cfg.git = v;
+    if (conf.uint(lua, u32, "git_timeout_ms", git_timeout)) |v| cfg.git_timeout_ms = v;
 }
 
 /// `load`, but reading the file from `config_dir`. A missing file is the

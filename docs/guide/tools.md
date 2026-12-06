@@ -5,7 +5,7 @@ Five smaller programs that mostly work from the shell: two that draw
 interactive output into the scrollback, the history picker behind
 Ctrl+R, an image viewer, and the remote end of an ssh session.
 
-This page covers `gw-ls` 0.10.0, `gw-grep` 0.10.0, `gw-hist` 0.9.0,
+This page covers `gw-ls` 0.11.0, `gw-grep` 0.10.0, `gw-hist` 0.9.0,
 `gw-view` 0.12.0 and `gw-agent` 0.9.0.
 
 ## gw-ls
@@ -22,6 +22,14 @@ table. The table is kept by the window, not the program, so long after
 | `-a`, `--hidden` | Include dotfiles |
 | `-L`, `--large` / `-S`, `--small` | Large icons (the default) or small, compact rows |
 | `--bytes` | Sizes as a byte count instead of KB / MB / GB |
+| `--git` / `--no-git` | Show or hide git status (shown by default) |
+
+Inside a git working tree, files git ignores are dimmed and changed ones
+get a mark after the name: ✖ conflict, ● modified, ✚ staged, » renamed,
+? untracked. A directory shows the worst mark of anything inside it. The
+status comes from `git status`, and if that takes longer than
+`git_timeout_ms` (250 ms) the listing is drawn without marks rather than
+late.
 
 Clicking an entry in the output runs its open action: a directory `cd`s
 there and lists it again with the same flags (`gw-ls -aS` stays `-aS`),
@@ -34,10 +42,10 @@ gw-shell's `open_actions` (see [gw-shell](gw-shell.md#shellconflua)).
 (`alias("ls", "gw-ls -S")` in `shell.conf.lua`).
 
 **ls.conf.lua** ([template](../../ls/ls.conf.template.lua)) sets the
-icon sizes:
+icon sizes and the git status:
 
 ```lua
-config = { small_icon_px = 16, large_icon_px = 32 }
+config = { small_icon_px = 16, large_icon_px = 32, git = true, git_timeout_ms = 250 }
 ```
 
 Which icon set is drawn (Oxygen, Material, Papirus) is `icon_theme` in

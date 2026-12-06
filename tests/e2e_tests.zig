@@ -2048,8 +2048,10 @@ pub fn lsClientWritesEntriesOverRealSocketTest(_: std.Io, alloc: std.mem.Allocat
     defer environ_map.deinit();
     try helpers.putSessionEnv(&environ_map, socket_path);
 
+    // `--no-git`: the fixture sits untracked in the checkout, and the
+    // `?` marks that would earn it widen every column this test measures.
     var child = try spawnChecked(io, .{
-        .argv = &.{ ls_path, tmp_name },
+        .argv = &.{ ls_path, "--no-git", tmp_name },
         .environ_map = &environ_map,
     });
     const term = try child.wait(io);

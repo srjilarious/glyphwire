@@ -9,17 +9,21 @@
 //! The flags are the resolved display, not the command line as typed:
 //! `-L` or `-S` is always there, so an alias that adds `-S` to `gw-ls`
 //! can't turn a large listing small on the way down, and the operands
-//! never are, since the picked directory replaces them.
+//! never are, since the picked directory replaces them. Git marks are
+//! the exception: a flag only when one was given, so a listing without
+//! one keeps following `ls.conf.lua`.
 
 pub const Display = struct {
     hidden: bool,
     long: bool,
     large: bool,
     raw_bytes: bool,
+    /// `--git` / `--no-git` as given, or null to leave it to `ls.conf.lua`.
+    git: ?bool = null,
 };
 
 /// The most `args` ever returns.
-pub const max = 4;
+pub const max = 5;
 
 /// `d` as gw-ls flags, in `buf`.
 pub fn args(d: Display, buf: *[max][]const u8) []const []const u8 {
@@ -36,6 +40,10 @@ pub fn args(d: Display, buf: *[max][]const u8) []const []const u8 {
     n += 1;
     if (d.raw_bytes) {
         buf[n] = "--bytes";
+        n += 1;
+    }
+    if (d.git) |g| {
+        buf[n] = if (g) "--git" else "--no-git";
         n += 1;
     }
     return buf[0..n];

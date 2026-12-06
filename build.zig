@@ -109,7 +109,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-ls",
-        .version = "0.10.0",
+        .version = "0.11.0",
         .root = "ls/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "ls_support", "applib" },
         .lua = true,

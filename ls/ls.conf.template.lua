@@ -32,4 +32,16 @@
 --
 --     -- `ls -L` (the default format) and `ls -l -L`.
 --     large_icon_px = 32,
+--
+--     -- Git status on names inside a working tree: ignored entries
+--     -- dimmed, and a mark after changed ones (a directory shows the
+--     -- worst state inside it):
+--     --   ✖ conflict   ● modified   ✚ staged   » renamed   ? untracked
+--     -- `--git` / `--no-git` override this for one run.
+--     git = true,
+--
+--     -- How long to wait for `git status`, in milliseconds (10..5000).
+--     -- Past it the listing draws without marks, so a huge repository
+--     -- never slows a listing down by more than this.
+--     git_timeout_ms = 250,
 -- }
