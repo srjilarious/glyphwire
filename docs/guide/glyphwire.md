@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.34.0.
+This page covers `glyphwire` 0.34.1.
 
 ![glyphwire-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -223,6 +223,7 @@ Every option, grouped:
 | `default_program` | unset (the shell) | What a new window runs, e.g. `"gmux"`; see [above](#starting-in-gmux-or-anything-else) |
 | `pane_scopes` | `true` | Run each pane's program in its own systemd user scope; see [above](#panes-memory-and-closing) |
 | `remote_clipboard_read` | `true` | Let programs in a remote session (`gwssh`, `glyphwire --ssh`) read this machine's clipboard; see [gw-shell's Remote shells](gw-shell.md#remote-shells) |
+| `max_image_side`, `max_image_pixels` | `16384`, `67108864` | The largest image a program may send (a side, and in all); a larger one gets an error rather than being decoded. At most `32768` and `268435456` |
 | `icon_theme` | `"oxygen"` | File-type icons: `"oxygen"`, `"material"`, `"papirus"` |
 | `profile`, `profile_hud`, ... | `false` | A frame-timing profiler for measuring the renderer (Ctrl+Alt+Shift+P shows its HUD) |
 

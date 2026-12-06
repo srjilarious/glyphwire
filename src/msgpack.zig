@@ -43,6 +43,11 @@ pub const Error = error{
 /// How deep `decode` / `skip` will follow nested arrays and maps.
 pub const max_depth = 64;
 
+/// The most elements a decoded array reserves before its elements arrive.
+/// Larger arrays grow as they decode, so what is allocated follows what
+/// the frame really holds, not what its header claims.
+pub const initial_array_capacity = 1024;
+
 /// A value left encoded. Decoding into `Raw` yields the exact bytes of one
 /// value without interpreting them; encoding a `Raw` splices its bytes in
 /// verbatim. What lets a `batch` hand its sub-messages around, and the
@@ -628,9 +633,15 @@ pub fn decodeFrom(comptime T: type, arena: std.mem.Allocator, r: *Reader, option
                 };
                 try r.enter();
                 defer r.leave();
-                const out = try arena.alloc(p.child, n);
-                for (out) |*x| x.* = try decodeFrom(p.child, arena, r, options);
-                return out;
+                // `n` is checked against the bytes left (`Reader.count`),
+                // but one byte can become a large element: sizing the
+                // slice off `n` up front would let a 128 MiB frame of
+                // one-byte elements ask for `n * @sizeOf(child)` before
+                // the first one failed to decode (review S10). Grown as
+                // elements actually decode instead, from a capped start.
+                var out: std.ArrayList(p.child) = try .initCapacity(arena, @min(n, initial_array_capacity));
+                for (0..n) |_| try out.append(arena, try decodeFrom(p.child, arena, r, options));
+                return out.items;
             },
             .one => {
                 // Undo the token read: the pointee decodes the whole value.
@@ -765,8 +776,9 @@ fn decodeJsonValue(arena: std.mem.Allocator, r: *Reader, options: DecodeOptions)
         .array => |n| blk: {
             try r.enter();
             defer r.leave();
-            var a: std.json.Array = try .initCapacity(arena, n);
-            for (0..n) |_| a.appendAssumeCapacity(try decodeJsonValue(arena, r, options));
+            // Grown as it decodes, for the reason in `decodeFrom`'s slices.
+            var a: std.json.Array = try .initCapacity(arena, @min(n, initial_array_capacity));
+            for (0..n) |_| try a.append(try decodeJsonValue(arena, r, options));
             break :blk .{ .array = a };
         },
         .map => |n| blk: {

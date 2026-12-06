@@ -487,6 +487,7 @@ pub fn main(init: std.process.Init) !void {
     // Read by `get_clipboard` from remote programs; set before anything
     // can connect.
     srv.session.remote_clipboard_read = host_cfg.remote_clipboard_read;
+    srv.session.image_limits = host_cfg.image_limits.clamped();
 
     if (ssh_dest) |dest| {
         // `--ssh`: no local gw-shell. The remote agent's clients drive

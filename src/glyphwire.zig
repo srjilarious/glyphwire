@@ -97,6 +97,7 @@ pub const default_image_sweep_budget = core.default_image_sweep_budget;
 pub const ImageFormat = core.ImageFormat;
 pub const detectImageFormat = core.detectImageFormat;
 pub const imageDimensions = core.imageDimensions;
+pub const ImageLimits = core.ImageLimits;
 pub const ImageOrientation = core.ImageOrientation;
 pub const imageOrientation = core.imageOrientation;
 pub const pngDimensions = core.pngDimensions;

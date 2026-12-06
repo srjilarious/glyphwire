@@ -298,6 +298,7 @@ pub const Background = union(enum) {
 pub const ImageInfo = image.ImageInfo;
 pub const ImageFormat = image.ImageFormat;
 pub const ImageError = image.ImageError;
+pub const ImageLimits = image.ImageLimits;
 pub const detectImageFormat = image.detectImageFormat;
 pub const imageDimensions = image.imageDimensions;
 pub const pngDimensions = image.pngDimensions;
@@ -1113,13 +1114,28 @@ pub const AccessToken = [32]u8;
 /// happened by the time anything opens a window; a short read is retried.
 pub fn newAccessToken() AccessToken {
     var raw: [16]u8 = undefined;
+    fillRandom(&raw);
+    return std.fmt.bytesToHex(raw, .lower);
+}
+
+/// A fresh window-manager role token (`Session.claimManager`): 64 random
+/// bits, never 0, which means "no token" on the wire. Random rather than
+/// derived from anything a client can see: a token made from the
+/// claiming connection's id (a small counter) was found by trying ids
+/// (review S2), and with it any program could join the role.
+pub fn newManagerToken() u64 {
+    var raw: [8]u8 = undefined;
+    fillRandom(&raw);
+    return std.mem.readInt(u64, &raw, .little) | 1;
+}
+
+fn fillRandom(buf: []u8) void {
     var filled: usize = 0;
-    while (filled < raw.len) {
-        const rc = std.os.linux.getrandom(raw[filled..].ptr, raw.len - filled, 0);
+    while (filled < buf.len) {
+        const rc = std.os.linux.getrandom(buf[filled..].ptr, buf.len - filled, 0);
         if (std.os.linux.errno(rc) != .SUCCESS) continue;
         filled += rc;
     }
-    return std.fmt.bytesToHex(raw, .lower);
 }
 
 /// Whether `given` is `want`, in time independent of where they differ,

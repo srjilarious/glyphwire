@@ -495,6 +495,28 @@ pub fn defaultProgramTakesOneProgramOrAListTest(_: std.Io, alloc: std.mem.Alloca
     try testz.expectEqual(parse(arena, alloc, "config = { default_program = {} }").default_program.len, 0);
 }
 
+/// `max_image_side` / `max_image_pixels` set the image limits, clamped to
+/// the ceilings stb_image is built with; unset keeps the defaults.
+pub fn maxImageKeysSetTheImageLimitsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parse = hs.config_load.parseSource;
+    const Limits = glyphwire.ImageLimits;
+
+    const def = parse(arena, alloc, "config = {}").image_limits;
+    try testz.expectEqual(def.max_side, (Limits{}).max_side);
+    try testz.expectEqual(def.max_pixels, (Limits{}).max_pixels);
+
+    const set = parse(arena, alloc, "config = { max_image_side = 4096, max_image_pixels = 1000000 }").image_limits;
+    try testz.expectEqual(set.max_side, 4096);
+    try testz.expectEqual(set.max_pixels, 1000000);
+
+    const big = parse(arena, alloc, "config = { max_image_side = 999999, max_image_pixels = 1e15 }").image_limits;
+    try testz.expectEqual(big.max_side, Limits.ceiling_side);
+    try testz.expectEqual(big.max_pixels, Limits.ceiling_pixels);
+}
+
 pub fn fontEmojiDefaultsOnTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();

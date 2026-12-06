@@ -621,3 +621,19 @@ pub const ModeTracker = struct {
         };
     }
 };
+
+/// The runs of `text` between its ESC bytes, in order, some of them
+/// empty: what a paste is written to a program's pty as, so that no ESC
+/// in it ever reaches the program (review S9).
+///
+/// The clipboard is not the user's own typing. Any program can set it
+/// (OSC 52 in output that was only `cat`ed, a remote box), and with
+/// bracketed paste on, an `ESC [ 201 ~` inside the text would end the
+/// paste early and send the rest as keystrokes: in a shell, a command
+/// that runs. Dropping only the two guards would still let other
+/// sequences through (a key the program reads as Escape then a command),
+/// and a real paste has no use for a raw ESC, so all of them go, as in
+/// kitty and foot.
+pub fn pasteParts(text: []const u8) std.mem.SplitIterator(u8, .scalar) {
+    return std.mem.splitScalar(u8, text, 0x1b);
+}

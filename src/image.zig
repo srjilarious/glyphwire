@@ -69,6 +69,44 @@ pub const ImageError = error{
     InvalidGif,
 };
 
+/// The largest image a program may hand the host (review S4). The host
+/// decodes every image it is sent (stb_image, on the render thread) into
+/// `width * height * 4` bytes, and a header can claim any size: a 100 KB
+/// PNG saying 60000x60000 asks for 14 GiB. `load_image` / `update_image`
+/// read the size from the header anyway (`imageDimensions`), so one past
+/// these limits is refused there (`ImageTooLarge`) before anything is
+/// stored or decoded.
+///
+/// The defaults fit a 61-megapixel camera's photo (9504x6336) or any
+/// comic page, and cap one decode at 256 MiB; a 100-megapixel photo
+/// needs `max_image_pixels` raised. `host.conf.lua`'s
+/// `max_image_side` / `max_image_pixels` change them, up to the ceilings.
+pub const ImageLimits = struct {
+    max_side: u32 = 16384,
+    max_pixels: u64 = 64 * 1024 * 1024,
+
+    /// The most a config may raise `max_side` to. glyphwire-host builds
+    /// stb_image with `STBI_MAX_DIMENSIONS` set to this, so a header
+    /// that lies about its size still stops in the decoder.
+    pub const ceiling_side: u32 = 32768;
+    /// The most a config may raise `max_pixels` to: 1 GiB decoded.
+    pub const ceiling_pixels: u64 = 256 * 1024 * 1024;
+
+    /// `self` with each limit brought within its ceiling, and at least 1.
+    pub fn clamped(self: ImageLimits) ImageLimits {
+        return .{
+            .max_side = std.math.clamp(self.max_side, 1, ceiling_side),
+            .max_pixels = std.math.clamp(self.max_pixels, 1, ceiling_pixels),
+        };
+    }
+
+    /// Whether an image of `info`'s size is within the limits.
+    pub fn allows(self: ImageLimits, info: ImageInfo) bool {
+        if (info.width > self.max_side or info.height > self.max_side) return false;
+        return @as(u64, info.width) * info.height <= self.max_pixels;
+    }
+};
+
 /// Sniffs a container format from an image's leading magic bytes -- enough
 /// for a client to fill `load_image`'s `format` field from the file
 /// contents rather than trusting its extension. Null for bytes matching

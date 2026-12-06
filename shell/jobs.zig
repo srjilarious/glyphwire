@@ -435,10 +435,16 @@ pub fn foregroundJob(self: *Prompt, job: *Job) ForegroundEnd {
                 // pasting into a running program. Wrap it in the
                 // bracketed-paste guards if the child turned that mode
                 // on (`?2004`), so an editor treats it as one literal
-                // block instead of interpreting each line.
+                // block instead of interpreting each line. The text goes
+                // without its ESC bytes, so a `ESC [ 201 ~` someone put on
+                // the clipboard can't end the paste early and type the
+                // rest (`pty.pasteParts`).
                 defer alloc.free(tev.text);
                 if (modes.bracketedPaste()) pty.writeAll("\x1b[200~");
-                pty.writeAll(tev.text);
+                var parts = glyphwire.pty.pasteParts(tev.text);
+                while (parts.next()) |part| {
+                    if (part.len > 0) pty.writeAll(part);
+                }
                 if (modes.bracketedPaste()) pty.writeAll("\x1b[201~");
                 continue;
             },

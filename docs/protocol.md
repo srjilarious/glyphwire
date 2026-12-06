@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.25.0 — pre-1.0 draft.**
+**Version 0.25.1 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -354,6 +354,7 @@ response's `message` and as the `code` string in a `get_errors` entry.
 | `NotWindowManager`, `UnknownRole` | role messages, and `report_*` from a connection without the role |
 | `UnknownSplit`, `InvalidSplitAxis`, `InvalidSplitScope`, `InvalidSplitChild`, `SplitChildOutOfRange` | split messages (both scopes) |
 | `UnknownImage`, `UnknownIcon`, `ImageIsIcon`, `InvalidIconOption`, `UnsupportedImageFormat` | image / icon messages |
+| `ImageTooLarge` | `load_image` / `update_image` whose header gives a width or height, or an area, past the host's image limits (`max_image_side` / `max_image_pixels`, default 16384 and 64M pixels) |
 | `InvalidImageOrientation` | `draw_image`'s `orientation` outside 1-8 |
 | `InvalidClipboardFiles` | `set_clipboard`'s `files` held a path that isn't absolute |
 | `MissingImageData` | `load_image` / `update_image` on a MessagePack connection without a `data` member |

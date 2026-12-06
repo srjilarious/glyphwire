@@ -96,6 +96,9 @@ pub const DispatchError = error{
     OutlineNodeOutOfRange,
     TableRowShapeMismatch,
     UnsupportedImageFormat,
+    /// A `load_image` / `update_image` whose header gives a size past the
+    /// session's `image_limits` (`core.ImageLimits`).
+    ImageTooLarge,
     /// A `load_image` / `update_image` on a MessagePack connection had no
     /// `data`: the side-channel is JSON's, so the bytes must be inline.
     MissingImageData,
@@ -1484,6 +1487,13 @@ pub const Dispatcher = struct {
         // Past `dispatchCatalog`, so it meets the access gate here.
         self.syncActiveContext();
         if (!self.attached()) return DispatchError.ContextAccessDenied;
+        // Measured here as well as in `Context.loadImageFrom`, to refuse an
+        // image the host would choke decoding before it is stored. The
+        // in-process loaders (the icon catalog) don't come through here:
+        // their art is the host's own.
+        const info = try core.imageDimensions(hdr.format, raw_bytes);
+        const limits: core.ImageLimits = if (self.session) |s| s.image_limits else .{};
+        if (!limits.allows(info)) return DispatchError.ImageTooLarge;
         const image_handle = if (hdr.target) |target| blk: {
             try self.ctx.updateImage(target, hdr.format, raw_bytes);
             break :blk target;

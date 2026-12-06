@@ -22,6 +22,29 @@
 //! modified, then staged, then untracked), since `ls` shows the
 //! directory and not what's in it. Ignored doesn't roll up: a tracked
 //! directory with a build output inside it isn't itself ignored.
+//!
+//! **A listed repository is not trusted** (review S8). Its own
+//! `.git/config` can name commands that `git status` runs: `core.fsmonitor`
+//! on every run, and a `filter.<name>.clean` / `process` for each tracked
+//! file whose stat data is stale, which is every file of a repository
+//! just unpacked from a tarball. Listing such a directory must not run
+//! them, so `start`:
+//!
+//! - passes `-c core.fsmonitor=false`;
+//! - reads the repository's config files itself (`repoFilters`) and blanks
+//!   each filter they define with `-c filter.<name>.clean=` and friends
+//!   (git treats an empty command as no filter). Filters from the user's
+//!   own `~/.gitconfig`, such as git-lfs, are left alone;
+//! - draws no marks for a repository whose config `include`s another file,
+//!   since the filters that file defines can't be seen from here;
+//! - names `--git-dir` and `--work-tree`, so git can't discover a different
+//!   repository (a bare one planted in a subdirectory) than the one whose
+//!   config was read;
+//! - passes `--ignore-submodules=all`: a submodule's status runs in its own
+//!   repository, with config not read here. A submodule with changes
+//!   inside it draws no mark.
+//!
+//! These flags are the point of `statusArgv`: don't drop them as noise.
 
 const std = @import("std");
 
@@ -220,36 +243,31 @@ pub const Pending = struct {
 
 /// Starts `git status` in `dir` limited to `pathspecs` (names relative
 /// to `dir`, taken literally), or returns null when `dir` isn't in a
-/// working tree or git can't be started. `finish` it, or `cancel` it.
+/// working tree, the repository's config can't be read or `include`s
+/// another file, or git can't be started. `finish` it, or `cancel` it.
 pub fn start(io: std.Io, alloc: std.mem.Allocator, dir: []const u8, pathspecs: []const []const u8) !?Pending {
     const real = std.Io.Dir.cwd().realPathFileAlloc(io, dir, alloc) catch return null;
     defer alloc.free(real);
     const top = findTop(io, real) orelse return null;
     var prefix_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const prefix = try alloc.dupe(u8, prefixOf(&prefix_buf, top, real) orelse return null);
-    errdefer alloc.free(prefix);
+    const prefix_view = prefixOf(&prefix_buf, top, real) orelse return null;
 
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(alloc);
-    try argv.appendSlice(alloc, &.{
-        "git",
-        // A listing must not take `index.lock` from under a running git
-        // command: the same flag shell prompts use.
-        "--no-optional-locks",
-        "--literal-pathspecs",
-        "-C",
-        dir,
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--ignored=matching",
-        "--untracked-files=normal",
-        "--",
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const dirs = gitDirs(io, arena, top) orelse return null;
+    const filters = repoFilters(io, arena, dirs) orelse return null;
+    const argv = try statusArgv(arena, .{
+        .git_dir = dirs.git_dir,
+        .work_tree = top,
+        .dir = dir,
+        .filters = filters,
+        .pathspecs = pathspecs,
     });
-    try argv.appendSlice(alloc, pathspecs);
 
+    const prefix = try alloc.dupe(u8, prefix_view);
     const child = std.process.spawn(io, .{
-        .argv = argv.items,
+        .argv = argv,
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .ignore,
@@ -258,6 +276,186 @@ pub fn start(io: std.Io, alloc: std.mem.Allocator, dir: []const u8, pathspecs: [
         return null;
     };
     return .{ .child = child, .prefix = prefix };
+}
+
+/// What `statusArgv` builds a command line from.
+pub const StatusArgs = struct {
+    /// The repository's git directory, absolute (`GitDirs.git_dir`).
+    git_dir: []const u8,
+    /// The working tree's top, absolute.
+    work_tree: []const u8,
+    /// The listed directory, as given.
+    dir: []const u8,
+    /// Filter driver names the repository's own config defines
+    /// (`repoFilters`), each blanked.
+    filters: []const []const u8,
+    pathspecs: []const []const u8,
+};
+
+/// The `git status` command line `start` runs. Pure, so the tests can
+/// hold it to the module doc's list. Allocates from `arena`.
+pub fn statusArgv(arena: std.mem.Allocator, a: StatusArgs) ![]const []const u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{
+        "git",
+        // A listing must not take `index.lock` from under a running git
+        // command: the same flag shell prompts use.
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        try std.fmt.allocPrint(arena, "--git-dir={s}", .{a.git_dir}),
+        try std.fmt.allocPrint(arena, "--work-tree={s}", .{a.work_tree}),
+        "-c",
+        "core.fsmonitor=false",
+    });
+    for (a.filters) |name| {
+        for ([_][]const u8{ "clean", "smudge", "process" }) |key| {
+            try argv.appendSlice(arena, &.{ "-c", try std.fmt.allocPrint(arena, "filter.{s}.{s}=", .{ name, key }) });
+        }
+        // A `required` filter that does nothing is an error, which would
+        // only cost the marks; saying it isn't keeps them.
+        try argv.appendSlice(arena, &.{ "-c", try std.fmt.allocPrint(arena, "filter.{s}.required=false", .{name}) });
+    }
+    try argv.appendSlice(arena, &.{
+        "-C",
+        a.dir,
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--ignored=matching",
+        "--untracked-files=normal",
+        "--ignore-submodules=all",
+        "--",
+    });
+    try argv.appendSlice(arena, a.pathspecs);
+    return argv.items;
+}
+
+/// Where a working tree's repository keeps its config.
+pub const GitDirs = struct {
+    /// `<top>/.git`, or where a `.git` file (a linked worktree, a
+    /// submodule) points. Holds `config.worktree`.
+    git_dir: []const u8,
+    /// The directory holding the shared `config`: `git_dir` itself, or
+    /// what its `commondir` file names in a linked worktree.
+    common_dir: []const u8,
+};
+
+/// `top`'s git and common directories, absolute, from `arena`. Null when
+/// `.git` is a file that isn't a `gitdir:` line.
+pub fn gitDirs(io: std.Io, arena: std.mem.Allocator, top: []const u8) ?GitDirs {
+    const cwd = std.Io.Dir.cwd();
+    const dot_git = std.fs.path.join(arena, &.{ top, ".git" }) catch return null;
+    // Reading a directory fails, which is the common case: `.git` is the
+    // repository itself.
+    const git_dir = if (cwd.readFileAlloc(io, dot_git, arena, .limited(4096))) |text|
+        resolveRelative(arena, top, parseGitFile(text) orelse return null) catch return null
+    else |_|
+        dot_git;
+    const commondir_file = std.fs.path.join(arena, &.{ git_dir, "commondir" }) catch return null;
+    const common_dir = if (cwd.readFileAlloc(io, commondir_file, arena, .limited(4096))) |text|
+        resolveRelative(arena, git_dir, std.mem.trim(u8, text, " \t\r\n")) catch return null
+    else |_|
+        git_dir;
+    return .{ .git_dir = git_dir, .common_dir = common_dir };
+}
+
+/// The path a `.git` file names (`gitdir: <path>`), or null when `text`
+/// isn't one.
+pub fn parseGitFile(text: []const u8) ?[]const u8 {
+    const line = std.mem.trim(u8, text, " \t\r\n");
+    const tag = "gitdir:";
+    if (!std.mem.startsWith(u8, line, tag)) return null;
+    const path = std.mem.trim(u8, line[tag.len..], " \t");
+    return if (path.len == 0) null else path;
+}
+
+fn resolveRelative(arena: std.mem.Allocator, base: []const u8, path: []const u8) ![]const u8 {
+    if (std.fs.path.isAbsolute(path)) return path;
+    return std.fs.path.resolve(arena, &.{ base, path });
+}
+
+/// The filter drivers the repository's own config files define
+/// (`<common dir>/config`, then `<git dir>/config.worktree`), or null
+/// when one of them can't be judged: it `include`s another file, names a
+/// filter `-c` couldn't pass, or exists and can't be read. A missing file
+/// defines nothing.
+pub fn repoFilters(io: std.Io, arena: std.mem.Allocator, dirs: GitDirs) ?[]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    const files = [_][]const u8{
+        std.fs.path.join(arena, &.{ dirs.common_dir, "config" }) catch return null,
+        std.fs.path.join(arena, &.{ dirs.git_dir, "config.worktree" }) catch return null,
+    };
+    for (files) |path| {
+        const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return null,
+        };
+        if (!(scanConfig(arena, text, &names) catch return null)) return null;
+    }
+    return names.items;
+}
+
+/// Adds each filter driver `text` (a git config file) defines to `names`.
+/// False when the file can't be judged from its own text: an `[include]`
+/// or `[includeIf ...]` section, or a filter name holding `=` or a
+/// control byte (`-c` splits at the first `=`), or a header that doesn't
+/// parse. Only section headers matter here, so values are never parsed:
+/// a header is a line whose first non-blank byte is `[`. A value
+/// continued onto a line starting with `[` reads as a header too, which
+/// can only add a name to blank or refuse the repository, never miss a
+/// filter.
+pub fn scanConfig(arena: std.mem.Allocator, text: []const u8, names: *std.ArrayList([]const u8)) !bool {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimStart(u8, raw, " \t");
+        if (line.len == 0 or line[0] != '[') continue;
+        const h = (try parseHeader(arena, line)) orelse return false;
+        if (std.ascii.eqlIgnoreCase(h.section, "include") or std.ascii.eqlIgnoreCase(h.section, "includeif")) return false;
+        if (!std.ascii.eqlIgnoreCase(h.section, "filter")) continue;
+        const sub = h.subsection orelse continue;
+        for (sub) |c| if (c == '=' or c < 0x20 or c == 0x7f) return false;
+        try names.append(arena, sub);
+    }
+    return true;
+}
+
+const Header = struct { section: []const u8, subsection: ?[]const u8 };
+
+/// A section header the way git reads one (`config.c`'s
+/// `get_base_var`): `[name]`, `[name "sub"]` with `\` escaping the next
+/// byte inside the quotes, or the old `[name.sub]`, whose subsection git
+/// lowercases. Null when git wouldn't accept it either.
+fn parseHeader(arena: std.mem.Allocator, line: []const u8) !?Header {
+    var i: usize = 1;
+    const name_start = i;
+    while (i < line.len and (std.ascii.isAlphanumeric(line[i]) or line[i] == '-' or line[i] == '.')) i += 1;
+    const name = line[name_start..i];
+    if (i >= line.len) return null;
+    if (line[i] == ']') {
+        if (std.mem.indexOfScalar(u8, name, '.')) |dot| {
+            return .{ .section = name[0..dot], .subsection = try std.ascii.allocLowerString(arena, name[dot + 1 ..]) };
+        }
+        return .{ .section = name, .subsection = null };
+    }
+    if (line[i] != ' ' and line[i] != '\t') return null;
+    while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
+    if (i >= line.len or line[i] != '"') return null;
+    i += 1;
+    var sub: std.ArrayList(u8) = .empty;
+    while (true) : (i += 1) {
+        if (i >= line.len) return null;
+        switch (line[i]) {
+            '"' => break,
+            '\\' => {
+                i += 1;
+                if (i >= line.len) return null;
+                try sub.append(arena, line[i]);
+            },
+            else => |c| try sub.append(arena, c),
+        }
+    }
+    if (i + 1 >= line.len or line[i + 1] != ']') return null;
+    return .{ .section = name, .subsection = sub.items };
 }
 
 /// Reads `p`'s output until git exits or the clock passes `deadline_ms`

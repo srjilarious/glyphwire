@@ -1015,6 +1015,56 @@ fn fakePngBytes(width: u32, height: u32) [24]u8 {
     return bytes;
 }
 
+fn loadPng(d: *dispatch.Dispatcher, alloc: std.mem.Allocator, target: ?glyphwire.ImageHandle, width: u32, height: u32) ![]u8 {
+    const png = fakePngBytes(width, height);
+    return d.handleLoadImage(alloc, .{ .id = .{ .integer = 1 }, .format = .png, .bytes = png.len, .target = target }, &png);
+}
+
+/// Review S4: an image whose header claims more than the session's
+/// `image_limits` is refused before it is stored, by side or by area,
+/// and a refused `update_image` keeps the image it would have replaced.
+pub fn loadImagePastTheLimitsIsRefusedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    session.image_limits = .{ .max_side = 100, .max_pixels = 5000 };
+    var d = try helpers.attachedConnection(&session, 5);
+
+    alloc.free(try loadPng(&d, alloc, null, 100, 50));
+    try testz.expectError(loadPng(&d, alloc, null, 101, 1), error.ImageTooLarge);
+    try testz.expectError(loadPng(&d, alloc, null, 1, 101), error.ImageTooLarge);
+    try testz.expectError(loadPng(&d, alloc, null, 100, 51), error.ImageTooLarge);
+    try testz.expectEqual(root.images.count(), 1);
+
+    var keys = root.images.keyIterator();
+    const handle = keys.next().?.*;
+    try testz.expectError(loadPng(&d, alloc, handle, 200, 200), error.ImageTooLarge);
+    try testz.expectEqual(root.images.get(handle).?.width, 100);
+}
+
+/// The defaults take a 61-megapixel camera's photo and refuse the
+/// 60000-pixel header a decompression bomb would send; a config can't
+/// raise them past the ceilings stb_image is built with.
+pub fn imageLimitsDefaultsAndCeilingsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    _ = alloc;
+    const Limits = glyphwire.ImageLimits;
+    const def: Limits = .{};
+    try testz.expectTrue(def.allows(.{ .width = 9504, .height = 6336 }));
+    try testz.expectFalse(def.allows(.{ .width = 12000, .height = 8000 }));
+    try testz.expectFalse(def.allows(.{ .width = 60000, .height = 60000 }));
+    try testz.expectFalse(def.allows(.{ .width = 16385, .height = 1 }));
+    try testz.expectFalse(def.allows(.{ .width = 16384, .height = 16384 }));
+
+    const wild: Limits = .{ .max_side = 1 << 30, .max_pixels = 1 << 40 };
+    try testz.expectEqual(wild.clamped().max_side, Limits.ceiling_side);
+    try testz.expectEqual(wild.clamped().max_pixels, Limits.ceiling_pixels);
+    const zero: Limits = .{ .max_side = 0, .max_pixels = 0 };
+    try testz.expectEqual(zero.clamped().max_side, 1);
+}
+
 pub fn peekLoadImageExtractsHeaderTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     const message =
@@ -5203,6 +5253,29 @@ pub fn localConnectionStillTakesTheManagerRoleTest(io: std.Io, alloc: std.mem.Al
     );
     defer if (res.response) |r| alloc.free(r);
     try testz.expectTrue(session.isManager(5));
+}
+
+/// Review S2: the role token can't be worked out from what another
+/// program can see. Every token the old formula (a hash of the holder's
+/// connection id) could give for the first thousand ids is refused, and
+/// only the token the claim returned joins.
+pub fn managerTokenIsNotDerivedFromTheConnectionIdTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const token = session.claimManager(5, 0).?;
+    var id: glyphwire.ConnId = 1;
+    while (id <= 1000) : (id += 1) {
+        const guess = std.hash.Wyhash.hash(0x9177, std.mem.asBytes(&id)) | 1;
+        if (guess == token) continue; // a 1-in-2^63 coincidence, not a leak
+        try testz.expectTrue(session.claimManager(9, guess) == null);
+    }
+    try testz.expectFalse(session.isManager(9));
+    try testz.expectEqual(session.claimManager(9, token).?, token);
+    try testz.expectTrue(session.isManager(9));
 }
 
 pub fn remoteStartRemoteRefusesSshArgsAndRemoteCommandTest(io: std.Io, alloc: std.mem.Allocator) !void {

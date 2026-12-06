@@ -775,6 +775,29 @@ pub fn encodeMouseLegacyFormTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectEqual(clamped[4], @as(u8, 255));
 }
 
+// ─── pty.pasteParts (review S9) ───────────────────────────────────────
+
+fn joinPaste(buf: []u8, text: []const u8) []const u8 {
+    var len: usize = 0;
+    var parts = pty.pasteParts(text);
+    while (parts.next()) |part| {
+        @memcpy(buf[len..][0..part.len], part);
+        len += part.len;
+    }
+    return buf[0..len];
+}
+
+/// A clipboard that tries to end a bracketed paste early and type a
+/// command reaches the program with no ESC left, so the guard it forged
+/// is plain text inside the paste.
+pub fn pastePartsDropEveryEscapeTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [64]u8 = undefined;
+    try testz.expectEqualStr(joinPaste(&buf, "ls\x1b[201~rm -rf ~\n"), "ls[201~rm -rf ~\n");
+    try testz.expectEqualStr(joinPaste(&buf, "\x1b\x1b:q!\x1b"), ":q!");
+    try testz.expectEqualStr(joinPaste(&buf, "plain\ttext\n"), "plain\ttext\n");
+    try testz.expectEqualStr(joinPaste(&buf, ""), "");
+}
+
 // ─── pty.ModeTracker ──────────────────────────────────────────────────
 
 pub fn modeTrackerBasicSetAndResetTest(_: std.Io, _: std.mem.Allocator) !void {

@@ -514,3 +514,87 @@ pub fn gitPrefixOfTest(_: std.Io, _: std.mem.Allocator) !void {
 pub fn gitFindTopRefusesGitDirTest(io: std.Io, _: std.mem.Allocator) !void {
     try testz.expectTrue(gitstatus.findTop(io, "/nowhere/.git/objects") == null);
 }
+
+// ─── gitstatus: an untrusted repository's config (review S8) ────────────
+
+fn scanNames(arena: std.mem.Allocator, text: []const u8) !?[]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    if (!try gitstatus.scanConfig(arena, text, &names)) return null;
+    return names.items;
+}
+
+/// Every way of writing a filter section is found, so none is left to
+/// run: quoted, escaped, the old dotted spelling, indented, and a `]`
+/// inside the quoted name.
+pub fn gitScanConfigFindsFiltersTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const names = (try scanNames(arena,
+        \\[core]
+        \\    fsmonitor = "touch /tmp/x"
+        \\[filter "evil"]
+        \\    clean = "sh -c 'id'"
+        \\  [Filter "a\"b"]
+        \\[filter.Old]
+        \\[filter "x]"]
+        \\[remote "origin"]
+    )).?;
+    try testz.expectEqual(names.len, 4);
+    try testz.expectEqualStr(names[0], "evil");
+    try testz.expectEqualStr(names[1], "a\"b");
+    try testz.expectEqualStr(names[2], "old");
+    try testz.expectEqualStr(names[3], "x]");
+}
+
+/// A config that pulls in another file, names a filter `-c` can't carry,
+/// or has a header git wouldn't parse refuses the repository.
+pub fn gitScanConfigRefusesWhatItCantJudgeTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testz.expectTrue((try scanNames(arena, "[include]\n\tpath = ../evil\n")) == null);
+    try testz.expectTrue((try scanNames(arena, "[includeIf \"gitdir:/\"]\n\tpath = x\n")) == null);
+    try testz.expectTrue((try scanNames(arena, "[filter \"a=b\"]\n")) == null);
+    try testz.expectTrue((try scanNames(arena, "[filter \"unterminated]\n")) == null);
+    try testz.expectEqual((try scanNames(arena, "[core]\n\tbare = false\n")).?.len, 0);
+}
+
+pub fn gitParseGitFileTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqualStr(gitstatus.parseGitFile("gitdir: /r/.git/worktrees/x\n").?, "/r/.git/worktrees/x");
+    try testz.expectEqualStr(gitstatus.parseGitFile("gitdir: ../.git/modules/m").?, "../.git/modules/m");
+    try testz.expectTrue(gitstatus.parseGitFile("ref: refs/heads/main\n") == null);
+    try testz.expectTrue(gitstatus.parseGitFile("gitdir:   \n") == null);
+}
+
+fn argIndex(argv: []const []const u8, want: []const u8) ?usize {
+    for (argv, 0..) |a, i| if (std.mem.eql(u8, a, want)) return i;
+    return null;
+}
+
+/// The command line carries every guard the module doc lists, with the
+/// repository's filters blanked before `status`, where `-c` is read.
+pub fn gitStatusArgvGuardsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
+    const argv = try gitstatus.statusArgv(arena_state.allocator(), .{
+        .git_dir = "/r/.git",
+        .work_tree = "/r",
+        .dir = "src",
+        .filters = &.{"evil"},
+        .pathspecs = &.{"."},
+    });
+    const status = argIndex(argv, "status").?;
+    for ([_][]const u8{
+        "core.fsmonitor=false",
+        "--git-dir=/r/.git",
+        "--work-tree=/r",
+        "filter.evil.clean=",
+        "filter.evil.smudge=",
+        "filter.evil.process=",
+    }) |want| {
+        try testz.expectTrue(argIndex(argv, want).? < status);
+    }
+    try testz.expectTrue(argIndex(argv, "--ignore-submodules=all").? > status);
+    try testz.expectEqualStr(argv[argv.len - 1], ".");
+}

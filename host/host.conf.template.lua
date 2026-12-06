@@ -162,6 +162,14 @@
 --     -- here before connecting.)
 --     remote_clipboard_read = true,
 --
+--     -- The largest image a program may send to be drawn: no side past
+--     -- max_image_side pixels and no more than max_image_pixels in all.
+--     -- Past them the program gets an error instead of the window
+--     -- spending gigabytes decoding it. The defaults fit a 61-megapixel
+--     -- photo; the most either can be raised to is 32768 and 268435456.
+--     max_image_side = 16384,
+--     max_image_pixels = 67108864,
+--
 --     ---- Pane dividers ----------------------------------------------
 --
 --     -- How the lines between panes (gmux splits) are drawn, in the

@@ -512,6 +512,10 @@ pub const Session = struct {
     /// glyphwire-host sets it from `host.conf.lua`'s
     /// `remote_clipboard_read` before serving.
     remote_clipboard_read: bool = true,
+    /// The largest image `load_image` / `update_image` accept (review
+    /// S4). glyphwire-host sets it from `host.conf.lua`'s
+    /// `max_image_side` / `max_image_pixels` before serving, clamped.
+    image_limits: core.ImageLimits = .{},
 
     /// Wraps an already-created root context as the root pane's base. The
     /// caller keeps ownership of `root`'s memory and stays responsible for
@@ -775,10 +779,11 @@ pub const Session = struct {
             return self.manager_token;
         }
 
-        // First claim. The token only has to be unguessable by accident,
-        // not by an attacker: every connection here is already inside the
-        // user's own session.
-        self.manager_token = std.hash.Wyhash.hash(0x9177, std.mem.asBytes(&conn)) | 1;
+        // First claim. The token is the role's only lock: a program that
+        // presents it is the window manager, which can read every context
+        // and type into any pane, so it has to be unguessable by another
+        // program in the session, not just by accident.
+        self.manager_token = core.newManagerToken();
         if (!self.addManager(conn)) {
             self.manager_token = 0;
             return null;

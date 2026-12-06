@@ -272,6 +272,11 @@ pub const HostConfig = struct {
     /// can paste; `false` keeps the clipboard from the remote box, and the
     /// host's own paste key still sends text as typed input.
     remote_clipboard_read: bool = true,
+    /// `max_image_side` / `max_image_pixels`: the largest image a program
+    /// may send (`load_image`), past which it gets `ImageTooLarge`
+    /// instead of being decoded (`glyphwire.ImageLimits`). Clamped to the
+    /// limits' ceilings when read.
+    image_limits: glyphwire.ImageLimits = .{},
     /// `pane_scopes`: run each pane's program in a systemd user scope of
     /// its own where the host can (`host/pane_scope.zig`). On by
     /// default; `false` starts them inside the host's own unit as before.

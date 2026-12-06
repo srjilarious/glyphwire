@@ -231,6 +231,26 @@ pub fn lyingContainerLengthIsRefusedTest(io: std.Io, alloc: std.mem.Allocator) !
     try testz.expectError(msgpack.decodeLeaky([]const u32, alloc, &bytes, .{}), error.Truncated);
 }
 
+/// Review S10: an array whose count the frame can back (one byte each)
+/// but whose elements are large isn't reserved in full before the first
+/// element is read. 8,192 one-byte nils as 1 KiB structs would ask for
+/// 8 MiB up front; within a 2 MiB budget the decode instead fails on the
+/// first element, as it should.
+pub fn arrayOfLargeElementsGrowsAsItDecodesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    const Big = struct { pad: [128]u64 = @splat(0) };
+    const n = 8192;
+    const bytes = try alloc.alloc(u8, 5 + n);
+    defer alloc.free(bytes);
+    @memcpy(bytes[0..5], &[_]u8{ 0xdd, 0x00, 0x00, 0x20, 0x00 });
+    @memset(bytes[5..], 0xc0);
+
+    const budget = try alloc.alloc(u8, 2 * 1024 * 1024);
+    defer alloc.free(budget);
+    var fba: std.heap.FixedBufferAllocator = .init(budget);
+    try testz.expectError(msgpack.decodeLeaky([]const Big, fba.allocator(), bytes, .{}), error.UnexpectedType);
+}
+
 pub fn deepNestingIsRefusedTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     // 100 nested one-element arrays around a nil.

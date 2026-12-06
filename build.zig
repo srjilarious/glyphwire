@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.34.0",
+        .version = "0.34.1",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `listcursor` and
         // `keybind` come in on their own rather than through `applib`.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "glyphwire-server",
-        .version = "0.24.0",
+        .version = "0.24.1",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -85,7 +85,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-shell",
-        .version = "0.18.0",
+        .version = "0.18.1",
         .root = "shell/main.zig",
         .imports = &.{ "glyphwire", "shell_support", "applib", "ziglua", "themeconf" },
         .lua = true,
@@ -109,7 +109,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-ls",
-        .version = "0.11.0",
+        .version = "0.11.1",
         .root = "ls/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "ls_support", "applib" },
         .lua = true,
@@ -450,6 +450,11 @@ pub fn build(b: *std.Build) void {
     const zopengl = b.dependency("zopengl", .{ .target = target });
     const zmath = b.dependency("zmath", .{ .target = target });
     const zstbi = b.dependency("zstbi", .{ .target = target });
+    // The host decodes images programs send it. `load_image` refuses one
+    // past `ImageLimits` from its header, and this stops one whose header
+    // lies, inside stb_image itself (review S4). Must match
+    // `ImageLimits.ceiling_side` in src/image.zig.
+    zstbi.module("root").addCMacro("STBI_MAX_DIMENSIONS", "32768");
     // `host_eng` is glyphwire's own SDL3 + OpenGL engine backend (see
     // host_eng/root.zig) -- windowing, input, the renderer and the
     // resource manager, and nothing else. Its C-level pieces are vendored
