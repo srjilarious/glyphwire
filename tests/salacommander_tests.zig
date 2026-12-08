@@ -2733,10 +2733,10 @@ pub fn ctrlArrowsSendTheDirectoryAcrossTest(_: std.Io, alloc: std.mem.Allocator)
 /// so on: the modifiers are said once in front.
 pub fn modifiedBarKeyTextTest(_: std.Io, _: std.mem.Allocator) !void {
     var buf: [24]u8 = undefined;
-    try testz.expectEqualStr(sala.ui.barKeyText(&buf, .h), "H");
-    try testz.expectEqualStr(sala.ui.barKeyText(&buf, .one), "1");
-    try testz.expectEqualStr(sala.ui.barKeyText(&buf, .grave_accent), "`");
-    try testz.expectEqualStr(sala.ui.barKeyText(&buf, .page_down), "Page down");
+    try testz.expectEqualStr(sala.keybar.barKeyText(&buf, .h), "H");
+    try testz.expectEqualStr(sala.keybar.barKeyText(&buf, .one), "1");
+    try testz.expectEqualStr(sala.keybar.barKeyText(&buf, .grave_accent), "`");
+    try testz.expectEqualStr(sala.keybar.barKeyText(&buf, .page_down), "Page down");
 }
 
 /// `menu_keys` rebinds the menu the way `keys` rebinds the panes: here

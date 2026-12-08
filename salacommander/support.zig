@@ -21,6 +21,7 @@ pub const form = @import("form.zig");
 pub const attrdialog = @import("attrdialog.zig");
 pub const pathfield = @import("pathfield.zig");
 pub const launch = @import("launch.zig");
+pub const keybar = @import("keybar.zig");
 pub const ui = @import("ui.zig");
 
 pub const Pane = pane.Pane;

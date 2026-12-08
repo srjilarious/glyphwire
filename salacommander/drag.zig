@@ -13,8 +13,10 @@
 //! window, and the host's (`Ui.startDrag`).
 
 const std = @import("std");
+const glyphwire = @import("glyphwire");
 const pane_mod = @import("pane.zig");
 const fileops = @import("applib").fileops;
+const style = @import("style.zig");
 
 const Pane = pane_mod.Pane;
 
@@ -100,4 +102,67 @@ pub fn carried(alloc: std.mem.Allocator, p: *const Pane, row: usize) ![][]const 
 /// went down, on either axis.
 pub fn pastThreshold(from_x: f32, from_y: f32, x: f32, y: f32) bool {
     return @abs(x - from_x) >= threshold_px or @abs(y - from_y) >= threshold_px;
+}
+
+/// A left press on a listing row with the button still down. It turns
+/// into a `Drag` once the pointer travels `threshold_px`, or is just a
+/// click when the button comes back up first.
+pub const Press = struct {
+    pane: usize,
+    row: usize,
+    px: glyphwire.PxPos,
+    /// A Ctrl+click marks its row, but only once the button is released
+    /// without a drag: Ctrl+drag is a copy, and must not mark on the way.
+    ctrl_mark: bool,
+};
+
+/// Files being dragged between the panes.
+pub const Drag = struct {
+    src_pane: usize,
+    /// Borrowed from the source pane, which nothing reloads while a drag
+    /// is live: keys and typing are swallowed until it ends. The slice
+    /// is owned.
+    sources: [][]const u8,
+    /// The icon of the row the drag started on, for the card.
+    icon: []const u8,
+    /// Ctrl is down: the drop copies instead of moving.
+    copy: bool,
+    /// The pointer's cell, from the latest `mouse_move`.
+    cell: glyphwire.CellPos,
+    /// Where a drop right now would land, kept current by `updateDrag`.
+    target: ?Target = null,
+};
+
+
+/// The card under the pointer while `d` is live: `+` when it would copy,
+/// the row's icon, then the name or how many there are -- just off the
+/// pointer's corner, pulled back inside a `win_cols` x `win_rows`
+/// window near the edges. Shown on `layer`.
+pub fn paintCard(b: *glyphwire.Client.Batch, layer: glyphwire.LayerHandle, d: *const Drag, win_cols: usize, win_rows: usize, cell_h: u32) !void {
+    var label_buf: [32]u8 = undefined;
+    const label = if (d.sources.len == 1)
+        std.fs.path.basename(d.sources[0])
+    else
+        try std.fmt.bufPrint(&label_buf, "{d} files", .{d.sources.len});
+    const label_cols = @min(glyphwire.stringWidth(label), 40);
+    // ` + ` (or three blanks), the icon's two cells, a space, the label,
+    // a space.
+    const card_cols = 3 + 2 + 1 + label_cols + 1;
+    const row = if (d.cell.row + 1 < win_rows) d.cell.row + 1 else d.cell.row -| 1;
+    const col = @min(d.cell.col + 2, win_cols -| card_cols);
+
+    try b.setLayerSize(layer, card_cols, 1);
+    try b.setLayerCellPosition(layer, row, col);
+    try b.clear(.{ .layer = layer, .bg = style.bg_dialog });
+    if (d.copy) try b.writeText("+", .{ .layer = layer, .row = 0, .col = 1, .fg = style.fg_marked, .bg = style.bg_dialog });
+    try b.writeText(label, .{ .layer = layer, .row = 0, .col = 6, .fg = style.fg_dialog, .bg = style.bg_dialog, .max_cols = label_cols });
+    try b.drawIcon(0, 3, d.icon, .{
+        .layer = layer,
+        .scale = .natural,
+        .h_align = .start,
+        .v_align = .center,
+        .max_h = cell_h,
+        .foreground = true,
+    });
+    try b.setLayerVisible(layer, true);
 }
