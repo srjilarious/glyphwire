@@ -24,6 +24,7 @@ const glyphwire = @import("glyphwire");
 const dividerconf = @import("dividerconf");
 const themeconf = @import("themeconf");
 const shellpanel = @import("applib").shellpanel;
+const dirwatch = @import("dirwatch.zig");
 
 pub const conf_name = "salacommander.conf.lua";
 const conf: luaconf.Conf = .{ .prog = "salacommander", .name = conf_name };
@@ -100,6 +101,10 @@ pub const Config = struct {
     /// `restore_session`: reopen the last run's tabs and folder history
     /// at startup, and save them on quit (`session.zig`). Default true.
     restore_session: bool = true,
+    /// `dir_watch`: how each pane follows its directory on disk --
+    /// `"auto"` (the default: inotify, polling on network and FUSE
+    /// mounts), `"inotify"`, `"poll"` or `"off"`. See `dirwatch.zig`.
+    dir_watch: dirwatch.Mode = .auto,
 
     pub fn deinit(self: *Config, alloc: std.mem.Allocator) void {
         alloc.free(self.keys);
@@ -170,6 +175,7 @@ const Apply = struct {
         if (conf.enumValue(lua, pane_mod.ViewMode, "view")) |v| cfg.view = v;
         if (conf.boolean(lua, "show_hidden")) |v| cfg.show_hidden = v;
         if (conf.boolean(lua, "restore_session")) |v| cfg.restore_session = v;
+        if (conf.enumValue(lua, dirwatch.Mode, "dir_watch")) |v| cfg.dir_watch = v;
         if (conf.uint(lua, u32, "large_icon_px", icon_px)) |v| cfg.large_icon_px = v;
         if (conf.uint(lua, u32, "small_icon_px", icon_px)) |v| cfg.small_icon_px = v;
         // 0 is not "a screenful", it is nothing, so the floor is 1 -- the

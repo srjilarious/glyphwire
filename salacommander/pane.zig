@@ -464,6 +464,31 @@ pub const Pane = struct {
         return true;
     }
 
+    /// The pane's directory is gone (deleted, or moved away): shows the
+    /// nearest ancestor that still lists, the cursor at the top: the
+    /// entry that led back toward the old directory is the one that went,
+    /// so there's nothing to put it on. A visit like any `load`. False,
+    /// and the pane left alone, when not even `/` lists; an error other
+    /// than a missing directory stops the climb and is returned.
+    pub fn climbToExisting(self: *Pane) !bool {
+        const start = try self.alloc.dupe(u8, self.path);
+        defer self.alloc.free(start);
+        // Each step only shortens a slice of `start`, so nothing below
+        // allocates or frees.
+        var dir: []const u8 = start;
+        while (std.fs.path.dirname(dir)) |parent| {
+            self.load(parent) catch |err| switch (err) {
+                error.FileNotFound, error.NotDir => {
+                    dir = parent;
+                    continue;
+                },
+                else => return err,
+            };
+            return true;
+        }
+        return false;
+    }
+
     /// Alt+Left: the directory shown before this one, with the cursor on
     /// the entry it was on when the pane left. False when there's
     /// nothing further back. A directory that's gone since is an error,

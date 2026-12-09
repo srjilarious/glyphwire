@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.17.0.
+This page covers `salacommander` 0.18.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -37,6 +37,14 @@ function key.
 The **active pane** is the one with the cursor. Copy, move and similar
 operations act on its marked entries (or the one under the cursor) and
 use the other pane's directory as the destination.
+
+Each pane follows its folder on disk: a file another program adds,
+deletes, renames or writes shows up on its own, with the cursor and the
+marks left where they were. A folder that's deleted out from under a
+pane takes it up to the nearest one still there. On network and FUSE
+mounts (NFS, SMB, sshfs) the pane checks once a second instead, and
+sees files come and go but not change in place; `dir_watch` picks
+another way, or turns it off.
 
 ## Moving around
 
@@ -87,7 +95,7 @@ Space or Insert marks entries; Ctrl+A (or keypad +) marks all and Ctrl+D
 | Ctrl+Shift+Z | Zoom: this pane takes the whole width (again to put both back) |
 | Ctrl+1 / Ctrl+2 | Small / large icon view |
 | Ctrl+H | Show hidden files |
-| Ctrl+R | Reread both panes |
+| Ctrl+R | Reread both panes (they also follow the disk on their own) |
 | Ctrl+J | Background operations pane |
 | F10, Ctrl+Q | Quit |
 
@@ -178,6 +186,7 @@ config = {
     view = "large",              -- or "small"
     show_hidden = false,
     restore_session = true,      -- reopen last run's tabs
+    dir_watch = "auto",          -- or "inotify", "poll", "off"
     page_lines = 6,
 
     -- What Enter runs, by extension. {sel} is the file's path.

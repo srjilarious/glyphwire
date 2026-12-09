@@ -131,6 +131,7 @@ const paneview = @import("paneview.zig");
 const Columns = paneview.Columns;
 const keybar = @import("keybar.zig");
 const launch = @import("launch.zig");
+const dirwatch = @import("dirwatch.zig");
 const Landing = launch.Landing;
 const fieldview = @import("fieldview.zig");
 const homepath = @import("applib").homepath;
@@ -310,6 +311,9 @@ pub const Ui = struct {
     /// F10 with jobs unfinished, and Wait picked: quit once the last one
     /// is done.
     quit_when_idle: bool = false,
+    /// Each side's shown directory followed on disk, so outside changes
+    /// show up on their own (`dirwatch.zig`, `followDirs`).
+    dirs: dirwatch.Watch,
     quit: bool = false,
 
     pub const InitOptions = struct {
@@ -489,6 +493,7 @@ pub const Ui = struct {
             .ops_pane = .{ .layer = ops_layer },
             .ops = .init(io, alloc, .{ .ctx = listener, .wakeFn = wakeListener }),
             .launcher = .init(alloc, io),
+            .dirs = .init(alloc, io, cfg.dir_watch, listener),
             .finder = finder,
             .palette = palette,
             .history_popup = history_popup,
@@ -527,6 +532,7 @@ pub const Ui = struct {
         // The listener will get a `layout` for this too, but reading the
         // bounds back now keeps the first frame off guessed geometry.
         try self.readBounds();
+        if (self.dirs.start_error) |err| try self.setMessage("dir_watch: inotify unavailable ({t}), polling", .{err});
         return self;
     }
 
@@ -536,6 +542,7 @@ pub const Ui = struct {
         // quit dialog already asked), and its worker may be parked on a
         // question only this side can answer -- `deinit` answers it.
         self.ops.deinit();
+        self.dirs.deinit();
         // Before the context goes: the shell draws on a layer inside it,
         // and closing its control pipe is what tells it to leave.
         self.shell.deinit();
@@ -588,18 +595,29 @@ pub const Ui = struct {
             try self.reapLaunched();
             const ops_busy = try self.pollOps();
             if (self.quit) break;
+            try self.followDirs();
             try self.flush();
             // A drag parked on a header or footer row scrolls that pane
             // for as long as it stays there, so the loop wakes on a timer
             // then rather than waiting for the pointer to move. A
             // launched program still running wakes it too, more slowly,
             // to notice the exit, and a background job to show progress.
-            const timeout: std.Io.Timeout = if (self.autoScrollStep() != null)
-                .{ .duration = .{ .raw = .fromMilliseconds(autoscroll_ms), .clock = .awake } }
+            // A pane's directory wakes it when a re-read comes due or a
+            // polled directory is next stat'ed, whichever is sooner.
+            var wait_ms: ?i64 = if (self.autoScrollStep() != null)
+                autoscroll_ms
             else if (ops_busy)
-                .{ .duration = .{ .raw = .fromMilliseconds(ops_beat_ms), .clock = .awake } }
+                ops_beat_ms
             else if (!self.launcher.isEmpty())
-                .{ .duration = .{ .raw = .fromMilliseconds(launch.poll_ms), .clock = .awake } }
+                launch.poll_ms
+            else
+                null;
+            if (self.dirs.nextWakeNs(self.holdDirs())) |at| {
+                const ms: i64 = @intCast(@max(0, @divFloor(at - nowNs(self.io) + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
+                wait_ms = if (wait_ms) |w| @min(w, ms) else ms;
+            }
+            const timeout: std.Io.Timeout = if (wait_ms) |ms|
+                .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } }
             else
                 .none;
             var batch = self.listener.batch(timeout);
@@ -1796,6 +1814,42 @@ pub const Ui = struct {
         try self.reloadBoth();
         if (p.rowOf(new_name)) |row| p.setCursor(row);
         try self.setMessage("renamed to {s}", .{new_name});
+    }
+
+    /// The followed directories (`dirs`) that came due: re-read them in
+    /// place, keeping cursor and marks (`Pane.reload`). A directory that
+    /// went away takes its pane up to the nearest one that's still there.
+    /// A drag or the rename field holds re-reads back, since both point
+    /// into the listing a re-read would replace.
+    fn followDirs(self: *Ui) !void {
+        try self.dirs.sync(.{ self.panes[0].path, self.panes[1].path });
+        const due = self.dirs.due(nowNs(self.io), self.holdDirs());
+        for (due, 0..) |d, i| {
+            if (d) try self.followedChange(i);
+        }
+    }
+
+    fn holdDirs(self: *const Ui) bool {
+        return self.drag != null or self.name_edit != null;
+    }
+
+    fn followedChange(self: *Ui, i: usize) !void {
+        const p = &self.panes[i];
+        p.reload() catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => {
+                const gone = try self.alloc.dupe(u8, p.path);
+                defer self.alloc.free(gone);
+                // Type-to-find's prefix was typed against the old listing.
+                if (i == self.active) self.clearFind();
+                const climbed = p.climbToExisting() catch |e| {
+                    try self.setMessage("{s}: {t}", .{ gone, e });
+                    return;
+                };
+                try self.setMessage("{s} is gone{s}", .{ gone, if (climbed) "" else ", and so is every folder above it" });
+            },
+            else => try self.setMessage("{s}: {t}", .{ p.path, err }),
+        };
+        self.markDirty(i, .full);
     }
 
     fn reloadBoth(self: *Ui) !void {
@@ -3371,6 +3425,10 @@ fn FormModal(comptime T: type) type {
 
 /// Whether `key` is a modifier on its own: it changes what the bar and
 /// the F1 menu show, and is never a command.
+fn nowNs(io: std.Io) i96 {
+    return std.Io.Clock.awake.now(io).nanoseconds;
+}
+
 fn isModifierKey(key: glyphwire.Key) bool {
     return key.isModifier();
 }

@@ -3058,3 +3058,197 @@ pub fn pathFieldResolveTest(_: std.Io, alloc: std.mem.Allocator) !void {
         try testz.expectEqualStr(got, c.want);
     }
 }
+
+// ─── Following the directory on disk ────────────────────────────────────
+
+const dirwatch = sala.dirwatch;
+const inotify = @import("applib").inotify;
+
+/// `dir_watch` defaults to "auto" and takes the other three by name; a
+/// name it doesn't know keeps the default.
+pub fn configReadsDirWatchTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var def = config.load(alloc, "config = {}");
+    defer def.deinit(alloc);
+    try testz.expectEqual(def.config.dir_watch, .auto);
+
+    var poll = config.load(alloc, "config = { dir_watch = \"poll\" }");
+    defer poll.deinit(alloc);
+    try testz.expectEqual(poll.config.dir_watch, .poll);
+
+    var bad = config.load(alloc, "config = { dir_watch = \"fanotify\" }");
+    defer bad.deinit(alloc);
+    try testz.expectEqual(bad.config.dir_watch, .auto);
+}
+
+/// "auto" polls network mounts and uses inotify elsewhere; every inotify
+/// mode polls when the watcher couldn't start.
+pub fn dirWatchPicksASourcePerDirectoryTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqual(dirwatch.sourceFor(.auto, false, true), .inotify);
+    try testz.expectEqual(dirwatch.sourceFor(.auto, true, true), .poll);
+    try testz.expectEqual(dirwatch.sourceFor(.auto, false, false), .poll);
+    try testz.expectEqual(dirwatch.sourceFor(.inotify, true, true), .inotify);
+    try testz.expectEqual(dirwatch.sourceFor(.inotify, false, false), .poll);
+    try testz.expectEqual(dirwatch.sourceFor(.poll, false, true), .poll);
+    try testz.expectEqual(dirwatch.sourceFor(.off, true, true), .off);
+
+    try testz.expectTrue(dirwatch.isRemoteFs(0x6969)); // NFS
+    try testz.expectTrue(dirwatch.isRemoteFs(0x65735546)); // FUSE
+    try testz.expectTrue(!dirwatch.isRemoteFs(0xEF53)); // ext4
+    try testz.expectTrue(!dirwatch.isRemoteFs(0x01021994)); // tmpfs
+}
+
+/// A re-read waits `settle_ms` after the change, and keeps `min_gap_ms`
+/// from the last one while changes keep coming.
+pub fn dirWatchThrottlesRereadsTest(_: std.Io, _: std.mem.Allocator) !void {
+    const ms = std.time.ns_per_ms;
+    try testz.expectEqual(dirwatch.dueAt(1000 * ms, null), (1000 + dirwatch.settle_ms) * ms);
+    // Long after the last re-read: only the settle.
+    try testz.expectEqual(dirwatch.dueAt(1000 * ms, 0), (1000 + dirwatch.settle_ms) * ms);
+    // Just after one: the gap.
+    try testz.expectEqual(dirwatch.dueAt(1000 * ms, 900 * ms), (900 + dirwatch.min_gap_ms) * ms);
+}
+
+pub fn dirWatchStampChangeTest(_: std.Io, _: std.mem.Allocator) !void {
+    const a: dirwatch.Stamp = .{ .mtime_ns = 1, .inode = 7 };
+    try testz.expectTrue(!dirwatch.stampChanged(a, a));
+    try testz.expectTrue(dirwatch.stampChanged(a, .{ .mtime_ns = 2, .inode = 7 }));
+    try testz.expectTrue(dirwatch.stampChanged(a, .{ .mtime_ns = 1, .inode = 8 }));
+    try testz.expectTrue(dirwatch.stampChanged(a, null)); // gone
+    try testz.expectTrue(dirwatch.stampChanged(null, a)); // back
+    try testz.expectTrue(!dirwatch.stampChanged(null, null));
+}
+
+fn expectDue(got: [2]bool, left: bool, right: bool) !void {
+    try testz.expectEqual(got[0], left);
+    try testz.expectEqual(got[1], right);
+}
+
+/// Sets `name`'s mtime a second past its own, so a poll sees it move
+/// whatever the filesystem's timestamp granularity.
+fn touchLater(s: *Scratch, name: []const u8) !void {
+    const st = try s.dir.statFile(s.io, name, .{});
+    const later: std.Io.Timestamp = .{ .nanoseconds = st.mtime.nanoseconds + std.time.ns_per_s };
+    try s.dir.setTimestamps(s.io, name, .{ .access_timestamp = .{ .new = later }, .modify_timestamp = .{ .new = later } });
+}
+
+/// Under "poll" a new file is noticed on the next poll beat and reported
+/// due once the settle has passed, then not again until another change.
+/// Times are made up: the watch only compares them.
+pub fn dirWatchPollNoticesANewFileTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "dirwatch-poll");
+    defer s.deinit();
+    try s.mkdir("other");
+    const other = try s.abs("other");
+    defer alloc.free(other);
+
+    var w: dirwatch.Watch = .init(alloc, io, .poll, null);
+    defer w.deinit();
+    try w.sync(.{ s.path, other });
+    try testz.expectEqual(w.sides[0].source, .poll);
+
+    const ms = std.time.ns_per_ms;
+    var t: i96 = 10_000 * ms;
+    try expectDue(w.due(t, false), false, false);
+
+    try s.file("new.txt", "x");
+    try touchLater(&s, ".");
+    t += dirwatch.poll_ms * ms;
+    try expectDue(w.due(t, false), false, false); // noticed, settling
+    t += dirwatch.settle_ms * ms;
+    // Held (a drag): stays pending.
+    try expectDue(w.due(t, true), false, false);
+    try expectDue(w.due(t, false), true, false);
+    t += dirwatch.poll_ms * ms;
+    try expectDue(w.due(t, false), false, false);
+}
+
+/// Under "inotify" a write in the followed directory comes due; a write
+/// in a directory no pane shows doesn't.
+pub fn dirWatchInotifyNoticesAWriteTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    if (@import("builtin").os.tag != .linux) return;
+    var s = try Scratch.init(io, alloc, "dirwatch-inotify");
+    defer s.deinit();
+    try s.mkdir("shown");
+    try s.mkdir("hidden");
+    const shown = try s.abs("shown");
+    defer alloc.free(shown);
+
+    var w: dirwatch.Watch = .init(alloc, io, .inotify, null);
+    defer w.deinit();
+    if (w.inotify == null) return; // out of instances: nothing to test
+    try w.sync(.{ shown, shown });
+    try testz.expectEqual(w.sides[0].source, .inotify);
+
+    const ms = std.time.ns_per_ms;
+    try s.file("hidden/a", "x");
+    var t: i96 = 10_000 * ms;
+    for (0..20) |_| {
+        std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+        t += 100 * ms;
+        try expectDue(w.due(t, false), false, false);
+    }
+
+    try s.file("shown/a", "x");
+    var seen = false;
+    for (0..200) |_| {
+        std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+        t += 100 * ms;
+        const d = w.due(t, false);
+        if (d[0]) {
+            // Both sides show it, so both come due.
+            try testz.expectTrue(d[1]);
+            seen = true;
+            break;
+        }
+    }
+    try testz.expectTrue(seen);
+}
+
+/// An event's bit is its watch descriptor's, and an overflow (wd -1)
+/// covers every watch.
+pub fn inotifyFiredBitsFoldWatchDescriptorsTest(_: std.Io, _: std.mem.Allocator) !void {
+    if (@import("builtin").os.tag != .linux) return;
+    const Ev = std.os.linux.inotify_event;
+    const size = @sizeOf(Ev);
+    var buf: [3 * size + 16]u8 align(@alignOf(Ev)) = @splat(0);
+    const events: [3]struct { off: usize, wd: i32, len: u32 } = .{
+        .{ .off = 0, .wd = 1, .len = 16 }, // with a 16-byte name
+        .{ .off = size + 16, .wd = 66, .len = 0 }, // 66 % 64 == 2
+        .{ .off = 2 * size + 16, .wd = -1, .len = 0 },
+    };
+    for (events) |e| {
+        const ev: *Ev = @ptrCast(@alignCast(buf[e.off..].ptr));
+        ev.* = .{ .wd = e.wd, .mask = 0, .cookie = 0, .len = e.len };
+    }
+    try testz.expectEqual(inotify.firedBits(buf[0 .. 2 * size + 16]), 0b110);
+    try testz.expectEqual(inotify.firedBits(&buf), std.math.maxInt(u64));
+}
+
+/// A pane whose directory went away lands on the nearest ancestor that
+/// is still there.
+pub fn paneClimbsOutOfAGoneDirectoryTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "climb");
+    defer s.deinit();
+    try s.mkdir("a/b/c");
+    try s.file("a/zfile", "");
+    const a = try s.abs("a");
+    defer alloc.free(a);
+    const b = try s.abs("a/b");
+    defer alloc.free(b);
+    const c = try s.abs("a/b/c");
+    defer alloc.free(c);
+
+    var p = try Pane.init(alloc, io, c, .{});
+    defer p.deinit();
+    try s.dir.deleteTree(io, "a/b/c");
+    try testz.expectTrue(try p.climbToExisting());
+    try testz.expectEqualStr(p.path, b);
+
+    // Two levels gone: up two.
+    try s.mkdir("a/b/c");
+    try p.load(c);
+    try s.dir.deleteTree(io, "a/b");
+    try testz.expectTrue(try p.climbToExisting());
+    try testz.expectEqualStr(p.path, a);
+    try testz.expectEqualStr(rowName(&p, p.list.selected), "..");
+}

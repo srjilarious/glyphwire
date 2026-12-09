@@ -196,6 +196,9 @@ A two-pane file manager in the Norton / Midnight Commander tradition.
 - Alt+Left/Right walk the directories a pane has shown; Alt+Down lists
   them. Alt+D edits the path with a dim hint (visited directories, then
   disk) and Tab completion with a dropdown, directories only.
+- Each pane follows its folder on disk (inotify, or a once-a-second
+  stat on network and FUSE mounts): outside changes appear without
+  Ctrl+R, and a deleted folder sends the pane up to its nearest parent.
 - Tabs per pane (Ctrl+T, Ctrl+Tab, Ctrl+W), a Ctrl+` shell panel that
   follows the active pane, and a key bar that shows what each F-key does
   under the held modifier (or "Focus: terminal" while the panel has the

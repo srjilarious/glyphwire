@@ -37,6 +37,13 @@
 --     -- directory on the command line opens in the restored left tab.
 --     restore_session = true,
 --
+--     -- How each pane follows its folder on disk, so files another
+--     -- program adds, deletes, renames or writes show up on their own.
+--     -- "auto": inotify, but a stat a second on network and FUSE mounts
+--     -- (NFS, SMB, sshfs...), where inotify misses other machines.
+--     -- "inotify" or "poll" everywhere, or "off" (Ctrl+R only).
+--     dir_watch = "auto",
+--
 --     -- Icon height caps in pixels (8..128), as in ls.conf.lua. The
 --     -- rows a view has still bound them: one cell tall in "small",
 --     -- two in "large".

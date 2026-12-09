@@ -11,6 +11,12 @@
 //! So there is no event decoding to get wrong: the kernel's job is to end
 //! the wait early, and the stats decide.
 //!
+//! The one thing read out of an event is its watch descriptor, folded
+//! into `fired` so a caller watching several directories can skip
+//! re-reading the ones that stayed quiet (salacommander's two panes, see
+//! `salacommander/dirwatch.zig`). That answer is allowed to be too big,
+//! never too small: see `takeFired`.
+//!
 //! Directories are watched, not files: a file replaced by a rename (how
 //! most editors save) is a new inode a file watch would lose, and a
 //! directory watch also sees a deletion and a creation. The caller
@@ -49,6 +55,10 @@ pub const Watcher = struct {
     listener: ?*glyphwire.InputListener,
     /// Set by the thread on any event; cleared by `takeChanged`.
     changed: std.atomic.Value(bool) = .init(false),
+    /// One bit per watch that reported since `takeFired`: bit
+    /// `wd % 64` (`firedBit`). Set before `changed`, so a caller woken
+    /// by `changed` finds the bits already there.
+    fired: std.atomic.Value(u64) = .init(0),
     /// Watched directory -> its watch. Keys owned, NUL-terminated for the
     /// syscall.
     dirs: std.StringHashMapUnmanaged(Watch) = .empty,
@@ -107,6 +117,23 @@ pub const Watcher = struct {
     /// writes from spinning the loop.
     pub fn takeChanged(self: *Watcher) bool {
         return self.changed.swap(false, .acq_rel);
+    }
+
+    /// Which watches reported since the last call, clearing them. Ask
+    /// `firedIn` about a directory with the mask. Independent of
+    /// `takeChanged`: a caller using both takes both.
+    pub fn takeFired(self: *Watcher) u64 {
+        return self.fired.swap(0, .acq_rel);
+    }
+
+    /// Whether `fired` (from `takeFired`) covers `dir`'s watch. Two watches
+    /// whose descriptors are 64 apart share a bit, so this can say yes
+    /// for a directory that stayed quiet -- one re-read too many -- but
+    /// never no for one that reported. A directory not watched is never
+    /// covered.
+    pub fn firedIn(self: *const Watcher, fired: u64, dir: []const u8) bool {
+        const w = self.dirs.get(dir) orelse return false;
+        return fired & firedBit(w.wd) != 0;
     }
 
     /// Starts a sync: every watch is unwanted until `want` says otherwise.
@@ -182,23 +209,48 @@ pub const Watcher = struct {
             if (fds[1].revents != 0) return;
             if (fds[0].revents == 0) continue;
 
-            // Drain: the events themselves don't matter, only that there
-            // were some (see the module comment).
+            // Drain: of the events only their watches matter (`fired`),
+            // and that there were some (see the module comment).
             var any = false;
+            var bits: u64 = 0;
             while (true) {
                 const n = linux.read(self.fd, &buf, buf.len);
                 switch (linux.errno(n)) {
                     .SUCCESS => {
                         if (n == 0) break;
                         any = true;
+                        bits |= firedBits(buf[0..n]);
                     },
                     .INTR => continue,
                     else => break,
                 }
             }
+            if (bits != 0) _ = self.fired.fetchOr(bits, .acq_rel);
             if (any and !self.changed.swap(true, .acq_rel)) {
                 if (self.listener) |l| l.wake();
             }
         }
     }
 };
+
+/// A watch descriptor's bit in `Watcher.fired`. A negative one is the
+/// queue overflowing (`IN_Q_OVERFLOW` carries wd -1): events were lost,
+/// so every watch counts as fired.
+pub fn firedBit(wd: i32) u64 {
+    if (wd < 0) return std.math.maxInt(u64);
+    return @as(u64, 1) << @intCast(@mod(wd, 64));
+}
+
+/// The bits of every event in one `read` of the inotify fd: a header
+/// each, then `len` bytes of name. The kernel only hands out whole
+/// events, so a short tail would be a bug, and is ignored.
+pub fn firedBits(events: []align(@alignOf(linux.inotify_event)) const u8) u64 {
+    var bits: u64 = 0;
+    var off: usize = 0;
+    while (off + @sizeOf(linux.inotify_event) <= events.len) {
+        const ev: *const linux.inotify_event = @ptrCast(@alignCast(events[off..].ptr));
+        bits |= firedBit(ev.wd);
+        off += @sizeOf(linux.inotify_event) + ev.len;
+    }
+    return bits;
+}
