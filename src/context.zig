@@ -331,12 +331,18 @@ pub const Context = struct {
     /// the root context itself and for any standalone `Context` (tests,
     /// `server/main.zig` before a `Session` wraps it).
     asset_fallback: ?*Context = null,
-    /// Which window pane displays this context. Fixed for the context's
-    /// whole life: a context is created *into* a pane and never moves
-    /// between them (a program that wants to appear elsewhere creates a
-    /// new context there). `root_pane_handle` for the root context and for
-    /// any standalone `Context` with no `Session` over it.
+    /// Which window pane displays this context. A context is created
+    /// *into* a pane, and only the window manager moves it to another
+    /// (`Session.moveContext`: the host switcher's split-out, gmux's
+    /// join); a program never moves itself. `root_pane_handle` for the
+    /// root context and for any standalone `Context` with no `Session`
+    /// over it.
     pane: PaneHandle = root_pane_handle,
+    /// The pane `Session.moveContext` last took this context out of, or
+    /// null for one that never moved. What `list_contexts`' `moved_out`
+    /// tells the shells left behind there: a job whose screen was split
+    /// out into a pane of its own went to the background, it didn't exit.
+    moved_from: ?PaneHandle = null,
     /// This context's top-left cell within the window, mirrored from its
     /// pane's rect by `Session.layoutPanes`.
     ///

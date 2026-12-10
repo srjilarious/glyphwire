@@ -5729,6 +5729,65 @@ pub fn sessionDestroyPaneTakesEveryContextInItTest(io: std.Io, alloc: std.mem.Al
     try testz.expectTrue(session.contextPtr(glyphwire.root_context_handle) != null);
 }
 
+/// `moveContext` takes a context off one pane's stack and puts it on top
+/// of another's: the one under it takes the old pane back, the context
+/// remembers where it came from, and destroying its old pane leaves it
+/// alone. A pane's base never moves.
+pub fn sessionMoveContextBetweenPanesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const b = try session.createPane(1, 0);
+    const prog = try session.createContext(a.pane, null, null, 0);
+    try testz.expectEqual(session.panePtr(a.pane).?.top(), prog);
+
+    try session.moveContext(prog, b.pane);
+    try testz.expectEqual(session.panePtr(a.pane).?.top(), a.context);
+    try testz.expectEqual(session.panePtr(b.pane).?.top(), prog);
+    try testz.expectEqual(session.contextPtr(prog).?.pane, b.pane);
+
+    var buf: [4]glyphwire.ContextHandle = undefined;
+    const moved = session.movedOutOf(a.pane, &buf);
+    try testz.expectEqual(moved.len, 1);
+    try testz.expectEqual(moved[0], prog);
+
+    try testz.expectError(session.moveContext(a.context, b.pane), error.BaseContextImmovable);
+    try testz.expectError(session.moveContext(prog, @enumFromInt(99)), error.UnknownPane);
+
+    try session.destroyPane(a.pane);
+    try testz.expectTrue(session.contextPtr(prog) != null);
+}
+
+/// `joinPane` moves everything above the source's base, keeping order,
+/// so what was on screen there is on screen in the target.
+pub fn sessionJoinPaneKeepsStackOrderTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const b = try session.createPane(1, 0);
+    const first = try session.createContext(a.pane, null, null, 0);
+    const second = try session.createContext(a.pane, null, null, 0);
+
+    var buf: [8]glyphwire.ContextHandle = undefined;
+    const moved = try session.joinPane(a.pane, b.pane, &buf);
+    try testz.expectEqual(moved.len, 2);
+    const stack = session.paneStack(b.pane).?;
+    try testz.expectEqual(stack.len, 3);
+    try testz.expectEqual(stack[1], first);
+    try testz.expectEqual(stack[2], second);
+    try testz.expectEqual(session.paneStack(a.pane).?.len, 1);
+    // Joining into itself moves nothing.
+    try testz.expectEqual((try session.joinPane(b.pane, b.pane, &buf)).len, 0);
+}
+
 pub fn sessionRootPaneAndBaseContextsCannotBeDestroyedTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var root = try glyphwire.Context.init(alloc, 40, 10, 0);

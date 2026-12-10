@@ -51,6 +51,11 @@ pub const Action = enum {
     /// edge for a full-height column or full-width row (`arrange.zig`).
     /// Stays on for more moves until Escape, Enter or these keys again.
     layoutMode,
+    /// Moves every program in the focused pane's stack (all but the pane's
+    /// own base) into a neighbour's, the one the next arrow points at: the
+    /// way back from the host switcher's split-out (`v` / `h`). A pane that
+    /// ran nothing of its own closes once emptied. Esc cancels.
+    joinPane,
 
     /// Whether the command leaves a zoom in place: `zoom` toggles it
     /// itself, `quit` is about to tear everything down, `sendPrefix` is a
@@ -87,6 +92,7 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
         .quit => "Quit gmux",
         .sendPrefix => "Send Prefix to Pane",
         .layoutMode => "Arrange Panes (Layout Mode)",
+        .joinPane => "Join Pane's Programs into Neighbor",
         else => null,
     };
 }
@@ -122,4 +128,5 @@ pub const defaults = [_]keybind.Default(Action){
     .{ .chord = "q", .action = .quit },
     .{ .chord = "P", .action = .commandPalette },
     .{ .chord = "m", .action = .layoutMode },
+    .{ .chord = "j", .action = .joinPane },
 };

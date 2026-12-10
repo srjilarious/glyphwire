@@ -3080,6 +3080,27 @@ pub fn configReadsDirWatchTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(bad.config.dir_watch, .auto);
 }
 
+/// `alt_double_click` defaults to `openSystem`, takes any action by
+/// name, and `false` turns it off; a name it doesn't know keeps the
+/// default.
+pub fn configReadsAltDoubleClickTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var def = config.load(alloc, "config = {}");
+    defer def.deinit(alloc);
+    try testz.expectEqual(def.config.alt_double_click, .openSystem);
+
+    var edit = config.load(alloc, "config = { alt_double_click = \"edit\" }");
+    defer edit.deinit(alloc);
+    try testz.expectEqual(edit.config.alt_double_click, .edit);
+
+    var off = config.load(alloc, "config = { alt_double_click = false }");
+    defer off.deinit(alloc);
+    try testz.expectEqual(off.config.alt_double_click, null);
+
+    var bad = config.load(alloc, "config = { alt_double_click = \"launch\" }");
+    defer bad.deinit(alloc);
+    try testz.expectEqual(bad.config.alt_double_click, .openSystem);
+}
+
 /// "auto" polls network mounts and uses inotify elsewhere; every inotify
 /// mode polls when the watcher couldn't start.
 pub fn dirWatchPicksASourcePerDirectoryTest(_: std.Io, _: std.mem.Allocator) !void {

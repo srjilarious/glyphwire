@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.26.0.
+This page covers `glyphwire` 0.27.0.
 
 ![glyphwire-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -56,9 +56,10 @@ programs, like Alt+Tab.
 | Key | In the switcher |
 |---|---|
 | Up / Down, `j` / `k` | Move (held keys repeat) |
-| `1`..`9`, then `a`..`z` | Jump straight to that row (letters skip `j`, `k` and `n`) |
+| `1`..`9`, then `a`..`z` | Jump straight to that row (letters skip `h`, `j`, `k`, `n` and `v`) |
 | Enter | Switch to it |
 | `n`, or the `+ new shell` row | A fresh shell in a context of its own |
+| `v` / `h` | Split the selected program out into a pane of its own, to the right (`v`) or below (`h`). Only with a window manager running ([gmux](gmux.md)) |
 | Escape | Close |
 
 Switching away from a program leaves it running. The shell's `jobs` and

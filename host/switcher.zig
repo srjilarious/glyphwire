@@ -20,6 +20,14 @@ const Engine = app_mod.Engine;
 /// top keeps running and keeps its screen, it just isn't drawn and gets
 /// no input.
 ///
+/// With a window manager running (gmux), `v` and `h` split the selected
+/// program out into a pane of its own beside this one: `v` to the right
+/// (a vertical split), `h` below. The host only asks
+/// (`split_context_request`); the manager makes the pane and moves the
+/// context into it. The pane's base can't leave it, so on that row the
+/// keys do nothing, and the footer only offers them while a manager is
+/// there to answer.
+///
 /// Below the programs is a pinned "+ new shell" row (also `n`): a fresh
 /// `gw-shell` on a context of its own in the same pane, started in the
 /// directory of the shell it was opened over (`App.spawnShell`). That is
@@ -33,7 +41,7 @@ const Engine = app_mod.Engine;
 /// Keys while open are `modal_list.readAction`'s: Up/Down move (held,
 /// they keep moving), Enter switches, a row's label (1..9, then letters)
 /// switches straight to that row, Escape closes; plus `n`
-/// for a new shell. Drawn by `overlays.drawListDialog` from `view`, like
+/// for a new shell and `v` / `h` to split one out. Drawn by `overlays.drawListDialog` from `view`, like
 /// the theme switcher. It opens with the *second* program selected, so
 /// the chord then Enter flips between the two most recent programs.
 pub const Switcher = struct {
@@ -62,11 +70,15 @@ pub const Switcher = struct {
     row_buf: [max_entries + 1]modal_list.Row = undefined,
 
     pub const max_entries = 32;
+    pub const foot_plain = "Enter switch  n new shell  Esc close";
+    pub const foot_split = "Enter switch  v/h split out  n new shell  Esc close";
     pub const max_title = glyphwire.Context.max_title_len;
     pub const new_shell_text = "+ new shell";
 
     pub const Entry = struct {
         context: glyphwire.ContextHandle,
+        /// The pane's base: it can't be split out.
+        base: bool = false,
         title_buf: [max_title]u8 = undefined,
         title_len: usize = 0,
 
@@ -98,8 +110,13 @@ pub const Switcher = struct {
         self.refresh();
         if (!self.open) return true;
 
-        if (kb.pressed(.n) and !kb.ctrl() and !kb.alt() and !kb.super()) {
+        const plain = !kb.ctrl() and !kb.alt() and !kb.super();
+        if (kb.pressed(.n) and plain) {
             self.commit(self.len);
+            return true;
+        }
+        if ((kb.pressed(.v) or kb.pressed(.h)) and plain) {
+            self.splitOut(if (kb.pressed(.v)) .row else .column);
             return true;
         }
         switch (modal_list.readAction(kb, chord_hit)) {
@@ -174,7 +191,7 @@ pub const Switcher = struct {
             i -= 1;
             const handle = stack[i];
             if (hide_base and handle == pane.base) continue;
-            var e: Entry = .{ .context = handle };
+            var e: Entry = .{ .context = handle, .base = handle == pane.base };
             const title = if (session.contextPtr(handle)) |ctx| ctx.title.items else "";
             if (title.len > 0) {
                 const len = @min(title.len, max_title);
@@ -215,6 +232,27 @@ pub const Switcher = struct {
         };
     }
 
+    /// `v` / `h`: asks the window manager for a pane beside this one,
+    /// split along `axis`, holding the selected program. Closes the list
+    /// either way; does nothing on the base or the new-shell row, or with
+    /// no manager to ask.
+    fn splitOut(self: *Switcher, axis: glyphwire.SplitAxis) void {
+        if (self.selected >= self.len) return;
+        const entry = self.entries[self.selected];
+        if (entry.base or !self.hasManager()) return;
+        self.close();
+        self.app.server.requestContextSplit(self.app.alloc, self.pane, entry.context, axis) catch |err| {
+            std.log.err("glyphwire-host: asking to split a context out failed: {t}", .{err});
+        };
+    }
+
+    fn hasManager(self: *Switcher) bool {
+        const server = self.app.server;
+        const session_lock = server.lockSession();
+        defer session_lock.unlock();
+        return server.hasWindowManager();
+    }
+
     fn close(self: *Switcher) void {
         self.open = false;
         self.app.invalidate();
@@ -232,7 +270,7 @@ pub const Switcher = struct {
         return .{
             .pane = self.pane,
             .title = "Switch to",
-            .foot = "Enter switch  n new shell  Esc close",
+            .foot = if (self.hasManager()) foot_split else foot_plain,
             .rows = self.row_buf[0..self.rowCount()],
             .selected = self.selected,
         };

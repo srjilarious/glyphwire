@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.18.0.
+This page covers `salacommander` 0.19.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -155,7 +155,10 @@ Quitting with jobs unfinished asks: **Wait** (quit when they're done),
 **With the mouse.** Click to move the cursor, double-click to open, drag
 the divider to resize the panes. Drag files onto a folder or the other
 pane to move them, Ctrl+drag to copy, and on Wayland Alt+drag carries a
-file (or the marked set) out into another program.
+file (or the marked set) out into another program. Alt+double-click opens
+an entry with the desktop's own application (`xdg-open`), whatever
+`open_actions` says; `alt_double_click` in the config picks another action
+for it.
 
 Launches never block the file manager: a file opened in zoe or gwmd
 comes up over it, and salacommander comes back (and rereads both panes)

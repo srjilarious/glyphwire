@@ -10,7 +10,7 @@ host draws the dividers and gives each pane a real terminal of exactly
 its size, so a program in a pane (zoe, gw-view, plain vim) draws exactly
 as it would full-window, images included.
 
-This page covers `gmux` 0.13.0.
+This page covers `gmux` 0.14.0.
 
 ## Starting it
 
@@ -84,6 +84,20 @@ pane. Selection, copy and paste are the window's (Ctrl+Shift+C / V), and
 the context switcher (Super+F12) lists the programs the focused pane
 holds.
 
+## Splitting a program out, and joining it back
+
+In the context switcher, **`v`** on a program gives it a pane of its
+own to the right of the one it was in, and **`h`** one below. The new
+pane runs nothing else: when that program exits (or moves on), the pane
+closes. A shell that was waiting on the program gets its prompt back,
+with the program as a background job. A pane's own shell can't be split
+out of it.
+
+**Ctrl+B j**, then an arrow, is the way back: every program in the
+focused pane's stack, apart from the pane's own shell, joins the stack
+of the pane that way, and focus goes with them. A pane that held only
+programs split out into it closes once they have gone. Escape cancels.
+
 ## gmux.conf.lua
 
 Template: [`gmux/gmux.conf.template.lua`](../../gmux/gmux.conf.template.lua).
@@ -111,7 +125,8 @@ config = {
 The command names for `keys` are `focusLeft`, `focusRight`, `focusUp`,
 `focusDown`, `splitBelow`, `splitRight`, `killPane`, `zoom`,
 `resizeLeft`, `resizeRight`, `resizeUp`, `resizeDown`, `rotateForward`,
-`rotateBackward`, `quit`, `commandPalette`, `layoutMode` and `sendPrefix`.
+`rotateBackward`, `quit`, `commandPalette`, `layoutMode`, `joinPane` and
+`sendPrefix`.
 A punctuation character or uppercase letter means that character as your
 keyboard layout types it; anything else is a chord (`"left"`,
 `"ctrl+x"`).

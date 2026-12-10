@@ -26,6 +26,12 @@ pub const Action = enum {
     /// Enter a directory, go up from `..`, or open a file with the
     /// desktop's opener.
     activate,
+    /// Hand the entry under the cursor to the desktop's opener
+    /// (`xdg-open`) whatever `open_actions` says about it: a directory
+    /// opens in the desktop's file manager, a file in its default
+    /// application. No key by default; Alt+double-click runs it
+    /// (`alt_double_click` in the config).
+    openSystem,
     upToParentDir,
     /// Back and forward through the directories this pane has shown,
     /// the way a browser's buttons go; Back puts the cursor on the entry
@@ -275,6 +281,7 @@ pub fn barLabel(action: Action) []const u8 {
         .sortBySize => "Size",
         .sortByTime => "Time",
         .upToParentDir => "Up",
+        .openSystem => "Desktop",
         .historyBack => "Back",
         .historyForward => "Fwd",
         .showHistory => "Hist",
@@ -337,6 +344,7 @@ pub fn inPalette(action: Action) bool {
 pub fn paletteLabel(action: Action) ?[]const u8 {
     return switch (action) {
         .activate => "Open / Enter Directory",
+        .openSystem => "Open with Desktop Application",
         .otherPaneToSameDir => "Other Pane to Same Directory",
         .rightPaneToSameDir => "Right Pane to Same Directory",
         .leftPaneToSameDir => "Left Pane to Same Directory",

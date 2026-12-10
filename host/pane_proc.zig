@@ -32,6 +32,15 @@
 //! rather than on the pane's base, and any number per pane. They are kept
 //! apart from the one-per-pane programs (`shells`), and a pane outlives
 //! its own program while any of them still runs (`deferred_exits`).
+//!
+//! **Moved contexts.** The window manager can move a context to another
+//! pane (`move_context`, `join_pane`: the switcher's `v` / `h` split-out
+//! and gmux's join). A spawned shell on it follows (`moved`), and a pane
+//! that receives one with no program of its own is filed in
+//! `deferred_exits` as though its program had already exited, so it gets
+//! its `pane_exit` -- and the manager closes it -- once the last thing
+//! moved there is gone. That is the same rule as a pane whose own
+//! program exited under spawned shells, not a second one.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
@@ -154,7 +163,31 @@ pub const PaneProcs = struct {
             .ctx = self,
             .spawn_fn = spawnThunk,
             .kill_fn = killThunk,
+            .moved_fn = movedThunk,
         };
+    }
+
+    fn movedThunk(ctx: ?*anyopaque, context: glyphwire.ContextHandle, from: glyphwire.PaneHandle, to: glyphwire.PaneHandle) void {
+        const self: *PaneProcs = @ptrCast(@alignCast(ctx.?));
+        self.movedLocked(context, from, to);
+    }
+
+    /// `context` moved from `from` to `to` (see the module doc's Moved
+    /// contexts). Caller holds `ctx_mutex`, as the dispatcher does.
+    fn movedLocked(self: *PaneProcs, context: glyphwire.ContextHandle, from: glyphwire.PaneHandle, to: glyphwire.PaneHandle) void {
+        _ = from;
+        const procs_lock = self.lockProcs();
+        defer procs_lock.unlock();
+        if (self.shells.get(context)) |proc| {
+            proc.pane = to;
+            syncSize(self.server, proc);
+        }
+        // Nothing of `to`'s own runs there (a pane the manager made just
+        // to hold this context): it closes when what was moved in is gone.
+        // The root pane is left alone; it has no `pane_exit` to send.
+        if (to != glyphwire.root_pane_handle and !self.procs.contains(to) and !self.deferred_exits.contains(to)) {
+            self.deferred_exits.put(self.alloc, to, 0) catch {};
+        }
     }
 
     fn spawnThunk(

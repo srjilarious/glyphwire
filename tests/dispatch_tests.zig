@@ -4541,6 +4541,59 @@ pub fn setOverlayPaneRaisesAPaneOverTheWindowTest(io: std.Io, alloc: std.mem.All
     try testz.expectTrue(session.overlay_pane == null);
 }
 
+/// `move_context` is the window manager's, moves a program's context to
+/// another pane, and the program's own connection follows it there:
+/// what it creates next lands beside it. A shell left behind hears the
+/// move in `list_contexts`' `moved_out`.
+pub fn moveContextFollowsTheProgramsConnectionTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var shell = try helpers.attachedConnection(&session, 6);
+    var prog = try helpers.attachedConnection(&session, 8);
+    var wm = try helpers.managerConnection(&session, 7);
+
+    const made = try prog.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_context","params":{"scrollback_rows":0}}
+    );
+    defer if (made.response) |r| alloc.free(r);
+    defer if (made.broadcast) |b| alloc.free(b.body);
+    const ctx = session.paneStack(glyphwire.root_pane_handle).?[1];
+    const target = try session.createPane(7, 0);
+
+    try testz.expectError(prog.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"move_context","params":{"context":1,"pane":1}}
+    ), error.NotWindowManager);
+
+    var buf: [128]u8 = undefined;
+    const base_msg = try std.fmt.bufPrint(&buf, "{{\"jsonrpc\":\"2.0\",\"method\":\"move_context\",\"params\":{{\"context\":{d},\"pane\":{d}}}}}", .{ target.context, glyphwire.root_pane_handle });
+    try testz.expectError(wm.handle(alloc, base_msg), error.BaseContextImmovable);
+
+    const msg = try std.fmt.bufPrint(&buf, "{{\"jsonrpc\":\"2.0\",\"method\":\"move_context\",\"params\":{{\"context\":{d},\"pane\":{d}}}}}", .{ ctx, target.pane });
+    const moved = try wm.handle(alloc, msg);
+    defer if (moved.broadcast) |b| alloc.free(b.body);
+    try testz.expectTrue(moved.panes_changed);
+    try testz.expectEqual(session.panePtr(target.pane).?.top(), ctx);
+
+    // The shell left behind sees the program moved out, not destroyed.
+    const listed = try shell.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"list_contexts"}
+    );
+    defer if (listed.response) |r| alloc.free(r);
+    var want: [64]u8 = undefined;
+    try testz.expectTrue(std.mem.indexOf(u8, listed.response.?, try std.fmt.bufPrint(&want, "\"moved_out\":[{d}]", .{ctx})) != null);
+
+    // The program's next context goes into the pane it was moved to.
+    const again = try prog.handle(alloc,
+        \\{"jsonrpc":"2.0","id":3,"method":"create_context","params":{"scrollback_rows":0}}
+    );
+    defer if (again.response) |r| alloc.free(r);
+    defer if (again.broadcast) |b| alloc.free(b.body);
+    try testz.expectEqual(session.paneStack(target.pane).?.len, 3);
+}
+
 /// A pane-tree edit inside a `batch` still tells the caller to re-lay-out
 /// (gmux's rotate sends all its slot swaps as one); without it, the
 /// programs in the moved panes never got their `resize`.

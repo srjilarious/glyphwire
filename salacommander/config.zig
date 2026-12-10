@@ -105,6 +105,11 @@ pub const Config = struct {
     /// `"auto"` (the default: inotify, polling on network and FUSE
     /// mounts), `"inotify"`, `"poll"` or `"off"`. See `dirwatch.zig`.
     dir_watch: dirwatch.Mode = .auto,
+    /// `alt_double_click`: the action an Alt+double-click on a row runs,
+    /// by its `keys` name, after landing the cursor there. `false` makes
+    /// it a plain double click. A single Alt+click (or drag) is always
+    /// the drag out of the window.
+    alt_double_click: ?actions.Action = .openSystem,
 
     pub fn deinit(self: *Config, alloc: std.mem.Allocator) void {
         alloc.free(self.keys);
@@ -190,6 +195,19 @@ const Apply = struct {
         if (conf.uint(lua, u8, "shell_float_percent", float_percent)) |v| cfg.shell_float_percent = v;
         if (conf.enumValue(lua, OperationQuestions, "operation_questions")) |v| cfg.operation_questions = v;
         self.readEditor(lua);
+        self.readAltDoubleClick(lua);
+    }
+
+    /// `alt_double_click`: an action name, or `false` for none.
+    fn readAltDoubleClick(self: *Apply, lua: *Lua) void {
+        _ = lua.getField(-1, "alt_double_click");
+        const is_false = lua.typeOf(-1) == .boolean and !lua.toBoolean(-1);
+        lua.pop(1);
+        if (is_false) {
+            self.cfg.alt_double_click = null;
+            return;
+        }
+        if (conf.enumValue(lua, actions.Action, "alt_double_click")) |v| self.cfg.alt_double_click = v;
     }
 
     /// `editor`: a command, or the `{ command, terminal = bool }` table.

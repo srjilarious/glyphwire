@@ -50,6 +50,15 @@ pub const ContextError = error{
     RootContextImmutable,
 };
 
+/// `Session.moveContext`'s failures.
+pub const MoveContextError = error{
+    UnknownContext,
+    UnknownPane,
+    /// The context is some pane's base, which lives and dies with that
+    /// pane: moving it would leave the pane with an empty stack.
+    BaseContextImmovable,
+};
+
 /// `Session.grantContext`'s failures.
 pub const AccessError = error{
     UnknownContext,
@@ -1343,6 +1352,78 @@ pub const Session = struct {
         }
         try pane.stack.append(self.alloc, handle);
         self.republish();
+    }
+
+    /// `move_context`: takes `handle` out of its pane's stack and puts
+    /// it on top of `to`'s, at `to`'s size if `to` is on screen. The
+    /// context underneath takes over the pane it left, as when a context
+    /// is destroyed. The connections drawing on it follow it (each
+    /// `Dispatcher` re-reads its context's pane), so a program that is
+    /// moved neither knows nor has to do anything but redraw at its new
+    /// size. A no-op when `handle` already lives in `to`, apart from
+    /// bringing it to the top there.
+    ///
+    /// A pane's base can't move (`BaseContextImmovable`): the stack would
+    /// be left empty, and the base is what the pane's own program draws
+    /// on.
+    pub fn moveContext(self: *Session, handle: ContextHandle, to: PaneHandle) !void {
+        const ctx = self.contexts.get(handle) orelse return MoveContextError.UnknownContext;
+        if (self.isBaseContext(handle)) return MoveContextError.BaseContextImmovable;
+        const dest = self.panes.getPtr(to) orelse return MoveContextError.UnknownPane;
+        if (ctx.pane == to) return self.activateContext(handle) catch MoveContextError.UnknownContext;
+
+        // Room first, so a failed append leaves the context where it was.
+        try dest.stack.ensureUnusedCapacity(self.alloc, 1);
+        const from = ctx.pane;
+        self.dropFromStack(from, handle);
+        dest.stack.appendAssumeCapacity(handle);
+        ctx.pane = to;
+        ctx.moved_from = from;
+        if (dest.mapped) {
+            ctx.origin_row = dest.rect.row;
+            ctx.origin_col = dest.rect.col;
+            try ctx.resize(@max(dest.rect.cols, 1), @max(dest.rect.rows, 1));
+        }
+        _ = self.pane_layout_gen.fetchAdd(1, .monotonic);
+        self.republish();
+    }
+
+    /// `join_pane`: every context in `from`'s stack above its base moves
+    /// onto `into`'s, keeping their order, so the one on screen in `from`
+    /// is on screen in `into` afterwards. Returns the ones that moved, in
+    /// `out` (copied out first, since each move edits `from`'s stack; a
+    /// stack taller than `out` leaves the rest behind). `from` is left
+    /// showing its base; closing it, if nothing runs there, is the
+    /// manager's call (the host reports `pane_exit` for a pane with no
+    /// program of its own once nothing holds it open).
+    pub fn joinPane(self: *Session, from: PaneHandle, into: PaneHandle, out: []ContextHandle) ![]ContextHandle {
+        const src = self.panes.getPtr(from) orelse return MoveContextError.UnknownPane;
+        if (!self.panes.contains(into)) return MoveContextError.UnknownPane;
+        if (from == into) return out[0..0];
+        var n: usize = 0;
+        for (src.stack.items) |h| {
+            if (h == src.base) continue;
+            if (n == out.len) break;
+            out[n] = h;
+            n += 1;
+        }
+        for (out[0..n]) |h| try self.moveContext(h, into);
+        return out[0..n];
+    }
+
+    /// The contexts `moveContext` last took out of `pane` that still
+    /// live, wherever they are now. `list_contexts`' `moved_out`.
+    pub fn movedOutOf(self: *Session, pane: PaneHandle, out: []ContextHandle) []ContextHandle {
+        var n: usize = 0;
+        var it = self.contexts.iterator();
+        while (it.next()) |e| {
+            if (n == out.len) break;
+            const ctx = e.value_ptr.*;
+            if (ctx.moved_from != pane or ctx.pane == pane) continue;
+            out[n] = e.key_ptr.*;
+            n += 1;
+        }
+        return out[0..n];
     }
 
     /// `destroy_context`: frees `handle` and every layer, split, table

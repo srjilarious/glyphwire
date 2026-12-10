@@ -179,6 +179,16 @@ pub fn windowTextNotification(alloc: std.mem.Allocator, text: []const u8) ![]u8 
 /// `pane_exit` -- the program `spawn_in_pane` started in `pane` has
 /// finished, with wait status `status`. The pane itself is untouched: it
 /// belongs to the manager, which decides whether to respawn or tear down.
+/// `split_context_request` -- the host's context switcher asking the
+/// window manager to give `context` (in `pane`) a pane of its own.
+pub fn splitContextRequestNotification(alloc: std.mem.Allocator, pane: core.PaneHandle, context: core.ContextHandle, axis: core.SplitAxis) ![]u8 {
+    return notification(alloc, "split_context_request", protocol.SplitContextRequestParams{
+        .pane = pane,
+        .context = context,
+        .axis = @tagName(axis),
+    });
+}
+
 pub fn paneExitNotification(alloc: std.mem.Allocator, pane: core.PaneHandle, status: i64) ![]u8 {
     return notification(alloc, "pane_exit", protocol.PaneExitParams{ .pane = pane, .status = status });
 }

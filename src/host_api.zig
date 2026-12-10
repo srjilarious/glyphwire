@@ -474,6 +474,22 @@ pub fn reportPaneExit(self: *Server, alloc: std.mem.Allocator, pane: core.PaneHa
     self.broadcast(null, .pane_exit, body);
 }
 
+/// Whether a window manager holds the role, i.e. whether anyone would
+/// hear `requestContextSplit`. Caller holds `ctx_mutex`.
+pub fn hasWindowManager(self: *Server) bool {
+    return self.session.manager_token != 0;
+}
+
+/// Asks the window manager to split `pane` along `axis` and move
+/// `context` into the new pane (`split_context_request`). The host's
+/// context switcher's `v` / `h`. Nothing happens without a manager: the
+/// host has no pane tree of its own to edit.
+pub fn requestContextSplit(self: *Server, alloc: std.mem.Allocator, pane: core.PaneHandle, context: core.ContextHandle, axis: core.SplitAxis) !void {
+    const body = try rpc.splitContextRequestNotification(alloc, pane, context, axis);
+    defer alloc.free(body);
+    self.broadcast(null, .split_context_request, body);
+}
+
 /// Tells every `remote`-subscribed connection that the remote session
 /// `session` has ended. Broadcast rather than addressed: the waiter is
 /// the requesting program's `InputListener`, a different connection

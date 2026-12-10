@@ -277,11 +277,13 @@ pub const Ui = struct {
     /// Each side's tab strip: its spans as last laid out, its sideways
     /// scroll, and what was last pushed to its layer.
     strips: [2]tabs_mod.Strip = .{ .{}, .{} },
-    /// The row the last plain left click landed on, or null after a click
-    /// that must not start a double (a Ctrl+click or right-click mark).
-    /// The host counts the clicks (`MouseButtonEvent.clicks`); this only
-    /// makes sure both halves of a double were plain clicks on one row.
-    last_click: ?struct { pane: usize, row: usize } = null,
+    /// The row the last plain or Alt left click landed on, or null after
+    /// a click that must not start a double (a Ctrl+click or right-click
+    /// mark). The host counts the clicks (`MouseButtonEvent.clicks`); this
+    /// only makes sure both halves of a double were the same kind of
+    /// click on one row, so a plain click then an Alt+click is neither
+    /// an activation nor an `alt_double_click`.
+    last_click: ?struct { pane: usize, row: usize, alt: bool = false } = null,
     /// A left press on a listing row with the button still down. It
     /// turns into `drag` once the pointer travels `drag_mod.threshold_px`,
     /// or is just a click when the button comes back up first.
@@ -871,6 +873,7 @@ pub const Ui = struct {
             .cursorHome => p.cursorHome(),
             .cursorEnd => p.cursorEnd(),
             .activate => try self.activate(i),
+            .openSystem => try self.openSystem(i),
             .upToParentDir => {
                 _ = p.upToParentDir() catch |err| try self.setMessage("can't go up: {t}", .{err});
             },
@@ -1334,6 +1337,20 @@ pub const Ui = struct {
             p.setCursor(row);
             self.markDirty(land.pane, .full);
         }
+    }
+
+    /// `openSystem`: the cursor's entry to `xdg-open`, skipping
+    /// `open_actions` -- the way to reach the desktop's own application
+    /// for a file glyphwire would otherwise open itself, or the desktop's
+    /// file manager for a directory. The `..` row opens nothing.
+    fn openSystem(self: *Ui, i: usize) !void {
+        const entry = self.panes[i].current() orelse return;
+        const owned = try self.alloc.dupe(u8, entry.abs_path);
+        defer self.alloc.free(owned);
+        std.Io.Dir.cwd().access(self.io, owned, .{ .read = true }) catch |err| {
+            return self.refuseUnreadable(owned, err);
+        };
+        try self.openExternal(owned);
     }
 
     /// Hands a file to the desktop's opener, detached (`setsid -f`) so
@@ -1953,10 +1970,28 @@ pub const Ui = struct {
         p.setCursor(row);
         self.markDirty(i, .full);
         if (left and m.mods.alt) {
+            const lc = self.last_click;
+            self.last_click = .{ .pane = i, .row = row, .alt = true };
+            if (m.clicks == 2) {
+                if (lc) |prev| {
+                    if (prev.alt and prev.pane == i and prev.row == row) {
+                        // The second half of an Alt+double-click runs
+                        // `alt_double_click` (xdg-open by default) and
+                        // starts no drag: the first half's drag never
+                        // began, since the pointer didn't move.
+                        self.last_click = null;
+                        if (self.cfg.alt_double_click) |action| {
+                            try self.perform(action);
+                        } else {
+                            try self.activate(i);
+                        }
+                        return;
+                    }
+                }
+            }
             // Alt+drag carries files out of the window. The host begins
             // the drag once the pointer moves; a plain Alt+click just
             // lands the cursor here.
-            self.last_click = null;
             try self.startDrag(i, row);
             return;
         }
@@ -1981,7 +2016,7 @@ pub const Ui = struct {
         self.last_click = .{ .pane = i, .row = row };
         if (m.clicks == 2) {
             if (lc) |prev| {
-                if (prev.pane == i and prev.row == row) {
+                if (!prev.alt and prev.pane == i and prev.row == row) {
                     self.last_click = null;
                     try self.activate(i);
                     return;

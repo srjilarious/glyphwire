@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.19.1 — pre-1.0 draft.**
+**Version 0.20.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -516,6 +516,18 @@ switching back look like the child being backgrounded. A plain terminal
 program a shell runs (an agent, a build) draws on that shell's own
 context, so it keeps running, and keeps its output, while another shell
 is on top.
+
+**Moving a program between panes.** The window manager can move a
+context to another pane's stack (`move_context`; `join_pane` moves every
+one above a pane's base). The program on it isn't told, beyond a `resize`:
+its connections follow the context, and what it creates afterwards lands
+in the new pane. The host switcher's `v` / `h` ask the manager for a pane
+of its own for one (`split_context_request`); a pane made that way holds
+nothing of its own, and gets its `pane_exit` once nothing is left above
+its base. A shell waiting on a job whose screen moved away finds it in
+`list_contexts`' `moved_out` and **SHOULD** put the job in the background
+rather than keep waiting: it can't show that program any more, and the
+program hasn't exited.
 
 A pane whose own program exits stays open while anything is left above
 its base context: a spawned shell, or a program's own screen. The host

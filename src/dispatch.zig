@@ -139,6 +139,9 @@ pub const DispatchError = error{
     UnknownPane,
     /// `destroy_pane` named the root pane, which has no lifecycle.
     RootPaneImmutable,
+    /// `move_context` named a pane's base context, which lives and dies
+    /// with its pane.
+    BaseContextImmovable,
     UnknownPaneSplit,
     /// A `set_pane_split_children` entry named both a pane and a split,
     /// or neither.
@@ -448,6 +451,7 @@ pub const PushEvent = enum {
     pane_layout,
     pane_exit,
     pane_focus,
+    split_context_request,
     window_key_down,
     window_key_up,
     window_text,
@@ -497,6 +501,9 @@ pub const PushEvent = enum {
             .pane_layout => .{ .stream = .panes, .delivery = .fan_out },
             .pane_exit => .{ .stream = .panes, .delivery = .fan_out },
             .pane_focus => .{ .stream = .panes, .delivery = .fan_out },
+            // A request to the manager, which is the one connection that
+            // can answer it (`Server.requestContextSplit`).
+            .split_context_request => .{ .stream = .panes, .delivery = .window_manager },
             .window_key_down => .{ .stream = .window_keys, .delivery = .window_manager },
             .window_key_up => .{ .stream = .window_keys, .delivery = .window_manager },
             .window_text => .{ .stream = .window_keys, .delivery = .window_manager },
@@ -602,6 +609,12 @@ pub const PaneSpawner = struct {
     /// Stops whatever is running in `pane` and reaps it. A no-op for a
     /// pane with nothing spawned in it.
     kill_fn: *const fn (ctx: ?*anyopaque, pane: core.PaneHandle) void,
+    /// `context` has just moved from pane `from` to pane `to`
+    /// (`move_context` / `join_pane`), so whatever the spawner runs on it
+    /// now belongs to `to`: its PTY takes `to`'s size and goes when `to`
+    /// does. Called with `ctx_mutex` held. Optional: a spawner that never
+    /// starts anything on a context of its own has nothing to follow.
+    moved_fn: ?*const fn (ctx: ?*anyopaque, context: core.ContextHandle, from: core.PaneHandle, to: core.PaneHandle) void = null,
 
     pub fn spawn(
         self: *const PaneSpawner,
@@ -617,6 +630,10 @@ pub const PaneSpawner = struct {
 
     pub fn kill(self: *const PaneSpawner, pane: core.PaneHandle) void {
         self.kill_fn(self.ctx, pane);
+    }
+
+    pub fn moved(self: *const PaneSpawner, context: core.ContextHandle, from: core.PaneHandle, to: core.PaneHandle) void {
+        if (self.moved_fn) |f| f(self.ctx, context, from, to);
     }
 };
 
@@ -926,6 +943,10 @@ pub const Dispatcher = struct {
         const session = self.session orelse return;
         if (session.contextPtr(self.active_ctx)) |c| {
             self.ctx = c;
+            // The window manager may have moved the context to another
+            // pane (`move_context`); the connection goes with it, so what
+            // it creates from now on lands beside it.
+            self.active_pane = c.pane;
             return;
         }
         if (session.panePtr(self.active_pane)) |pane| {
@@ -1197,6 +1218,8 @@ pub const Dispatcher = struct {
         .{ "get_pane_split", needsManager(catBytesId(handleGetPaneSplit)) },
         .{ "set_root_pane_split", needsManager(catResult(handleSetRootPaneSplit)) },
         .{ "set_overlay_pane", needsManager(catResult(handleSetOverlayPane)) },
+        .{ "move_context", needsManager(catResult(handleMoveContext)) },
+        .{ "join_pane", needsManager(catResultId(handleJoinPane)) },
         .{ "move_pane_divider", needsManager(catResult(handleMovePaneDivider)) },
         .{ "spawn_in_pane", needsManager(catBytesId(handleSpawnInPane)) },
         .{ "start_remote", needsContext(catBytesId(handleStartRemote)) },
@@ -2172,9 +2195,11 @@ pub const Dispatcher = struct {
             const ctx = session.contextPtr(h).?;
             e.* = .{ .context = h, .title = ctx.title.items, .visible = i == 0, .shell = session.isShellContext(h) };
         }
+        var moved_buf: [32]core.ContextHandle = undefined;
         return try self.respond(alloc, id, protocol.ListContextsResult{
             .current = self.active_ctx,
             .contexts = entries,
+            .moved_out = session.movedOutOf(self.active_pane, &moved_buf),
         });
     }
 
@@ -2443,6 +2468,52 @@ pub const Dispatcher = struct {
             else => DispatchError.UnknownPane,
         };
         return .{ .panes_changed = true };
+    }
+
+    /// `move_context`: a context onto the top of another pane's stack
+    /// (`Session.moveContext`). The host hears of it (`PaneSpawner.moved`)
+    /// so a shell it spawned on that context follows; every shell hears
+    /// `context`, since two panes' stacks just changed.
+    fn handleMoveContext(self: *Dispatcher, alloc: std.mem.Allocator, params_value: codec.Params) !HandleResult {
+        const session = try self.requireManager();
+        const parsed = try codec.parseParams(protocol.MoveContextParams, alloc, params_value);
+        defer parsed.deinit();
+        const p = parsed.value;
+        const from = (session.contextPtr(p.context) orelse return DispatchError.UnknownContext).pane;
+        session.moveContext(p.context, p.pane) catch |err| return switch (err) {
+            error.UnknownContext => DispatchError.UnknownContext,
+            error.UnknownPane => DispatchError.UnknownPane,
+            error.BaseContextImmovable => DispatchError.BaseContextImmovable,
+            else => |e| e,
+        };
+        if (self.spawner) |sp| sp.moved(p.context, from, p.pane);
+        self.syncActiveContext();
+        var result = try self.contextBroadcast(alloc);
+        result.panes_changed = true;
+        return result;
+    }
+
+    /// `join_pane`: every context above `pane`'s base onto `into`'s
+    /// stack, in order (`Session.joinPane`). Answers how many moved, so a
+    /// manager can tell a pane that held nothing to join.
+    fn handleJoinPane(self: *Dispatcher, alloc: std.mem.Allocator, id: std.json.Value, params_value: codec.Params) !HandleResult {
+        const session = try self.requireManager();
+        const parsed = try codec.parseParams(protocol.JoinPaneParams, alloc, params_value);
+        defer parsed.deinit();
+        const p = parsed.value;
+        var buf: [64]core.ContextHandle = undefined;
+        const moved = session.joinPane(p.pane, p.into, &buf) catch |err| return switch (err) {
+            error.UnknownContext => DispatchError.UnknownContext,
+            error.UnknownPane => DispatchError.UnknownPane,
+            error.BaseContextImmovable => DispatchError.BaseContextImmovable,
+            else => |e| e,
+        };
+        if (self.spawner) |sp| for (moved) |h| sp.moved(h, p.pane, p.into);
+        self.syncActiveContext();
+        var result = try self.contextBroadcast(alloc);
+        result.response = try self.respond(alloc, id, protocol.JoinPaneResult{ .moved = moved.len });
+        result.panes_changed = moved.len > 0;
+        return result;
     }
 
     fn handleMovePaneDivider(self: *Dispatcher, alloc: std.mem.Allocator, params_value: codec.Params) !HandleResult {

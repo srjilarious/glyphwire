@@ -38,7 +38,9 @@
 --     -- with its keys), m starts layout mode (drag a pane onto
 --     -- another's edge to move it there, onto its middle to swap the
 --     -- two, or onto a window edge for a full-height column or
---     -- full-width row; Esc or Enter finishes), and the prefix again
+--     -- full-width row; Esc or Enter finishes), j then an arrow joins
+--     -- the focused pane's programs into the pane that way (the way
+--     -- back from the context switcher's v/h split-out), and the prefix again
 --     -- (Ctrl-B Ctrl-B) sends one Ctrl-B on to the focused program --
 --     -- zoe's sidebar toggle, say.
 --     prefix_key = "b",
@@ -68,7 +70,7 @@
 --     --   splitBelow ", splitRight %, killPane x, zoom z,
 --     --   resizeLeft H, resizeRight L, resizeUp K, resizeDown J,
 --     --   rotateForward }, rotateBackward {, quit q,
---     --   commandPalette P, layoutMode m,
+--     --   commandPalette P, layoutMode m, joinPane j,
 --     --   sendPrefix ctrl+<prefix_key>
 --     keys = {
 --         -- ["-"] = "splitBelow", ["|"] = "splitRight",

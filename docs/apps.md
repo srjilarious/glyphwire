@@ -192,7 +192,8 @@ A two-pane file manager in the Norton / Midnight Commander tradition.
   masked password dialog and `sudoedit` for editing.
 - Drag files onto a folder or the other pane to move them, Ctrl+drag to
   copy. On Wayland, Alt+drag carries a file or the marked set into another
-  program.
+  program. Alt+double-click (`openSystem`, `alt_double_click`) hands an
+  entry to `xdg-open`, past `open_actions`.
 - Alt+Left/Right walk the directories a pane has shown; Alt+Down lists
   them. Alt+D edits the path with a dim hint (visited directories, then
   disk) and Tab completion with a dropdown, directories only.

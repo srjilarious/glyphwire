@@ -574,7 +574,7 @@ pub fn noteJobStop(self: *Prompt, stop: jobstop.JobStop) void {
 pub fn noteVisibleContext(self: *Prompt, job: *Job) bool {
     var list = self.client.listContexts() catch return false;
     defer list.deinit();
-    switch (jobstack.read(list.entries(), list.current(), job.context)) {
+    switch (jobstack.read(list.entries(), list.current(), job.context, list.movedOut())) {
         .none => return false,
         .claim => |ctx| {
             job.context = ctx;

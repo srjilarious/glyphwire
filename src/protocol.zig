@@ -329,11 +329,18 @@ pub const ContextEntry = struct {
 pub const ListContextsResult = struct {
     current: core.ContextHandle,
     contexts: []const ContextEntry,
+    /// Contexts the window manager moved out of this pane
+    /// (`move_context` / `join_pane`) that are still alive somewhere.
+    /// Only their handles: never where they went. A shell waiting on a
+    /// job whose screen is in here puts the job in the background
+    /// rather than waiting on it. Absent (empty) from a host older than
+    /// protocol 0.20.0.
+    moved_out: []const core.ContextHandle = &.{},
 };
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.19.1";
+pub const protocol_version = "0.20.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -973,6 +980,21 @@ pub const SetRootPaneSplitParams = struct { split: ?core.PaneSplitHandle = null 
 /// `set_overlay_pane`: the pane raised over the whole window, or null to
 /// lower it. See `core.Session.overlay_pane`.
 pub const SetOverlayPaneParams = struct { pane: ?core.PaneHandle = null };
+
+/// `move_context`: `context` onto the top of `pane`'s stack.
+pub const MoveContextParams = struct {
+    context: core.ContextHandle,
+    pane: core.PaneHandle,
+};
+
+/// `join_pane`: every context above `pane`'s base onto `into`'s stack.
+pub const JoinPaneParams = struct {
+    pane: core.PaneHandle,
+    into: core.PaneHandle,
+};
+
+/// `join_pane`'s result: how many contexts moved.
+pub const JoinPaneResult = struct { moved: usize };
 
 pub const MovePaneDividerParams = struct {
     split: core.PaneSplitHandle,
@@ -1641,6 +1663,8 @@ pub const Methods = struct {
     get_pane_split: PaneSplitHandleParams,
     set_root_pane_split: SetRootPaneSplitParams,
     set_overlay_pane: SetOverlayPaneParams,
+    move_context: MoveContextParams,
+    join_pane: JoinPaneParams,
     move_pane_divider: MovePaneDividerParams,
     spawn_in_pane: SpawnInPaneParams,
     start_remote: StartRemoteParams,
@@ -1856,6 +1880,18 @@ pub const PaneExitParams = struct { pane: core.PaneHandle, status: i64 };
 
 /// `pane_focus` params: `pane` now has input focus.
 pub const PaneFocusParams = struct { pane: core.PaneHandle };
+
+/// `split_context_request` params: the user asked (glyphwire-host's
+/// context switcher, `v` / `h`) for `context`, now in `pane`'s stack, to
+/// get a pane of its own beside that one. `axis` is the new split's:
+/// `"row"` puts the new pane to the right (a vertical split, `v`),
+/// `"column"` below (a horizontal one, `h`). The window manager answers
+/// by splitting and `move_context`, or ignores it.
+pub const SplitContextRequestParams = struct {
+    pane: core.PaneHandle,
+    context: core.ContextHandle,
+    axis: []const u8,
+};
 
 /// `remote_exit` params: the remote session `session` (started by
 /// `start_remote`) has ended. `status` is the `ssh` process's wait status,

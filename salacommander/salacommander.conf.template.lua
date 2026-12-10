@@ -44,6 +44,13 @@
 --     -- "inotify" or "poll" everywhere, or "off" (Ctrl+R only).
 --     dir_watch = "auto",
 --
+--     -- What an Alt+double-click on a row runs, by its `keys` action
+--     -- name. "openSystem" (the default) hands the entry to xdg-open
+--     -- whatever open_actions says: the desktop's own application for
+--     -- a file, its file manager for a folder. false makes it a plain
+--     -- double click. A single Alt+click or Alt+drag still drags.
+--     alt_double_click = "openSystem",
+--
 --     -- Icon height caps in pixels (8..128), as in ls.conf.lua. The
 --     -- rows a view has still bound them: one cell tall in "small",
 --     -- two in "large".

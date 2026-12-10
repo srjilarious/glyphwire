@@ -1385,6 +1385,7 @@ pub const Context = @import("context.zig").Context;
 pub const ContextHandle = @import("session.zig").ContextHandle;
 pub const root_context_handle = @import("session.zig").root_context_handle;
 pub const ContextError = @import("session.zig").ContextError;
+pub const MoveContextError = @import("session.zig").MoveContextError;
 pub const ProfilePhase = @import("session.zig").ProfilePhase;
 pub const ProfileCount = @import("session.zig").ProfileCount;
 pub const profile_max_phases = @import("session.zig").profile_max_phases;

@@ -429,6 +429,13 @@ pub fn Ops(comptime Self: type) type {
             try self.notify("set_overlay_pane", .{ .pane = pane });
         }
 
+        /// `move_context`: `context` onto the top of `pane`'s stack, from
+        /// whichever pane it is in. A pane's base can't move
+        /// (`BaseContextImmovable`).
+        pub fn moveContext(self: *Self, context: core.ContextHandle, pane: core.PaneHandle) !void {
+            try self.notify("move_context", .{ .context = context, .pane = pane });
+        }
+
         /// `move_pane_divider`: drags the band after child `index` by `delta`
         /// cells. Positive grows the child at `index` and shrinks its
         /// neighbour.

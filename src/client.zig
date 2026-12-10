@@ -459,6 +459,7 @@ pub const Client = struct {
     pub const setWindowPrefix = ops.setWindowPrefix;
     pub const sendWindowPrefix = ops.sendWindowPrefix;
     pub const setOverlayPane = ops.setOverlayPane;
+    pub const moveContext = ops.moveContext;
     pub const destroyPane = ops.destroyPane;
     pub const focusPane = ops.focusPane;
     pub const destroyPaneSplit = ops.destroyPaneSplit;
@@ -1009,6 +1010,15 @@ pub const Client = struct {
     /// `list_contexts` -- a request. This connection's pane stack, top
     /// (on screen) first, and which of them is this connection's own
     /// active context. Caller `deinit`s the result.
+    /// `join_pane` -- a request (window manager only). Every context
+    /// above `pane`'s base moves onto `into`'s stack, the one on screen
+    /// in `pane` ending on top. Returns how many moved.
+    pub fn joinPane(self: *Client, pane: core.PaneHandle, into: core.PaneHandle) !usize {
+        const parsed = try self.request(protocol.JoinPaneResult, "join_pane", .{ .pane = pane, .into = into });
+        defer parsed.deinit();
+        return parsed.value.result.moved;
+    }
+
     pub fn listContexts(self: *Client) !ContextList {
         const parsed = try self.request(protocol.ListContextsResult, "list_contexts", .{});
         return .{ .parsed = parsed };
@@ -2019,6 +2029,7 @@ pub const Client = struct {
         pub const setWindowPrefix = batch_ops.setWindowPrefix;
         pub const sendWindowPrefix = batch_ops.sendWindowPrefix;
         pub const setOverlayPane = batch_ops.setOverlayPane;
+        pub const moveContext = batch_ops.moveContext;
         pub const destroyPane = batch_ops.destroyPane;
         pub const focusPane = batch_ops.focusPane;
         pub const destroyPaneSplit = batch_ops.destroyPaneSplit;
@@ -2575,6 +2586,12 @@ pub const ContextList = struct {
         return self.parsed.value.result.contexts;
     }
 
+    /// Contexts the window manager moved out of this pane that still
+    /// live elsewhere (`list_contexts`' `moved_out`).
+    pub fn movedOut(self: *const ContextList) []const core.ContextHandle {
+        return self.parsed.value.result.moved_out;
+    }
+
     /// `handle`'s title, or null when it isn't in the pane any more.
     pub fn title(self: *const ContextList, handle: core.ContextHandle) ?[]const u8 {
         for (self.entries()) |e| {
@@ -2780,6 +2797,16 @@ pub const PaneLayoutEvent = struct {
     }
 };
 
+/// A queued `split_context_request`: glyphwire-host's context switcher
+/// asks the window manager to give `context`, now in `pane`'s stack, a
+/// pane of its own beside that one, split along `axis` (`.row`: to the
+/// right, `.column`: below). Owns no memory.
+pub const SplitContextRequestEvent = struct {
+    pane: core.PaneHandle,
+    context: core.ContextHandle,
+    axis: core.SplitAxis,
+};
+
 /// A queued `pane_exit` notification: the program `spawn_in_pane` started
 /// in `pane` has finished. The pane itself is untouched -- it belongs to
 /// the manager, which decides whether to respawn or tear down.
@@ -2902,6 +2929,7 @@ pub const Event = union(enum) {
     pane_layout: PaneLayoutEvent,
     pane_exit: PaneExitEvent,
     pane_focus: PaneFocusEvent,
+    split_context_request: SplitContextRequestEvent,
     remote_exit: RemoteExitEvent,
     context: ContextEvent,
     /// The window theme changed, and this connection's context follows
@@ -2915,7 +2943,7 @@ pub const Event = union(enum) {
             .terminal_reply => |b| alloc.free(b),
             .layout => |l| l.deinit(alloc),
             .pane_layout => |l| l.deinit(alloc),
-            .key, .window_key, .mouse_button, .copy_request, .shutdown, .focus, .mouse_move, .resize, .scroll, .scroll_offset, .layer_resize, .pane_exit, .pane_focus, .remote_exit, .context, .theme => {},
+            .key, .window_key, .mouse_button, .copy_request, .shutdown, .focus, .mouse_move, .resize, .scroll, .scroll_offset, .layer_resize, .pane_exit, .pane_focus, .split_context_request, .remote_exit, .context, .theme => {},
         }
     }
 
@@ -3544,6 +3572,13 @@ pub const InputListener = struct {
                     owned[i] = .{ .pane = b.pane, .row = b.row, .col = b.col, .cols = b.cols, .rows = b.rows };
                 }
                 try self.enqueue(.{ .pane_layout = .{ .panes = owned } });
+            },
+            .split_context_request => {
+                const p = try self.parseParams(protocol.SplitContextRequestParams, params);
+                defer p.deinit();
+                // An axis this build doesn't know is a newer host's; skip it.
+                const axis = std.meta.stringToEnum(core.SplitAxis, p.value.axis) orelse return;
+                try self.enqueue(.{ .split_context_request = .{ .pane = p.value.pane, .context = p.value.context, .axis = axis } });
             },
             .pane_exit => {
                 const p = try self.parseParams(protocol.PaneExitParams, params);

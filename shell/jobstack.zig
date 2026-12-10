@@ -23,14 +23,25 @@ pub const Reading = union(enum) {
 };
 
 /// `entries` is the pane's stack top first, `current` this shell's own
-/// context, `job_context` the job's screen if it has claimed one.
+/// context, `job_context` the job's screen if it has claimed one, and
+/// `moved_out` the contexts the window manager moved out of this pane
+/// (`list_contexts`' `moved_out`).
+///
+/// A job whose screen was moved out (the host switcher's split-out) is
+/// backgrounded: it runs on in a pane of its own, and this shell gets its
+/// prompt back rather than waiting on a program it can no longer show.
 ///
 /// A context flagged `shell` is never claimed. It is another shell's
 /// screen (the pane's base, or one the host's context switcher spawned),
 /// so it coming up on top means the user switched shells, not that the
 /// job opened a screen of its own. Claiming it would make switching back
 /// to this shell look like the job being backgrounded.
-pub fn read(entries: []const ContextEntry, current: ContextHandle, job_context: ?ContextHandle) Reading {
+pub fn read(entries: []const ContextEntry, current: ContextHandle, job_context: ?ContextHandle, moved_out: []const ContextHandle) Reading {
+    if (job_context) |ctx| {
+        for (moved_out) |h| {
+            if (h == ctx) return .backgrounded;
+        }
+    }
     if (entries.len == 0) return .none;
     const top = entries[0];
     if (top.context != current) {

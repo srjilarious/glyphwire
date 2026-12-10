@@ -1419,9 +1419,9 @@ pub fn jobstackClaimsAProgramsScreenTest(_: std.Io, _: std.mem.Allocator) !void 
         .{ .context = @enumFromInt(3), .title = "zoe", .visible = true },
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = false, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null), jobstack.Reading{ .claim = @enumFromInt(3) }));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}), jobstack.Reading{ .claim = @enumFromInt(3) }));
     // Only the first screen: one already claimed is kept.
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(2)), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(2), &.{}), jobstack.Reading.none));
 }
 
 pub fn jobstackNeverClaimsAnotherShellsScreenTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -1431,14 +1431,14 @@ pub fn jobstackNeverClaimsAnotherShellsScreenTest(_: std.Io, _: std.mem.Allocato
         .{ .context = @enumFromInt(4), .title = "gw-shell ~/code", .visible = true, .shell = true },
         .{ .context = @enumFromInt(0), .title = "claude", .visible = false, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}), jobstack.Reading.none));
 
     // And switching back is not the job being backgrounded.
     const back = [_]ContextEntry{
         .{ .context = @enumFromInt(0), .title = "claude", .visible = true, .shell = true },
         .{ .context = @enumFromInt(4), .title = "gw-shell ~/code", .visible = false, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&back, @enumFromInt(0), null), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&back, @enumFromInt(0), null, &.{}), jobstack.Reading.none));
 }
 
 pub fn jobstackBackOnTopWithTheJobBehindIsBackgroundedTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -1446,7 +1446,7 @@ pub fn jobstackBackOnTopWithTheJobBehindIsBackgroundedTest(_: std.Io, _: std.mem
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = true, .shell = true },
         .{ .context = @enumFromInt(3), .title = "zoe", .visible = false },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3)), jobstack.Reading.backgrounded));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &.{}), jobstack.Reading.backgrounded));
 }
 
 pub fn jobstackBackOnTopWithTheJobGoneIsAnExitTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -1454,7 +1454,20 @@ pub fn jobstackBackOnTopWithTheJobGoneIsAnExitTest(_: std.Io, _: std.mem.Allocat
     const entries = [_]ContextEntry{
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = true, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3)), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &.{}), jobstack.Reading.none));
+}
+
+pub fn jobstackJobMovedToAnotherPaneIsBackgroundedTest(_: std.Io, _: std.mem.Allocator) !void {
+    // The host switcher split the job's screen out into a pane of its
+    // own: gone from this stack, but alive, so not an exit.
+    const entries = [_]ContextEntry{
+        .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = true, .shell = true },
+    };
+    const moved = [_]glyphwire.ContextHandle{@enumFromInt(3)};
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &moved), jobstack.Reading.backgrounded));
+    // Another context moved out is no business of this job's.
+    const other = [_]glyphwire.ContextHandle{@enumFromInt(5)};
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &other), jobstack.Reading.none));
 }
 
 // ─── jobstop.JobStop ──────────────────────────────────────────────────
