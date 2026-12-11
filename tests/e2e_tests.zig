@@ -44,7 +44,7 @@ fn spawnChecked(io: std.Io, options: std.process.SpawnOptions) !std.process.Chil
 }
 
 /// Proves real inter-process discovery still works end to end: a separately
-/// spawned OS process (the real `glyphwire-demo` binary, not a library call)
+/// spawned OS process (the real `gw-demo` binary, not a library call)
 /// finds a socket purely via the `GLYPHWIRE_SOCK` env var and writes several
 /// styled `write_text` runs that land correctly in the server's `Context`.
 ///
@@ -88,7 +88,7 @@ pub fn demoClientWritesStyledTextOverRealSocketTest(_: std.Io, alloc: std.mem.Al
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
-    const demo_path = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/glyphwire-demo", .{cwd_buf[0..cwd_len]});
+    const demo_path = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/gw-demo", .{cwd_buf[0..cwd_len]});
     defer alloc.free(demo_path);
 
     var environ_map = std.process.Environ.Map.init(alloc);

@@ -17,7 +17,7 @@ const codec = @import("codec.zig");
 /// A pushed notification is built once, as MessagePack (the reference
 /// client's encoding), for every subscriber, and
 /// `server.Connection.send` converts it for a JSON connection (a script,
-/// `glyphwire-probe`). A request's reply is encoded in the asking
+/// `gw-probe`). A request's reply is encoded in the asking
 /// connection's format to begin with (`codec.response`, via
 /// `Dispatcher.respond`); `response` below is the JSON form of that.
 

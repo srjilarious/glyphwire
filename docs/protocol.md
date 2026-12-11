@@ -1845,7 +1845,7 @@ last call.
 
 `get_version` names the program serving the session and the protocol it
 speaks. `program` is its executable name (`glyphwire` for the windowed
-host, `glyphwire-server` for the headless one) and `version` that
+host, `gw-server` for the headless one) and `version` that
 program's own version; `suite_version` is the glyphwire release it
 shipped in and `git` the `git describe` of the tree it was built from
 (`"unknown"` outside a git checkout). `protocol` is this document's

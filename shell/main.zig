@@ -281,7 +281,7 @@ pub const plColor = render.plColor;
 /// writing to a terminal" until proven otherwise. A child that's actually
 /// "glyphwire compatible" (inherits `GLYPHWIRE_SOCK`/`GLYPHWIRE_CTX` and
 /// draws to the grid itself over its own connection, the same way
-/// `glyphwire-demo` or `gw-ls` do) opts out of the mirroring
+/// `gw-demo` or `gw-ls` do) opts out of the mirroring
 /// automatically: `Client.connect` signals the handshake as part of
 /// connecting, with no separate call for a glyphwire-aware program to
 /// remember -- see `Prompt.pumpChildOutput`. `cd` is a builtin (see `Prompt.doCd`) rather than spawned, since
@@ -383,7 +383,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// Prepends the installed binary dir to `PATH` -- a dev-mode
-/// convenience so typing `gw-ls` or `glyphwire-demo` at the prompt finds
+/// convenience so typing `gw-ls` or `gw-demo` at the prompt finds
 /// binaries built alongside gw-shell itself, the same way an
 /// installed program's sibling binaries would already be on `$PATH`.
 /// Deliberately mutates *this* process's real environment (`libc`
@@ -462,7 +462,7 @@ fn spawnOwnServer(io: std.Io, alloc: std.mem.Allocator, environ_map: *const std.
     // parent's PATH when it contains no '/'), the same way any installed
     // pair of binaries would find each other — no self-exe lookup needed.
     var server_child = try std.process.spawn(io, .{
-        .argv = &.{ "glyphwire-server", socket_path },
+        .argv = &.{ "gw-server", socket_path },
         .environ_map = &server_env,
     });
     // Deliberately not waited on here: it keeps running as a background

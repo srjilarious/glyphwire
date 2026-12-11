@@ -47,7 +47,7 @@ fi
 declare -A scenes=(
     [ls-grid]='gw-ls'
     [ls-table]='gw-ls -l -S scripts'
-    [demo]='glyphwire-demo'
+    [demo]='gw-demo'
     [zoe]='zoe src/client.zig'
     [salacommander]='salacommander . docs'
     [gwmd]='gwmd docs/protocol.md'
@@ -142,7 +142,7 @@ HOST
     # The host exits itself once the shot is taken; the spawned shell and
     # any command it ran get orphaned, so clean them up before the next run.
     pkill -f 'zig-out/bin/gw-shell' 2>/dev/null || true
-    pkill -f 'zig-out/bin/glyphwire-demo' 2>/dev/null || true
+    pkill -f 'zig-out/bin/gw-demo' 2>/dev/null || true
     pkill -f 'zig-out/bin/gw-ls' 2>/dev/null || true
     pkill -f 'zig-out/bin/zoe' 2>/dev/null || true
     pkill -f 'zig-out/bin/salacommander' 2>/dev/null || true

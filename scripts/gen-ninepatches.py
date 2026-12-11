@@ -75,7 +75,7 @@ def vertical_panel(w, h, corner, radius, top, bottom, border):
 
 def dialog():
     # Light blue at the top to dark navy at the bottom, under a white
-    # rounded border -- glyphwire-notify's toast.
+    # rounded border -- gw-notify's toast.
     return vertical_panel(24, 40, 8, 6, (134, 168, 196), (20, 36, 90), (255, 255, 255, 255))
 
 

@@ -281,7 +281,7 @@ pub fn Result(comptime T: type) type {
 /// A MessagePack body re-encoded as JSON, with the envelope's `jsonrpc`
 /// member put back first. For server-pushed notifications: those are built
 /// once as MessagePack (`rpc.zig`), the reference client's encoding, and
-/// only a JSON subscriber (a script, `glyphwire-probe`) pays for the
+/// only a JSON subscriber (a script, `gw-probe`) pays for the
 /// conversion.
 pub fn msgpackToJson(alloc: std.mem.Allocator, msgpack_body: []const u8) ![]u8 {
     const v = try msgpack.decode(std.json.Value, alloc, msgpack_body, .{});

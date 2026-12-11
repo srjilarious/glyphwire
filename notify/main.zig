@@ -5,10 +5,10 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const build_info = @import("build_info");
 
-/// glyphwire-notify: a transient notification box in the top-right corner
+/// gw-notify: a transient notification box in the top-right corner
 /// of the screen, showing the message given on the command line. Drawn on
 /// its own layer (`create_layer`/`destroy_layer` -- see docs/api.md) rather than directly on the root layer
-/// the way glyphwire-demo's panel is, so it can slide in over whatever's
+/// the way gw-demo's panel is, so it can slide in over whatever's
 /// already on screen and be torn down cleanly afterward: "killing its
 /// layer" (`destroyLayer`) is the entire cleanup, no `clear` needed to
 /// erase it first.
@@ -33,11 +33,11 @@ pub fn main(init: std.process.Init) !void {
     if (args.len >= 2 and glyphwire.version.isFlag(args[1])) glyphwire.version.printAndExit(io, .of(build_info));
 
     if (args.len < 2) {
-        return fallback(io, "usage: glyphwire-notify [info|warn|error] <message>\n");
+        return fallback(io, "usage: gw-notify [info|warn|error] <message>\n");
     }
 
     // The first arg is a type keyword only if there's still a message left
-    // over after consuming it -- `glyphwire-notify error` (one bare word)
+    // over after consuming it -- `gw-notify error` (one bare word)
     // is far more likely to be someone's error *message* than a typeless
     // notification, so it's left as the message instead.
     const notify_type: NotifyType, const message_args = if (args.len >= 3 and NotifyType.fromString(args[1]) != null)

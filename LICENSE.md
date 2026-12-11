@@ -53,12 +53,12 @@ people embed. They are GPL-3.0-or-later.
 | `applib/` | the `applib` module: helpers shared by two or more applications (line editor, keymaps, fuzzy finder, shell panel, history) |
 | `host/` | `glyphwire` — the reference display host |
 | `host_eng/` | glyphwire's in-tree SDL3 / OpenGL backend |
-| `server/` | `glyphwire-server` — the headless server |
-| `client/` | `glyphwire-client` — reference socket client |
+| `server/` | `gw-server` — the headless server |
+| `client/` | `gw-client` — reference socket client |
 | `agent/` | `gw-agent` — the remote-session trunk agent |
-| `notify/` | `glyphwire-notify` |
-| `debug/` | `glyphwire-probe` |
-| `demo/`, `table-demo/` | `glyphwire-demo`, `glyphwire-table-demo` |
+| `notify/` | `gw-notify` |
+| `debug/` | `gw-probe` |
+| `demo/`, `table-demo/` | `gw-demo`, `gw-table-demo` |
 | `build.zig`, `build.zig.zon`, `packaging/`, `scripts/`, `docker/` | build and packaging |
 
 ### `GPL-3.0-or-later`

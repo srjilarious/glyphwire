@@ -383,7 +383,7 @@ pub const Client = struct {
     }
 
     /// `connectFromEnv`, speaking `format` whatever `GLYPHWIRE_WIRE` says
-    /// -- for a tool whose job is the bytes themselves (`glyphwire-probe`
+    /// -- for a tool whose job is the bytes themselves (`gw-probe`
     /// sends and prints raw JSON).
     pub fn connectFromEnvAs(
         io: std.Io,

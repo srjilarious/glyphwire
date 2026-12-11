@@ -11,7 +11,7 @@ that shape it all.
 
 This page covers `glyphwire` 0.34.1.
 
-![glyphwire-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
+![gw-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
 ## Starting it
 

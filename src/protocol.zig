@@ -278,7 +278,7 @@ pub const WireCell = struct {
     wide: ?[]const u8 = null,
     /// The cell's underline style name (`core.Underline`), absent for the
     /// common `none`. Exposed -- unlike `text_scale`, which isn't -- because
-    /// a diagnostic mark is a thing a test or `glyphwire-probe` needs to
+    /// a diagnostic mark is a thing a test or `gw-probe` needs to
     /// read back to know it landed, and there is no other way to see it.
     underline: ?[]const u8 = null,
     /// The underline's colour, absent when it follows `fg`.
@@ -344,7 +344,7 @@ pub const protocol_version = "0.25.1";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
-/// (`glyphwire`, `glyphwire-server`); `version` its own version,
+/// (`glyphwire`, `gw-server`); `version` its own version,
 /// `suite_version` the release it shipped in, `git` the `git describe`
 /// of the tree it was built from.
 pub const VersionResult = struct {

@@ -379,7 +379,7 @@ pub const Session = struct {
     pane_divider_cells: usize = 1,
 
     /// The program serving this session -- glyphwire-host, or the
-    /// headless glyphwire-server -- as `get_version` reports it. Set once
+    /// headless gw-server -- as `get_version` reports it. Set once
     /// by that program right after `Server.bind`; empty fields until then
     /// (a test's bare session). Borrowed: the strings are the program's
     /// `build_info` constants.

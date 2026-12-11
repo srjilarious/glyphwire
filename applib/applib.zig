@@ -51,7 +51,7 @@
 //!                (gwmd, gw-read, salacommander, the file picker)
 //!   `cli`        exit with a message, connect client + listener
 //!                (gwmd, gw-read, gw-grep, gw-hist, gmux, salacommander,
-//!                zoe, glyphwire-probe)
+//!                zoe, gw-probe)
 //!   `splittree`  the binary split tree mirroring a host split tree, and
 //!                directional focus between its leaves (gmux, zoe)
 //!   `zjump`      the `zj` frecency directory database (gw-shell,

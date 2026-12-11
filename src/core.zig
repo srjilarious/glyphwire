@@ -1389,7 +1389,7 @@ pub const default_context_id = "0";
 /// all it takes to add an icon. The bundled subtrees are `oxygen/`
 /// (KDE Oxygen file-type art), `dev/` (Devicon language / tool logos, plus
 /// the LobeHub Claude marks -- used by `glyphwire-ls`), `distro/` (Devicon
-/// distro logos, for prompts), `notify/` (`glyphwire-notify` type icons),
+/// distro logos, for prompts), `notify/` (`gw-notify` type icons),
 /// `status/` (prompt status
 /// glyphs), and `box/` (the table border tiles -- `TableStyle.box_style`
 /// is the subdirectory name, so its pieces resolve as `box/tl` and so

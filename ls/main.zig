@@ -70,7 +70,7 @@ const groupName = lsentries.groupName;
 /// themed host-side -- see `ls/icons.zig`). Requires
 /// whatever's serving the connection to have actually loaded that catalog
 /// (glyphwire-host does, at startup); run against a
-/// bare `glyphwire-server` with nothing registered, `draw_icon` would
+/// bare `gw-server` with nothing registered, `draw_icon` would
 /// error server-side and drop the connection -- not handled specially
 /// here since glyphwire-ls is meant to run under glyphwire-host anyway.
 ///

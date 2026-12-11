@@ -76,8 +76,8 @@ const apps = [_]App{
         },
     },
     .{
-        .name = "glyphwire-server",
-        .version = "0.24.1",
+        .name = "gw-server",
+        .version = "0.25.0",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -176,13 +176,13 @@ const apps = [_]App{
         .description = "Run the glyphwire Markdown reader (gwmd <file.md>)",
     },
     .{
-        .name = "glyphwire-notify",
-        .version = "0.8.2",
+        .name = "gw-notify",
+        .version = "0.9.0",
         .root = "notify/main.zig",
         .imports = &.{"glyphwire"},
         .shipped = true,
         .step = "notify",
-        .description = "Run the glyphwire notification client (glyphwire-notify <message>)",
+        .description = "Run the glyphwire notification client (gw-notify <message>)",
     },
     // zoe_support -> applib/syntax.zig -> tree_sitter, which links the
     // vendored libtree-sitter C runtime; libc comes with `lua`.
@@ -220,7 +220,7 @@ const apps = [_]App{
         .description = "Run salacommander, the two-pane file manager (salacommander [LEFT [RIGHT]])",
     },
     .{
-        .name = "glyphwire-demo",
+        .name = "gw-demo",
         .root = "demo/main.zig",
         .imports = &.{"glyphwire"},
         .shipped = true,
@@ -228,25 +228,25 @@ const apps = [_]App{
         .description = "Run the glyphwire styled-text demo client",
     },
     .{
-        .name = "glyphwire-table-demo",
+        .name = "gw-table-demo",
         .root = "table-demo/main.zig",
         .imports = &.{"glyphwire"},
         .step = "table_demo",
         .description = "Run the glyphwire table widget demo client",
     },
     .{
-        .name = "glyphwire-client",
+        .name = "gw-client",
         .root = "client/main.zig",
         .imports = &.{"glyphwire"},
         .step = "client",
         .description = "Run the glyphwire test client",
     },
     .{
-        .name = "glyphwire-probe",
+        .name = "gw-probe",
         .root = "debug/main.zig",
         .imports = &.{ "glyphwire", "applib" },
         .step = "probe",
-        .description = "Run glyphwire-probe against GLYPHWIRE_SOCK",
+        .description = "Run gw-probe against GLYPHWIRE_SOCK",
     },
     // A measuring tool, run on demand and best optimized
     // (`zig build bench-wire -Doptimize=ReleaseFast`).

@@ -5,7 +5,7 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const cli = @import("applib").cli;
 
-/// glyphwire-probe: a small command-line client for driving and
+/// gw-probe: a small command-line client for driving and
 /// inspecting a running glyphwire session by hand -- the thing that was
 /// missing during the zoe editor work, where every debugging session
 /// meant hand-rolling a fresh Python JSON-RPC framer in the scratchpad.
@@ -14,11 +14,11 @@ const cli = @import("applib").cli;
 ///
 /// One subcommand per invocation, or a `script` file of them for a
 /// reproducible sequence -- see `usage` below for the exact grammar. Both
-/// paths go through `runLine`, so `glyphwire-probe key escape tap` and a
+/// paths go through `runLine`, so `gw-probe key escape tap` and a
 /// `key escape tap` line in a script file are the same code.
 const usage =
-    \\usage: glyphwire-probe <command> [args...]
-    \\       glyphwire-probe script <file>
+    \\usage: gw-probe <command> [args...]
+    \\       gw-probe script <file>
     \\
     \\commands:
     \\  cells <layer>                  dump a layer's grid as text rows
@@ -45,7 +45,7 @@ pub fn main(init: std.process.Init) !void {
     // Always JSON: the probe sends the params you type and prints the
     // responses verbatim, so the bytes have to be the readable encoding.
     var client = glyphwire.Client.connectFromEnvAs(io, alloc, init.environ_map, .json) catch {
-        cli.fail(io, "glyphwire-probe: no session -- set GLYPHWIRE_SOCK\n", .{});
+        cli.fail(io, "gw-probe: no session -- set GLYPHWIRE_SOCK\n", .{});
     };
     defer client.deinit();
 
@@ -55,7 +55,7 @@ pub fn main(init: std.process.Init) !void {
     defer out.flush() catch {};
 
     if (eq(args[1], "script")) {
-        if (args.len < 3) cli.fail(io, "glyphwire-probe: script needs a file\n", .{});
+        if (args.len < 3) cli.fail(io, "gw-probe: script needs a file\n", .{});
         return runScript(&client, alloc, io, out, args[2]);
     }
 
@@ -127,7 +127,7 @@ fn runLine(client: *glyphwire.Client, alloc: std.mem.Allocator, io: std.Io, out:
         // Whatever the script printed so far first: exiting skips the
         // flush `main` defers.
         out.flush() catch {};
-        cli.fail(io, "glyphwire-probe: unknown command '{s}'\n", .{cmd});
+        cli.fail(io, "gw-probe: unknown command '{s}'\n", .{cmd});
     }
 }
 
@@ -147,7 +147,7 @@ fn dumpCells(client: *glyphwire.Client, out: *std.Io.Writer, layer: u32) !void {
 
 /// Splices `params_json` straight into the envelope rather than parsing
 /// and re-stringifying it -- it's already valid JSON from the caller, and
-/// this way `glyphwire-probe` never has its own opinion about the shape
+/// this way `gw-probe` never has its own opinion about the shape
 /// of any given method's params, present or future.
 fn rawRequest(client: *glyphwire.Client, alloc: std.mem.Allocator, out: *std.Io.Writer, method: []const u8, params_json: []const u8) !void {
     if (std.mem.indexOfScalar(u8, method, '"') != null) return error.BadMethodName;

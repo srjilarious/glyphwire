@@ -286,10 +286,10 @@ as local ones do, images included.
 
 ## Developer tools
 
-- `glyphwire-probe` drives and inspects a live session from the command
+- `gw-probe` drives and inspects a live session from the command
   line (`zig build probe`).
-- `glyphwire-demo` shows truecolor runs, swatches, an icon panel and
+- `gw-demo` shows truecolor runs, swatches, an icon panel and
   multi-script text.
-- `glyphwire-table-demo` exercises the table widget.
-- `glyphwire-notify` slides a nine-patch notification box in over whatever
+- `gw-table-demo` exercises the table widget.
+- `gw-notify` slides a nine-patch notification box in over whatever
   is on screen, on a layer of its own.
