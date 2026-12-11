@@ -54,6 +54,9 @@ fn buildRows(alloc: std.mem.Allocator, cols: usize) ![][]glyphwire.Client.TableC
 
 fn run(init: std.process.Init) !void {
     const alloc = init.gpa;
+    // The row matrices live until exit; the process arena frees them with
+    // it, where `gpa` would report them as leaks (a stack trace on quit).
+    const rows_alloc = init.arena.allocator();
     var client = try glyphwire.Client.connectFromEnv(init.io, alloc, init.environ_map);
     defer client.deinit();
 
@@ -62,7 +65,7 @@ fn run(init: std.process.Init) !void {
     try client.setCursor(0, 0, .{});
     try client.writeText("glyphwire table demo", .{ .fg = rgb(0, 255, 255) });
 
-    const bordered_rows = try buildRows(alloc, 3);
+    const bordered_rows = try buildRows(rows_alloc, 3);
     const bordered = try client.createTable(null, 2, 0, &.{
         .{ .name = "Name", .width = 24 },
         .{ .name = "Kind", .width = 6 },
@@ -77,7 +80,7 @@ fn run(init: std.process.Init) !void {
     try client.setCursor(2, ruled_col, .{});
     try client.writeText("ruled, no border:", .{ .fg = rgb(255, 255, 255) });
 
-    const ruled_rows = try buildRows(alloc, 2);
+    const ruled_rows = try buildRows(rows_alloc, 2);
     const ruled = try client.createTable(null, 3, ruled_col, &.{
         .{ .name = "Name", .width = 24 },
         .{ .name = "Kind", .width = 6 },
@@ -88,7 +91,7 @@ fn run(init: std.process.Init) !void {
     try client.setCursor(2, bare_col, .{});
     try client.writeText("bare:", .{ .fg = rgb(255, 255, 255) });
 
-    const bare_rows = try buildRows(alloc, 2);
+    const bare_rows = try buildRows(rows_alloc, 2);
     const bare = try client.createTable(null, 3, bare_col, &.{
         .{ .name = "Name", .width = 24 },
         .{ .name = "Kind", .width = 6 },

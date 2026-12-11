@@ -177,7 +177,7 @@ const apps = [_]App{
     },
     .{
         .name = "glyphwire-notify",
-        .version = "0.8.1",
+        .version = "0.8.2",
         .root = "notify/main.zig",
         .imports = &.{"glyphwire"},
         .shipped = true,

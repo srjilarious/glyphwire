@@ -27,7 +27,9 @@ const build_info = @import("build_info");
 pub fn main(init: std.process.Init) !void {
     const alloc = init.gpa;
     const io = init.io;
-    const args = try init.minimal.args.toSlice(alloc);
+    // The process arena, not `gpa`: the debug allocator reports anything
+    // still held at exit as a leak, which printed a stack trace on every run.
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len >= 2 and glyphwire.version.isFlag(args[1])) glyphwire.version.printAndExit(io, .of(build_info));
 
     if (args.len < 2) {
