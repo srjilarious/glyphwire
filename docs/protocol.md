@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.20.0 — pre-1.0 draft.**
+**Version 0.21.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -1273,7 +1273,9 @@ so re-sorting never changes the table's height. Headers always
 ellipsize.
 
 **Style** — every field optional:
-`{borders?=true, header_separator?=true, box_style?="box", alt_row_bg?, header_fg?, header_bg?, row_height?=1, max_icon_px?}`.
+`{borders?=true, header_separator?=true, box_style?="box", alt_row_bg?, header_fg?, header_bg?, column_header_bg?, row_height?=1, max_icon_px?}`.
+`column_header_bg` is an array of colours or `null`s by column index; a
+non-null entry replaces `header_bg` for that column's header cell.
 `max_icon_px` bounds a body icon's rendered height in pixels; omitted, the
 row height alone bounds it.
 

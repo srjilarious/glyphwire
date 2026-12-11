@@ -235,6 +235,11 @@ pub const TableStyle = struct {
     alt_row_bg: ?Color = null,
     header_fg: ?Color = null,
     header_bg: ?Color = null,
+    /// Per-column header backgrounds (`protocol.TableStyle.column_header_bg`):
+    /// entry `i`, when not null, is column `i`'s header cell background in
+    /// place of `header_bg`. Owned; may be shorter than `columns`. gwmd
+    /// lights the header cell a search hit is in with it.
+    column_header_bg: []?Color = &.{},
     row_height: usize = 1,
     /// Upper bound, in pixels, on a body-cell icon's rendered height --
     /// `writeBodyRow` caps `.natural` scaling to `min(row_height *
@@ -246,6 +251,15 @@ pub const TableStyle = struct {
 
     pub fn deinit(self: TableStyle, alloc: std.mem.Allocator) void {
         alloc.free(self.box_style);
+        alloc.free(self.column_header_bg);
+    }
+
+    /// Column `i`'s header background: its own entry, else `header_bg`.
+    pub fn headerBg(self: TableStyle, i: usize) ?Color {
+        if (i < self.column_header_bg.len) {
+            if (self.column_header_bg[i]) |c| return c;
+        }
+        return self.header_bg;
     }
 };
 
@@ -685,11 +699,14 @@ pub const Table = struct {
         const fg = self.style.header_fg orelse Color.role(.table_header);
         var col = content_start_col;
         for (self.columns, 0..) |column, i| {
+            // The gap before a column keeps the shared background, so a
+            // lit column's cell stands out on its own.
             if (i > 0) {
                 writeCellRun(layer, row, col, "", 1, .start, .{ .fg = fg, .bg = self.style.header_bg }, false);
                 col += 1;
             }
             const width = self.headerColWidth(i);
+            const bg = self.style.headerBg(i);
             if (self.sort_dir != .none and self.sort_column == i) {
                 // The active sort column draws its name plus a direction
                 // arrow ("Name ▴"); `headerColWidth` already widened this
@@ -702,9 +719,9 @@ pub const Table = struct {
                     "{s} {s}",
                     .{ column.name, sortArrowGlyph(self.sort_dir) },
                 ) catch column.name;
-                writeCellRun(layer, row, col, label, width, column.h_align, .{ .fg = fg, .bg = self.style.header_bg }, false);
+                writeCellRun(layer, row, col, label, width, column.h_align, .{ .fg = fg, .bg = bg }, false);
             } else {
-                writeCellRun(layer, row, col, column.name, width, column.h_align, .{ .fg = fg, .bg = self.style.header_bg }, false);
+                writeCellRun(layer, row, col, column.name, width, column.h_align, .{ .fg = fg, .bg = bg }, false);
             }
             col += width;
         }

@@ -733,7 +733,10 @@ pub fn Ops(comptime Self: type) type {
         /// the table's whole style (e.g. toggling `alt_row_bg` on/off) and
         /// repaints.
         pub fn tableSetStyle(self: *Self, table: core.TableHandle, style: TableStyleInput) !void {
-            try self.notify("table_set_style", .{ .table = table, .style = tableStyleToJson(style) });
+            const alloc = scratchAlloc(self);
+            const wire = try tableStyleToJson(alloc, style);
+            defer freeTableStyle(alloc, wire);
+            try self.notify("table_set_style", .{ .table = table, .style = wire });
         }
 
         pub fn destroyOutline(self: *Self, outline: core.OutlineHandle) !void {
@@ -1133,8 +1136,15 @@ fn ninePatchUpdateParams(handle: core.NinePatchHandle, patch: NinePatchUpdate) p
 
 /// Flattens the ergonomic `Client.TableStyleInput` (real `core.Color`
 /// fields) down to the wire `protocol.TableStyle`. Public for
-/// `Client.createTable`.
-pub fn tableStyleToJson(s: TableStyleInput) protocol.TableStyle {
+/// `Client.createTable`. `column_header_bg` is converted into an
+/// allocation the caller frees with `freeTableStyle`.
+pub fn tableStyleToJson(alloc: std.mem.Allocator, s: TableStyleInput) !protocol.TableStyle {
+    var bgs: ?[]?protocol.Color = null;
+    if (s.column_header_bg.len > 0) {
+        const out = try alloc.alloc(?protocol.Color, s.column_header_bg.len);
+        for (s.column_header_bg, out) |c, *o| o.* = colorToJson(c);
+        bgs = out;
+    }
     return .{
         .borders = s.borders,
         .header_separator = s.header_separator,
@@ -1142,7 +1152,13 @@ pub fn tableStyleToJson(s: TableStyleInput) protocol.TableStyle {
         .alt_row_bg = colorToJson(s.alt_row_bg),
         .header_fg = colorToJson(s.header_fg),
         .header_bg = colorToJson(s.header_bg),
+        .column_header_bg = bgs,
         .row_height = s.row_height,
         .max_icon_px = s.max_icon_px,
     };
+}
+
+/// Frees what `tableStyleToJson` allocated.
+pub fn freeTableStyle(alloc: std.mem.Allocator, s: protocol.TableStyle) void {
+    if (s.column_header_bg) |bgs| alloc.free(bgs);
 }

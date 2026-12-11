@@ -7,8 +7,9 @@
 -- Unknown keys are ignored; a key of the wrong type is skipped and one
 -- out of range is clamped, each with a warning on stderr.
 --
--- gwmd draws in the window's theme (Super+F10 switches it); its fonts
--- and sizes come from host.conf.lua.
+-- gwmd draws in the window's theme (Super+F10 switches it) unless
+-- `theme` below names one of its own; its fonts and sizes come from
+-- host.conf.lua.
 
 config = {
 --     -- The widest the text column gets, however wide the window, in
@@ -24,6 +25,20 @@ config = {
 --     -- matches when the query's characters appear in it in order, with
 --     -- anything between them, and each matched character is lit.
 --     search_fuzzy = false,
+--
+--     -- gwmd's own theme, instead of the window's: a built-in name
+--     -- ("nord", "github-light", ...), a name from `themes` below or from
+--     -- theme.lua's, or a theme table ({ base = "nord", ... }). Absent
+--     -- follows the window's. `gwmd --theme NAME` overrides it for one
+--     -- run, and `t` picks one live. `window` and `config` are reserved:
+--     -- name your own themes something else.
+--     theme = nil,
+--
+--     -- Themes of gwmd's own, by name, in the same shape theme.lua's
+--     -- `themes` take: `base` plus any roles or palette to change.
+--     themes = {
+--         -- paper = { base = "github-light", heading1 = "#5b3a8c" },
+--     },
 --
 --     -- Rebinds keys by action name over the built-in bindings (list only
 --     -- what you change). `false` takes a key away.
@@ -48,6 +63,7 @@ config = {
 --     --   reload                   r
 --     --   find                     /, ctrl+f
 --     --   findNext / findPrev      n, F3 / shift+n, shift+F3
+--     --   selectTheme              t
 --     keys = {
 --         -- ["ctrl+s"] = "find",
 --         -- ["/"] = false,

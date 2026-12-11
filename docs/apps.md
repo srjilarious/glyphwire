@@ -220,8 +220,14 @@ quote bars. Double-clicking the filename in the statusline copies the
 file's absolute path. `/` or Ctrl+F opens a find bar over its own layer:
 literal or fuzzy, smart case by default, each hit lit by rewriting its
 line with the theme's `match_bg`, and `n` / Shift+N stepping on after
-the bar closes. `md.conf.lua` holds `max_width`, `search_case`,
-`search_fuzzy`, `keys` and `find_keys`.
+the bar closes. A paragraph is searched whole, so word wrap never hides
+a phrase; a hit in a table header lights the header cell
+(`column_header_bg`), and one in an inline picture's alt text scrolls
+to it. Draws in the window's theme or its own (`--theme`, `md.conf.lua`'s
+`theme`, or `t` to pick one live, sharing zoe's picker rows from
+`applib/themepicker.zig`). `md.conf.lua` holds `max_width`,
+`search_case`, `search_fuzzy`, `theme` / `themes`, `keys` and
+`find_keys`.
 
 ## gw-read
 

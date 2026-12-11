@@ -105,6 +105,7 @@ pub const finder = @import("finder.zig");
 pub const popupframe = @import("popupframe.zig");
 pub const finderpopup = @import("finderpopup.zig");
 pub const palette = @import("palette.zig");
+pub const themepicker = @import("themepicker.zig");
 pub const filetype = @import("filetype.zig");
 pub const entries = @import("entries.zig");
 pub const format = @import("format.zig");

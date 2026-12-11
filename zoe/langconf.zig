@@ -40,7 +40,7 @@ const session = @import("session.zig");
 
 const Lua = luaconf.Lua;
 
-const conf_name = "zoe.conf.lua";
+pub const conf_name = "zoe.conf.lua";
 const conf: luaconf.Conf = .{ .prog = "zoe", .name = conf_name };
 
 /// One typematic repeat cadence, as asked of glyphwire-host with

@@ -64,6 +64,9 @@ pub const ImageOp = struct {
     /// The source exactly as the document wrote it; the UI keys its
     /// loaded image handles on this.
     src: []const u8,
+    /// The alt text, as written (may be empty). Not drawn -- the picture
+    /// is -- but searched, so a find can still stop on the image.
+    alt: []const u8 = "",
     /// Set for an image inside a link: the whole picture is clickable.
     link: ?usize,
 };
@@ -846,6 +849,7 @@ const Builder = struct {
                     .cols = @min(cols, width),
                     .scale = scale,
                     .src = r.src,
+                    .alt = r.text,
                     .link = r.link,
                 } });
                 if (r.link) |li| self.notePos(li, self.row, col);

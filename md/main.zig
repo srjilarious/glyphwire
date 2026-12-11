@@ -54,6 +54,14 @@ pub fn main(init: std.process.Init) !void {
                 .maxNumParams = 1,
                 .valueName = "columns",
             },
+            .{
+                .longName = "theme",
+                .shortName = "t",
+                .description = "Draw in this theme instead of md.conf.lua's or the window's: a built-in, a `themes` entry, or window",
+                .minNumParams = 1,
+                .maxNumParams = 1,
+                .valueName = "name",
+            },
             .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
             .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
@@ -76,6 +84,10 @@ pub fn main(init: std.process.Init) !void {
     // The flag wins over `md.conf.lua`'s `max_width`.
     const max_width = try numberOpt(io, &args, "max-width", cfg.max_width);
     const dump_width = try numberOpt(io, &args, "width", 80);
+    // The flag wins over `md.conf.lua`'s `theme` too.
+    const theme_name = args.optionVal("theme");
+    const start_theme = md.theming.resolve(&cfg, theme_name) orelse
+        cli.fail(io, "gwmd: --theme: no theme called '{s}'\n", .{theme_name.?});
 
     // `file.md#section`: split off the anchor, unless a file with the `#`
     // really is in its name.
@@ -104,7 +116,7 @@ pub fn main(init: std.process.Init) !void {
     }) catch return dump(alloc, io, path, dump_width, max_width);
     defer conn.deinit();
 
-    const ui = try md.Ui.init(alloc, io, &conn.client, conn.listener, &cfg, max_width, init.environ_map.get("HOME"));
+    const ui = try md.Ui.init(alloc, io, &conn.client, conn.listener, &cfg, start_theme, max_width, init.environ_map.get("HOME"));
     defer ui.deinit();
 
     try ui.open(path, fragment);

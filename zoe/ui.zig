@@ -113,7 +113,7 @@ const actions = @import("actions.zig");
 const excommands = @import("excommands.zig");
 const ext = @import("ext.zig");
 const extlist = @import("extlist.zig");
-const themepicker = @import("themepicker.zig");
+const themepicker = @import("applib").themepicker;
 const findbar = @import("findbar.zig");
 
 /// Where the find widget is on screen: its top-left window cell and its

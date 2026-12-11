@@ -38,6 +38,8 @@ pub const Action = enum {
     /// The next / previous hit of the last search, with the bar closed.
     findNext,
     findPrev,
+    /// Opens the theme picker (`theming.zig`).
+    selectTheme,
 };
 
 pub const Keymap = keybind.Keymap(Action);
@@ -73,6 +75,7 @@ pub const defaults = [_]keybind.Default(Action){
     .{ .chord = "F3", .action = .findNext },
     .{ .chord = "shift+n", .action = .findPrev },
     .{ .chord = "shift+F3", .action = .findPrev },
+    .{ .chord = "t", .action = .selectTheme },
 };
 
 /// What the find bar does with a key before its field sees it.

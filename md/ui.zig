@@ -53,7 +53,11 @@ const lineedit = @import("applib").lineedit;
 const actions = @import("actions.zig");
 const config_mod = @import("config.zig");
 const search = @import("search.zig");
+const searchlines = @import("searchlines.zig");
 const findbar = @import("findbar.zig");
+const theming = @import("theming.zig");
+const themes = @import("applib").theme;
+const palette = @import("applib").palette;
 const zmd = @import("zmd");
 const layout_mod = @import("layout.zig");
 const nav = @import("nav.zig");
@@ -147,21 +151,6 @@ const Visit = struct {
     scroll: usize,
 };
 
-/// Which op of the layout a searchable line is: a text op (`r`, `c`
-/// zero) or cell `r`, `c` of a table op's body.
-const LineKey = struct { op: usize, r: usize = 0, c: usize = 0 };
-
-/// One searchable line of the page (`Ui.lines`).
-const Line = struct {
-    /// Where it sits on the page layer, for ordering and for scrolling
-    /// to a hit.
-    row: usize,
-    col: usize,
-    key: LineKey,
-    /// The op's or the cell's spans joined: what is searched. Owned.
-    text: []u8,
-};
-
 /// The find bar's spot in the window, while it is up.
 const FindPlace = struct { col: usize, layout: findbar.Layout };
 
@@ -225,6 +214,14 @@ pub const Ui = struct {
     /// The find bar's: `actions.find_defaults` under `config.find_keys`.
     find_keymap: actions.FindKeymap = .{},
 
+    /// `md.conf.lua`, for the picker's `themes`.
+    cfg: *config_mod.Config,
+    /// The theme showing (the window's, or gwmd's own), and where it came
+    /// from (`theming.zig`).
+    th: themes.Stored,
+    theme_source: theming.Source,
+    picker: theming.Picker,
+
     // ── Search ──
     find_layer: glyphwire.LayerHandle,
     /// The panel nine-patch behind the bar; null draws it flat.
@@ -246,11 +243,10 @@ pub const Ui = struct {
     /// Where typing searches from: the scroll position the bar opened at.
     find_anchor: usize = 0,
     /// The page's searchable lines in document order, rebuilt with every
-    /// layout, and two views of them `search` takes.
-    lines: std.ArrayList(Line) = .empty,
-    line_rows: std.ArrayList(usize) = .empty,
-    line_texts: std.ArrayList([]const u8) = .empty,
-    line_of: std.AutoHashMapUnmanaged(LineKey, usize) = .empty,
+    /// layout (`searchlines.zig`).
+    lines: searchlines.Lines = .{},
+    /// Each of `results.hits`' row, for `search.firstFrom`.
+    hit_rows: std.ArrayList(usize) = .empty,
     /// Per line, its hits' span of `results.hits` (`lo..hi`).
     line_hits: std.ArrayList(struct { lo: usize, hi: usize }) = .empty,
     /// The lines drawn with a hit on them right now, so a change knows
@@ -271,7 +267,8 @@ pub const Ui = struct {
         io: std.Io,
         client: *glyphwire.Client,
         listener: *glyphwire.InputListener,
-        cfg: *const config_mod.Config,
+        cfg: *config_mod.Config,
+        start_theme: theming.Choice,
         max_width: usize,
         home: ?[]const u8,
     ) !*Ui {
@@ -280,8 +277,15 @@ pub const Ui = struct {
 
         // A dedicated context; the page layer draws its own scrollbar. A
         // reader: nothing takes typed text, so no caret.
-        // The theme is kept for the find bar's frame, picked by name.
-        const opened = try fullscreen.open(client, listener, .{ .title = "gwmd", .root_background = bg_page, .keep_theme = true });
+        // The theme is kept for the frames picked by name (the find
+        // bar's, the picker's): gwmd's own when it starts in one, else
+        // the window's.
+        const opened = try fullscreen.open(client, listener, .{
+            .title = "gwmd",
+            .root_background = bg_page,
+            .theme = start_theme.theme,
+            .keep_theme = true,
+        });
         errdefer opened.close(client);
         const context = opened.grant.context;
         const size = opened.size;
@@ -294,6 +298,10 @@ pub const Ui = struct {
         const find_layer = try client.createLayer(findbar.fixed_cols + findbar.max_field_cols, 1, 0);
         try client.setLayerVisible(find_layer, false);
         try client.setLayerShadow(find_layer, glyphwire.Shadow.dialog);
+        // The theme picker over everything, hidden until `t`.
+        const th = opened.th.?;
+        var picker_popup = try palette.Popup.init(alloc, client, theming.paletteStyle(&th));
+        errdefer picker_popup.deinit();
 
         try client.setLayerBackground(page_layer, bg_page);
         try client.setLayerBackground(status_layer, bg_status);
@@ -311,6 +319,10 @@ pub const Ui = struct {
         self.* = .{
             .keymap = keymap,
             .find_keymap = find_keymap,
+            .cfg = cfg,
+            .th = th,
+            .theme_source = start_theme.source,
+            .picker = .{ .popup = picker_popup },
             .find_layer = find_layer,
             .query = query,
             .search_opts = .{ .case = cfg.search_case, .fuzzy = cfg.search_fuzzy },
@@ -328,7 +340,7 @@ pub const Ui = struct {
             // Without it the page still follows the file, a second late.
             .watcher = inotify.Watcher.start(alloc, listener) catch null,
         };
-        if (opened.th) |*th| self.setPanelStyle(th.panelStyle());
+        self.setPanelStyle(self.th.panelStyle());
         if (self.find_patch == null) try client.setLayerBackground(find_layer, role(.popup_bg));
         return self;
     }
@@ -347,13 +359,11 @@ pub const Ui = struct {
         self.find_keymap.deinit(alloc);
         self.query.deinit(alloc);
         self.results.deinit(alloc);
-        self.freeLines();
         self.lines.deinit(alloc);
-        self.line_rows.deinit(alloc);
-        self.line_texts.deinit(alloc);
-        self.line_of.deinit(alloc);
+        self.hit_rows.deinit(alloc);
         self.line_hits.deinit(alloc);
         self.drawn_lit.deinit(alloc);
+        theming.deinit(self);
         if (self.watcher) |w| w.stop();
         self.client.destroyContext(self.context) catch {};
         alloc.destroy(self);
@@ -364,6 +374,7 @@ pub const Ui = struct {
     pub fn run(self: *Ui) !void {
         while (!self.quit) {
             if (self.status_dirty) try self.renderStatus();
+            if (self.picker.popup.dirty) try theming.render(self);
             // The watcher's thread ends this wait early (`wake`, which
             // `next` returns as no event); the poll's beat ends it on time.
             self.armDiskCheck();
@@ -392,8 +403,10 @@ pub const Ui = struct {
                 // the text reflows, so a row number means nothing.
                 const new_rows = if (self.lay) |l| l.rows else 1;
                 self.scrollTo(old_scroll * new_rows / @max(old_rows, 1));
+                if (self.picker.popup.isOpen()) self.picker.popup.dirty = true;
             },
             .scroll_offset => |so| {
+                if (self.picker.popup.scrolled(so)) return;
                 // The wheel or the scrollbar: the host already moved the
                 // viewport, so just follow it.
                 if (so.layer == self.page_layer) {
@@ -405,21 +418,28 @@ pub const Ui = struct {
             .mouse_button => |m| try self.handleMouseButton(m),
             .key => |k| if (k.pressed) try self.handleKey(k),
             .text => |t| try self.handleText(t.text),
-            // Only the bar's frame is picked by name; every colour is a
+            // The window's theme changed (or ours did): every colour is a
             // role the host has already recoloured.
-            .theme => {
-                const th = try self.client.getTheme();
-                if (!std.mem.eql(u8, th.panelStyle(), self.panel_style_buf[0..self.panel_style_len])) {
-                    if (self.find_patch) |np| self.client.destroyNinePatch(np) catch {};
-                    self.find_patch = null;
-                    self.setPanelStyle(th.panelStyle());
-                    try self.client.setLayerBackground(self.find_layer, if (self.find_patch == null) role(.popup_bg) else null);
-                    try self.drawFindBar();
-                }
-            },
+            .theme => try self.themeChanged(try self.client.getTheme()),
             .shutdown => self.quit = true,
             else => {},
         }
+    }
+
+    /// Catches up with the theme the host now draws this context in.
+    /// Only the frames are picked by name, so only they are redone: the
+    /// find bar's nine-patch when the panel style changed, and the
+    /// picker's.
+    pub fn themeChanged(self: *Ui, st: themes.Stored) !void {
+        self.th = st;
+        self.status_dirty = true;
+        try self.picker.popup.setStyle(theming.paletteStyle(&self.th));
+        if (std.mem.eql(u8, self.th.panelStyle(), self.panel_style_buf[0..self.panel_style_len])) return;
+        if (self.find_patch) |np| self.client.destroyNinePatch(np) catch {};
+        self.find_patch = null;
+        self.setPanelStyle(self.th.panelStyle());
+        try self.client.setLayerBackground(self.find_layer, if (self.find_patch == null) role(.popup_bg) else null);
+        try self.drawFindBar();
     }
 
     // ── Pages ───────────────────────────────────────────────────────────
@@ -592,7 +612,7 @@ pub const Ui = struct {
         // again rather than keep the old index, which is another hit now.
         const had_current = self.current != null;
         try self.runSearch();
-        if (had_current) self.current = search.firstFrom(self.results.hits.items, self.line_rows.items, self.scroll);
+        if (had_current) self.current = search.firstFrom(self.hit_rows.items, self.scroll);
         try self.render();
         self.status_dirty = true;
         try self.drawFindBar();
@@ -661,7 +681,7 @@ pub const Ui = struct {
         self.drawn_lit.clearRetainingCapacity();
         for (l.ops, 0..) |op, op_i| switch (op) {
             .fill => |f| try b.clear(.{ .layer = self.page_layer, .row = f.row, .col = f.col, .rows = f.rows, .cols = f.cols, .bg = bg_code }),
-            .text => |t| try self.writeTextOp(&b, &spans, l, t, self.line_of.get(.{ .op = op_i })),
+            .text => |t| try self.writeTextOp(&b, &spans, l, t, self.lines.partOf(.{ .op = op_i })),
             .image => |im| {
                 const img = p.images.get(im.src) orelse continue;
                 const handle = img.handle orelse continue;
@@ -706,21 +726,22 @@ pub const Ui = struct {
         return bg_none;
     }
 
-    /// Writes one text op, cut wherever a search hit on it (`line`, its
-    /// searchable line) starts or ends, with every piece's background
-    /// spelled out: a rewrite is then all it takes to light or unlight it.
+    /// Writes one text op, cut wherever a search hit on it (`part`, its
+    /// part of a searchable line) starts or ends, with every piece's
+    /// background spelled out: a rewrite is then all it takes to light or
+    /// unlight it.
     fn writeTextOp(
         self: *Ui,
         b: *glyphwire.Client.Batch,
         spans: *std.ArrayList(glyphwire.Client.Span),
         l: *const Layout,
         t: layout_mod.TextOp,
-        line: ?usize,
+        part: ?usize,
     ) !void {
         const base = baseBg(l, t);
         var pieces: std.ArrayList(Piece) = .empty;
         defer pieces.deinit(self.alloc);
-        try self.linePieces(line, t.spans, &pieces);
+        try self.linePieces(part, t.spans, &pieces);
         spans.clearRetainingCapacity();
         for (pieces.items) |p| {
             const s = t.spans[p.span];
@@ -785,13 +806,36 @@ pub const Ui = struct {
         defer self.alloc.free(cols);
         for (t.columns, cols) |src, *dst| dst.* = .{ .name = src.name, .width = src.width, .h_align = src.h_align, .overflow = src.overflow };
 
-        const handle = try c.createTable(self.page_layer, t.row, t.col, cols, .{
+        const header_bgs = try self.alloc.alloc(?Color, t.columns.len);
+        defer self.alloc.free(header_bgs);
+        const handle = try c.createTable(self.page_layer, t.row, t.col, cols, try self.tableStyle(op_i, header_bgs));
+        try self.tables.append(self.alloc, handle);
+        try self.setTableRows(handle, op_i, t);
+    }
+
+    /// Table op `op_i`'s style, with each header cell a search hit is in
+    /// lit (the host draws headers from plain names, so the whole cell
+    /// rather than the letters). `header_bgs` holds one entry per column
+    /// and backs the result.
+    fn tableStyle(self: *Ui, op_i: usize, header_bgs: []?Color) !glyphwire.Client.TableStyleInput {
+        var ranges: std.ArrayList(search.Range) = .empty;
+        defer ranges.deinit(self.alloc);
+        var any = false;
+        for (header_bgs, 0..) |*bg, ci| {
+            bg.* = null;
+            const pi = self.lines.partOf(.{ .op = op_i, .kind = .header, .c = ci }) orelse continue;
+            ranges.clearRetainingCapacity();
+            const cur = try self.partRanges(pi, &ranges);
+            if (ranges.items.len == 0) continue;
+            bg.* = if (cur.hi > cur.lo) bg_match_current else bg_match;
+            any = true;
+        }
+        return .{
             .alt_row_bg = bg_table_alt,
             .header_fg = role(.table_header),
             .header_bg = role(.table_header_bg),
-        });
-        try self.tables.append(self.alloc, handle);
-        try self.setTableRows(handle, op_i, t);
+            .column_header_bg = if (any) header_bgs else &.{},
+        };
     }
 
     /// Sends a table's body, each cell cut at its search hits the way
@@ -812,7 +856,7 @@ pub const Ui = struct {
                 // its colour, inline code's background, a link's own
                 // metadata, `~~struck~~`'s line.
                 pieces.clearRetainingCapacity();
-                try self.linePieces(self.line_of.get(.{ .op = op_i, .r = ri, .c = ci }), cell.spans, &pieces);
+                try self.linePieces(self.lines.partOf(.{ .op = op_i, .kind = .cell, .r = ri, .c = ci }), cell.spans, &pieces);
                 const spans = try a.alloc(glyphwire.Client.TableSpanInput, pieces.items.len);
                 for (pieces.items, spans) |p, *o| {
                     const s = cell.spans[p.span];
@@ -909,6 +953,7 @@ pub const Ui = struct {
 
     fn handleKey(self: *Ui, k: glyphwire.KeyEvent) !void {
         self.clearMessage();
+        if (self.picker.popup.isOpen()) return theming.key(self, k);
         // The bar has the keyboard: its own keys, then its field. Nothing
         // falls through to the page, or typing `q` would quit.
         if (self.find != null) return self.findKey(k);
@@ -919,6 +964,7 @@ pub const Ui = struct {
     /// A typed character: into the find field while the bar is up, else
     /// a typed-character binding (`/`).
     fn handleText(self: *Ui, text: []const u8) !void {
+        if (self.picker.popup.isOpen()) return theming.text(self, text);
         if (self.find != null) {
             // Control characters arrive as keys; only printable text types.
             if (text.len == 0 or text[0] < 0x20 or text[0] == 0x7f) return;
@@ -957,6 +1003,7 @@ pub const Ui = struct {
             .prevLink => try self.stepFocus(-1),
             .followLink => if (self.focus) |f| try self.follow(self.tab_order[f]),
             .reload => try self.reload(),
+            .selectTheme => try theming.open(self),
         }
     }
 
@@ -1035,6 +1082,9 @@ pub const Ui = struct {
 
     fn handleMouseButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
         if (!ev.pressed or ev.button != .left) return;
+        // The picker takes every click while it is up; one outside it
+        // closes it.
+        if (self.picker.popup.isOpen()) return theming.click(self, ev.cell);
         if (try self.findBarClick(ev.cell)) return;
         if (ev.cell.row >= self.viewRows()) {
             if (ev.clicks == 2 and self.onStatusName(ev.cell.col)) try self.copyPath();
@@ -1156,68 +1206,21 @@ pub const Ui = struct {
 
     // ── Search ──────────────────────────────────────────────────────────
 
-    fn freeLines(self: *Ui) void {
-        for (self.lines.items) |ln| self.alloc.free(ln.text);
-        self.lines.clearRetainingCapacity();
-        self.line_rows.clearRetainingCapacity();
-        self.line_texts.clearRetainingCapacity();
-        self.line_of.clearRetainingCapacity();
+    fn buildLines(self: *Ui) !void {
         self.line_hits.clearRetainingCapacity();
         self.drawn_lit.clearRetainingCapacity();
-    }
-
-    fn joinSpans(self: *Ui, spans: []const layout_mod.Span) ![]u8 {
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(self.alloc);
-        for (spans) |s| try out.appendSlice(self.alloc, s.text);
-        return out.toOwnedSlice(self.alloc);
-    }
-
-    /// Collects the layout's searchable lines: every selectable text op
-    /// (rules, quote bars and a code block's language tag are furniture)
-    /// and every table body cell, sorted into reading order.
-    fn buildLines(self: *Ui) !void {
-        self.freeLines();
+        self.hit_rows.clearRetainingCapacity();
+        self.lines.clear(self.alloc);
         const l = &(self.lay orelse return);
-        for (l.ops, 0..) |op, op_i| switch (op) {
-            .text => |t| if (t.selectable) {
-                const text = try self.joinSpans(t.spans);
-                errdefer self.alloc.free(text);
-                try self.lines.append(self.alloc, .{ .row = t.row, .col = t.col, .key = .{ .op = op_i }, .text = text });
-            },
-            .table => |t| {
-                // Top border, header, separator, then the body's rows.
-                var row = t.row + 3;
-                for (t.rows, 0..) |cells, ri| {
-                    var col = t.col;
-                    for (cells, t.columns, 0..) |cell, column, ci| {
-                        const text = try self.joinSpans(cell.spans);
-                        errdefer self.alloc.free(text);
-                        try self.lines.append(self.alloc, .{ .row = row, .col = col, .key = .{ .op = op_i, .r = ri, .c = ci }, .text = text });
-                        col += column.width + 1;
-                    }
-                    row += layout_mod.tableRowHeight(t.columns, cells);
-                }
-            },
-            else => {},
-        };
-        std.mem.sort(Line, self.lines.items, {}, struct {
-            fn lessThan(_: void, a: Line, b: Line) bool {
-                return if (a.row != b.row) a.row < b.row else a.col < b.col;
-            }
-        }.lessThan);
-        for (self.lines.items, 0..) |ln, i| {
-            try self.line_rows.append(self.alloc, ln.row);
-            try self.line_texts.append(self.alloc, ln.text);
-            try self.line_of.put(self.alloc, ln.key, i);
-        }
+        try self.lines.build(self.alloc, l);
     }
 
     /// Re-runs the search over the current lines and indexes the hits
     /// by line. Leaves `current` to the caller, clamped into range.
     fn runSearch(self: *Ui) !void {
-        try self.results.run(self.alloc, self.line_texts.items, self.query.text(), self.search_opts);
-        try self.line_hits.resize(self.alloc, self.lines.items.len);
+        try self.results.run(self.alloc, self.lines.texts.items, self.query.text(), self.search_opts);
+        try self.lines.hitRows(self.alloc, &self.results, &self.hit_rows);
+        try self.line_hits.resize(self.alloc, self.lines.lines.items.len);
         @memset(self.line_hits.items, .{ .lo = 0, .hi = 0 });
         for (self.results.hits.items, 0..) |h, i| {
             const e = &self.line_hits.items[h.line];
@@ -1229,31 +1232,41 @@ pub const Ui = struct {
         }
     }
 
-    /// Cuts `spans` (line `line`'s, or a line nobody searches) at the
-    /// line's hits, noting it as drawn lit if it has any.
-    fn linePieces(self: *Ui, line: ?usize, spans: []const layout_mod.Span, out: *std.ArrayList(Piece)) !void {
+    /// Part `pi`'s pieces of its line's hits, in the part's own offsets,
+    /// appended to `out`; `lo..hi` of them are the current hit's. Notes
+    /// the line as drawn lit when it has any hit, so it is put back later.
+    fn partRanges(self: *Ui, pi: usize, out: *std.ArrayList(search.Range)) !struct { lo: usize, hi: usize } {
+        const p = self.lines.parts.items[pi];
+        if (p.line >= self.line_hits.items.len) return .{ .lo = 0, .hi = 0 };
+        const lh = self.line_hits.items[p.line];
+        if (lh.lo == lh.hi) return .{ .lo = 0, .hi = 0 };
+        var lo: usize = 0;
+        var hi: usize = 0;
+        for (self.results.hits.items[lh.lo..lh.hi], lh.lo..) |h, i| {
+            const n = try search.clipRanges(self.alloc, self.results.rangesOf(h), p.start, p.len, out);
+            if (self.current) |c| {
+                if (c == i) {
+                    lo = out.items.len - n;
+                    hi = out.items.len;
+                }
+            }
+        }
+        try self.drawn_lit.put(self.alloc, p.line, {});
+        return .{ .lo = lo, .hi = hi };
+    }
+
+    /// Cuts `spans` (part `part`'s, or a line nobody searches) at the
+    /// hits that fall in it.
+    fn linePieces(self: *Ui, part: ?usize, spans: []const layout_mod.Span, out: *std.ArrayList(Piece)) !void {
         const texts = try self.alloc.alloc([]const u8, spans.len);
         defer self.alloc.free(texts);
         for (spans, texts) |s, *t| t.* = s.text;
 
-        const li = line orelse return search.splitSpans(self.alloc, texts, &.{}, 0, 0, out);
-        const lh = if (li < self.line_hits.items.len) self.line_hits.items[li] else return search.splitSpans(self.alloc, texts, &.{}, 0, 0, out);
-        if (lh.lo == lh.hi) return search.splitSpans(self.alloc, texts, &.{}, 0, 0, out);
-
-        const hits = self.results.hits.items;
-        const first = hits[lh.lo].first;
-        const last = hits[lh.hi - 1];
-        const ranges = self.results.ranges.items[first .. last.first + last.len];
-        var cur_lo: usize = 0;
-        var cur_hi: usize = 0;
-        if (self.current) |c| {
-            if (c >= lh.lo and c < lh.hi) {
-                cur_lo = hits[c].first - first;
-                cur_hi = cur_lo + hits[c].len;
-            }
-        }
-        try self.drawn_lit.put(self.alloc, li, {});
-        try search.splitSpans(self.alloc, texts, ranges, cur_lo, cur_hi, out);
+        var ranges: std.ArrayList(search.Range) = .empty;
+        defer ranges.deinit(self.alloc);
+        const pi = part orelse return search.splitSpans(self.alloc, texts, &.{}, 0, 0, out);
+        const cur = try self.partRanges(pi, &ranges);
+        try search.splitSpans(self.alloc, texts, ranges.items, cur.lo, cur.hi, out);
     }
 
     fn hitBg(p: Piece) Color {
@@ -1280,12 +1293,14 @@ pub const Ui = struct {
         var b = self.client.batch();
         defer b.deinit();
         for (todo.keys()) |li| {
-            const key = self.lines.items[li].key;
-            switch (l.ops[key.op]) {
-                .text => |t| try self.writeTextOp(&b, &spans, l, t, li),
-                .table => try tables_todo.put(self.alloc, key.op, {}),
+            // A paragraph is several text ops; an image's alt text has
+            // nothing drawn to change.
+            const first = self.lines.lines.items[li].first;
+            for (self.lines.partsOf(li), first..) |part, pi| switch (l.ops[part.key.op]) {
+                .text => |t| try self.writeTextOp(&b, &spans, l, t, pi),
+                .table => try tables_todo.put(self.alloc, part.key.op, {}),
                 else => {},
-            }
+            };
         }
         var sent = try b.send();
         sent.deinit();
@@ -1294,7 +1309,13 @@ pub const Ui = struct {
         var ti: usize = 0;
         for (l.ops, 0..) |op, op_i| switch (op) {
             .table => |t| {
-                if (tables_todo.contains(op_i)) try self.setTableRows(self.tables.items[ti], op_i, t);
+                if (tables_todo.contains(op_i)) {
+                    const handle = self.tables.items[ti];
+                    const header_bgs = try self.alloc.alloc(?Color, t.columns.len);
+                    defer self.alloc.free(header_bgs);
+                    try self.client.tableSetStyle(handle, try self.tableStyle(op_i, header_bgs));
+                    try self.setTableRows(handle, op_i, t);
+                }
                 ti += 1;
             },
             else => {},
@@ -1305,10 +1326,23 @@ pub const Ui = struct {
     /// below the bar if it's up.
     fn revealCurrent(self: *Ui) void {
         const c = self.current orelse return;
-        const row = self.lines.items[self.results.hits.items[c].line].row;
+        const row = self.lines.partOfHit(&self.results, self.results.hits.items[c]).row;
         const view = self.viewRows();
         const top = self.scroll + @as(usize, if (self.find != null) 1 else 0);
         if (row < top or row >= self.scroll + view) self.scrollTo(row -| view / 3);
+    }
+
+    /// The alt text of the image the current hit is in, when it is in a
+    /// displayed picture's (none of which is drawn, so the status line
+    /// says what was found).
+    fn currentImageAlt(self: *const Ui) ?[]const u8 {
+        const c = self.current orelse return null;
+        const l = &(self.lay orelse return null);
+        const p = self.lines.partOfHit(&self.results, self.results.hits.items[c]);
+        return switch (l.ops[p.key.op]) {
+            .image => |im| im.alt,
+            else => null,
+        };
     }
 
     /// `/` or Ctrl+F: the bar, holding the last search selected, so
@@ -1345,9 +1379,10 @@ pub const Ui = struct {
     /// opened and land on the first hit from there.
     fn queryChanged(self: *Ui) !void {
         try self.runSearch();
-        self.current = search.firstFrom(self.results.hits.items, self.line_rows.items, self.find_anchor);
+        self.current = search.firstFrom(self.hit_rows.items, self.find_anchor);
         try self.redrawHits();
         if (self.current == null) self.scrollTo(self.find_anchor) else self.revealCurrent();
+        if (self.currentImageAlt()) |alt| try self.setMessage("image: {s}", .{alt});
         try self.drawFindBar();
     }
 
@@ -1366,14 +1401,17 @@ pub const Ui = struct {
             return;
         }
         self.current = if (self.current) |c| search.step(c, n, delta) else blk: {
-            const first = search.firstFrom(self.results.hits.items, self.line_rows.items, self.scroll).?;
+            const first = search.firstFrom(self.hit_rows.items, self.scroll).?;
             break :blk if (delta < 0) search.step(first, n, -1) else first;
         };
         try self.redrawHits();
         self.revealCurrent();
+        const alt = self.currentImageAlt();
         if (self.find == null) {
-            try self.setMessage("{s}  {d} of {d}", .{ self.query.text(), self.current.? + 1, n });
-        }
+            if (alt) |a| {
+                try self.setMessage("{s}  {d} of {d}  image: {s}", .{ self.query.text(), self.current.? + 1, n, a });
+            } else try self.setMessage("{s}  {d} of {d}", .{ self.query.text(), self.current.? + 1, n });
+        } else if (alt) |a| try self.setMessage("image: {s}", .{a});
         try self.drawFindBar();
     }
 
@@ -1548,7 +1586,7 @@ pub const Ui = struct {
         self.scrollTo(keep);
     }
 
-    fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) !void {
+    pub fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) !void {
         if (self.message) |m| self.alloc.free(m);
         self.message = try std.fmt.allocPrint(self.alloc, fmt, args);
         self.status_dirty = true;

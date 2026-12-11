@@ -6,9 +6,11 @@
 //! gets back where the hits are, as byte ranges, so the matching rules
 //! are tested without a window.
 //!
-//! A "line" is one rendered line (a `TextOp`'s spans joined) or one table
-//! cell, so a phrase is found as long as word wrap didn't break it.
-//! Two ways to match:
+//! A "line" is whatever `searchlines.zig` hands in: a whole paragraph
+//! (its rendered lines joined the way a copy joins them), a table cell or
+//! header, or an image's alt text. Each line is drawn in one or more
+//! parts; `clipRanges` cuts a hit's ranges to one part. Two ways to
+//! match:
 //!
 //! - **Literal**: every non-overlapping occurrence of the query is a hit
 //!   of its own, so a line holding the word twice is two stops for
@@ -214,6 +216,24 @@ pub fn fuzzyRanges(alloc: std.mem.Allocator, text: []const u8, query: []const u8
     return true;
 }
 
+/// The pieces of `ranges` (sorted, into a whole line) that fall inside
+/// bytes `start..start + len` -- one part of the line -- shifted to the
+/// part's own offsets and appended to `out`. A range straddling the edge
+/// is cut at it, and one that misses the part (or only touches its edge)
+/// gives nothing. Returns how many were appended.
+pub fn clipRanges(alloc: std.mem.Allocator, ranges: []const Range, start: usize, len: usize, out: *std.ArrayList(Range)) !usize {
+    const end = start + len;
+    var n: usize = 0;
+    for (ranges) |r| {
+        const s = @max(r.start, start);
+        const e = @min(r.end, end);
+        if (s >= e) continue;
+        try out.append(alloc, .{ .start = s - start, .end = e - start });
+        n += 1;
+    }
+    return n;
+}
+
 /// A piece of one of a line's spans, for drawing it with or without a
 /// highlight: `span`'s text from `start` to `end`.
 pub const Piece = struct {
@@ -261,13 +281,14 @@ pub fn splitSpans(
     }
 }
 
-/// The hit to land on when a search starts or changes: the first one on
-/// a line at or below page row `from_row`, wrapping round to the first
-/// hit. `line_rows` is each searched line's row. Null with no hits.
-pub fn firstFrom(hits: []const Hit, line_rows: []const usize, from_row: usize) ?usize {
-    if (hits.len == 0) return null;
-    for (hits, 0..) |h, i| {
-        if (line_rows[h.line] >= from_row) return i;
+/// The hit to land on when a search starts or changes: the first one at
+/// or below page row `from_row`, wrapping round to the first hit.
+/// `hit_rows` is each hit's row (a paragraph's hit is on the row it
+/// starts on, not the paragraph's first). Null with no hits.
+pub fn firstFrom(hit_rows: []const usize, from_row: usize) ?usize {
+    if (hit_rows.len == 0) return null;
+    for (hit_rows, 0..) |row, i| {
+        if (row >= from_row) return i;
     }
     return 0;
 }

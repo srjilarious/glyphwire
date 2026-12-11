@@ -7772,13 +7772,13 @@ pub fn remoteForwardToNoOneIsUnavailableTest(_: std.Io, alloc: std.mem.Allocator
     } else |err| try testz.expectTrue(err == error.Unavailable);
 }
 
-// ── Theme picker (`zoe/themepicker.zig`) ────────────────────────────────
+// ── Theme picker (`applib/themepicker.zig`) ────────────────────────────────
 
 const themepicker = zoe.themepicker;
 const theme_mod = @import("applib").theme;
 
 pub fn themePickerListsBuiltInsInOrderTest(_: std.Io, alloc: std.mem.Allocator) !void {
-    const list = try themepicker.choices(alloc, &.{}, &.{}, null);
+    const list = try themepicker.choices(alloc, &.{}, &.{}, null, "zoe.conf.lua");
     defer alloc.free(list);
     // The `window` row first, and no `config` row without a config theme.
     try testz.expectEqual(list.len, theme_mod.builtins.len + 1);
@@ -7805,7 +7805,7 @@ pub fn themePickerConfigThemesTakeOverByNameTest(_: std.Io, alloc: std.mem.Alloc
         .{ .name = "mine", .base = "dracula" },
         .{ .name = "zoe-only", .base = "mine" },
     };
-    const list = try themepicker.choices(alloc, &shared, &own, null);
+    const list = try themepicker.choices(alloc, &shared, &own, null, "zoe.conf.lua");
     defer alloc.free(list);
 
     // The `window` row, the built-ins, `mine` and `zoe-only`.
@@ -7842,7 +7842,7 @@ pub fn themePickerWindowAndConfigRowsTest(_: std.Io, alloc: std.mem.Allocator) !
         .{ .name = "window", .base = "nord" },
     };
     const conf_theme = theme_mod.resolve("nord", &.{}).?;
-    const list = try themepicker.choices(alloc, &.{}, &own, conf_theme);
+    const list = try themepicker.choices(alloc, &.{}, &own, conf_theme, "zoe.conf.lua");
     defer alloc.free(list);
 
     try testz.expectEqual(list.len, theme_mod.builtins.len + 2);

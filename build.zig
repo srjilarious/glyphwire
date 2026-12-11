@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.27.0",
+        .version = "0.28.0",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `listcursor` and
         // `keybind` come in on their own rather than through `applib`.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "glyphwire-server",
-        .version = "0.19.0",
+        .version = "0.20.0",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -166,7 +166,7 @@ const apps = [_]App{
     },
     .{
         .name = "gwmd",
-        .version = "0.14.0",
+        .version = "0.15.0",
         .root = "md/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "md_support", "applib" },
         // md.conf.lua.
@@ -537,6 +537,7 @@ pub fn build(b: *std.Build) void {
     shell_support_mod.addImport("themeconf", themeconf_mod);
     read_support_mod.addImport("themeconf", themeconf_mod);
     salacommander_support_mod.addImport("themeconf", themeconf_mod);
+    md_support_mod.addImport("themeconf", themeconf_mod);
     // The programs whose own config can override the host's divider style.
     salacommander_support_mod.addImport("dividerconf", dividerconf_mod);
 

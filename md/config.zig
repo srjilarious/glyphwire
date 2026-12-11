@@ -7,13 +7,17 @@
 //! gwmd runs on its defaults and logs nothing.
 //!
 //! Small on purpose: the text column's width (which `--max-width` still
-//! overrides), how the find bar starts out (case mode, fuzzy), and the two
-//! key tables (see `actions.zig`). The colours are the window's theme.
+//! overrides), how the find bar starts out (case mode, fuzzy), the two
+//! key tables (see `actions.zig`), and a `theme` / `themes` of gwmd's own
+//! (`applib/themeconf.zig`, the shape every program config takes) to draw
+//! in instead of the window's.
 //!
 //! See `md/md.conf.template.lua` for the annotated reference copy.
 
 const std = @import("std");
 const luaconf = @import("luaconf");
+const themeconf = @import("themeconf");
+const themes = @import("glyphwire").theme;
 const actions = @import("actions.zig");
 const search = @import("search.zig");
 
@@ -38,9 +42,26 @@ pub const Config = struct {
     /// `config.keys` and `config.find_keys`, validated, in the arena.
     keys: []const actions.Override = &.{},
     find_keys: []const actions.FindOverride = &.{},
+    /// `config.theme` / `config.themes`: the theme gwmd starts in instead
+    /// of the window's (`ownTheme`), and the ones the picker lists.
+    themes: themeconf.Parsed = .{ .source = conf_name },
+    /// `theme.lua`'s `themes`, which `md.conf.lua` can name too.
+    shared_themes: themeconf.Parsed = .{},
 
     pub fn deinit(self: *Config) void {
         self.arena.deinit();
+    }
+
+    /// `md.conf.lua`'s `theme`, resolved; null when it names none and
+    /// gwmd follows the window's.
+    pub fn ownTheme(self: *Config) ?themes.Theme {
+        return self.themes.resolve(self.arena.allocator(), self.shared_themes);
+    }
+
+    /// A built-in, or one of either config's `themes`, by name.
+    pub fn findTheme(self: *Config, name: []const u8) ?themes.Theme {
+        const all = std.mem.concat(self.arena.allocator(), themes.Custom, &.{ self.shared_themes.customs, self.themes.customs }) catch self.themes.customs;
+        return themes.resolve(name, all);
     }
 };
 
@@ -51,6 +72,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
     // Allocate through `cfg.arena` itself, never a copy of it: an
     // `ArenaAllocator` holds its block list by value (see gmux/config.zig).
     var cfg = Config{ .arena = std.heap.ArenaAllocator.init(gpa) };
+    cfg.shared_themes = themeconf.loadShared(cfg.arena.allocator(), gpa, io, environ);
     const src = conf.read(cfg.arena.allocator(), io, environ) orelse return cfg;
     conf.runLogged(gpa, src, &cfg, apply);
     return cfg;
@@ -69,4 +91,5 @@ fn apply(cfg: *Config, lua: *Lua) void {
     if (conf.boolean(lua, "search_fuzzy")) |v| cfg.search_fuzzy = v;
     cfg.keys = conf.keys(lua, cfg.arena.allocator(), actions.Action);
     cfg.find_keys = conf.keysNamed(lua, cfg.arena.allocator(), "find_keys", actions.FindAction);
+    cfg.themes = themeconf.read(lua, cfg.arena.allocator(), conf_name);
 }

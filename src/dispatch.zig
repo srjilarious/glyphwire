@@ -3413,6 +3413,11 @@ pub const Dispatcher = struct {
     /// by `handleCreateTable` and `handleTableSetStyle`.
     fn resolveTableStyle(alloc: std.mem.Allocator, s: protocol.TableStyle) !core.TableStyle {
         const box_style = try alloc.dupe(u8, s.box_style orelse "box");
+        errdefer alloc.free(box_style);
+        const wire_bgs: []const ?protocol.Color = s.column_header_bg orelse &.{};
+        const column_header_bg = try alloc.alloc(?core.Color, wire_bgs.len);
+        errdefer alloc.free(column_header_bg);
+        for (wire_bgs, column_header_bg) |src, *dst| dst.* = if (src) |c| try colorFromJson(c) else null;
         return .{
             .borders = s.borders,
             .header_separator = s.header_separator,
@@ -3420,6 +3425,7 @@ pub const Dispatcher = struct {
             .alt_row_bg = if (s.alt_row_bg) |c| try colorFromJson(c) else null,
             .header_fg = if (s.header_fg) |c| try colorFromJson(c) else null,
             .header_bg = if (s.header_bg) |c| try colorFromJson(c) else null,
+            .column_header_bg = column_header_bg,
             .row_height = @max(s.row_height, 1),
             .max_icon_px = s.max_icon_px,
         };
@@ -4001,6 +4007,10 @@ pub const Dispatcher = struct {
             };
         }
 
+        const header_bgs = try alloc.alloc(?protocol.Color, table.style.column_header_bg.len);
+        defer alloc.free(header_bgs);
+        for (table.style.column_header_bg, header_bgs) |src, *dst| dst.* = if (src) |c| colorToJson(c) else null;
+
         return try self.respond(alloc, id, protocol.TableStateResult{
             .columns = columns,
             .row_count = table.rows.len,
@@ -4013,6 +4023,7 @@ pub const Dispatcher = struct {
                 .alt_row_bg = if (table.style.alt_row_bg) |c| colorToJson(c) else null,
                 .header_fg = if (table.style.header_fg) |c| colorToJson(c) else null,
                 .header_bg = if (table.style.header_bg) |c| colorToJson(c) else null,
+                .column_header_bg = if (header_bgs.len > 0) header_bgs else null,
                 .row_height = table.style.row_height,
                 .max_icon_px = table.style.max_icon_px,
             },

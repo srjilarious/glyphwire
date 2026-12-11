@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which theme zoe draws in, and changing it: `:theme` and its status,
-//! the `:themes` picker (its rows are `themepicker.zig`'s), following the
+//! the `:themes` picker (its rows are `applib/themepicker.zig`'s), following the
 //! window's theme, and catching every buffer and popup up with a new one
 //! (`themeChanged`).
 //!
@@ -18,7 +18,7 @@ const themes = @import("applib").theme;
 const syntax = @import("applib").syntax;
 const palette_mod = @import("applib").palette;
 const langconf = @import("langconf.zig");
-const themepicker = @import("themepicker.zig");
+const themepicker = @import("applib").themepicker;
 const treepane = @import("treepane.zig");
 const completionui = @import("completionui.zig");
 const pickglue = @import("pickglue.zig");
@@ -132,7 +132,7 @@ pub fn openPicker(self: *Ui) !void {
     const shared: []const themes.Custom = if (self.config) |*cfg| cfg.shared_themes.customs else &.{};
     const own: []const themes.Custom = if (self.config) |*cfg| cfg.themes.customs else &.{};
     const config_theme = if (self.config) |*cfg| cfg.ownTheme() else null;
-    const list = try themepicker.choices(self.alloc, shared, own, config_theme);
+    const list = try themepicker.choices(self.alloc, shared, own, config_theme, langconf.conf_name);
     errdefer self.alloc.free(list);
     try self.theme_picker.popup.open(try themepicker.paletteList(self.alloc, list));
     self.theme_picker.choices = list;

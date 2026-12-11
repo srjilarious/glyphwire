@@ -8,6 +8,7 @@ const testz = @import("testz");
 // and link handling are gathered into the `md_support` module (see
 // build.zig) so they can be exercised here without a window.
 const md = @import("md_support");
+const themepicker = @import("applib").themepicker;
 const Doc = md.Document;
 const Run = md.zmd.Inline.Run;
 const layout = md.layout;
@@ -484,6 +485,7 @@ pub fn mdKeymapDefaultsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(km.lookup(.left, .{ .alt = true }).?, md.actions.Action.historyBack);
     try testz.expectEqual(km.lookup(.g, .{ .shift = true }).?, md.actions.Action.bottom);
     try testz.expectEqual(km.lookup(.tab, .{ .shift = true }).?, md.actions.Action.prevLink);
+    try testz.expectEqual(km.lookup(.t, .{}).?, md.actions.Action.selectTheme);
 }
 
 // ─── Copying ────────────────────────────────────────────────────────────
@@ -681,17 +683,165 @@ pub fn searchSplitSpansTest(_: std.Io, alloc: std.mem.Allocator) !void {
 /// Landing: the first hit at or below a row, else round to the top; and
 /// stepping wraps both ways.
 pub fn searchFirstFromAndStepTest(_: std.Io, _: std.mem.Allocator) !void {
-    const hits = [_]search.Hit{
-        .{ .line = 0, .first = 0, .len = 1 },
-        .{ .line = 2, .first = 1, .len = 1 },
-    };
-    const rows = [_]usize{ 5, 9, 40 };
-    try testz.expectEqual(search.firstFrom(&hits, &rows, 0).?, 0);
-    try testz.expectEqual(search.firstFrom(&hits, &rows, 6).?, 1);
-    try testz.expectEqual(search.firstFrom(&hits, &rows, 41).?, 0);
-    try testz.expectEqual(search.firstFrom(&.{}, &rows, 0), null);
+    const rows = [_]usize{ 5, 40 };
+    try testz.expectEqual(search.firstFrom(&rows, 0).?, 0);
+    try testz.expectEqual(search.firstFrom(&rows, 6).?, 1);
+    try testz.expectEqual(search.firstFrom(&rows, 41).?, 0);
+    try testz.expectEqual(search.firstFrom(&.{}, 0), null);
     try testz.expectEqual(search.step(1, 2, 1), 0);
     try testz.expectEqual(search.step(0, 2, -1), 1);
+}
+
+/// Ranges into a whole line cut to one part of it: shifted to the part's
+/// offsets, cut at its edges, and dropped when they miss it.
+pub fn searchClipRangesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var out: std.ArrayList(search.Range) = .empty;
+    defer out.deinit(alloc);
+    // Part is bytes 10..20. The first range misses, the second straddles
+    // its start, the third is inside, the fourth only touches its end.
+    const ranges = [_]search.Range{
+        .{ .start = 2, .end = 5 },
+        .{ .start = 8, .end = 12 },
+        .{ .start = 14, .end = 16 },
+        .{ .start = 20, .end = 22 },
+    };
+    try testz.expectEqual(try search.clipRanges(alloc, &ranges, 10, 10, &out), 2);
+    try testz.expectEqual(out.items[0].start, 0);
+    try testz.expectEqual(out.items[0].end, 2);
+    try testz.expectEqual(out.items[1].start, 4);
+    try testz.expectEqual(out.items[1].end, 6);
+}
+
+const searchlines = md.searchlines;
+
+/// Builds `src` at `width` and its searchable lines.
+const Searched = struct {
+    doc: Doc,
+    lay: layout.Layout,
+    lines: searchlines.Lines = .{},
+
+    fn init(self: *Searched, alloc: std.mem.Allocator, src: []const u8, width: usize) !void {
+        self.doc = try parse(alloc, src);
+        errdefer self.doc.deinit();
+        self.lay = try layout.layout(alloc, &self.doc, .{
+            .width = width,
+            .cell_w = 8,
+            .cell_h = 16,
+            .images = .{ .ctx = &self.doc, .sizeOf = FakeImages.sizeOf },
+        });
+        self.lines = .{};
+        try self.lines.build(alloc, &self.lay);
+    }
+
+    fn deinit(self: *Searched, alloc: std.mem.Allocator) void {
+        self.lines.deinit(alloc);
+        self.lay.deinit();
+        self.doc.deinit();
+    }
+};
+
+/// A wrapped paragraph is one searchable line, joined the way a copy
+/// joins it, so a phrase word wrap split is found; the hit is cut into
+/// both rendered lines and lands on the row it starts on.
+pub fn searchFindsPhraseAcrossWordWrapTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const para = "one two three four five six seven eight";
+    var s: Searched = undefined;
+    try s.init(alloc, para ++ "\n", 22);
+    defer s.deinit(alloc);
+    try testz.expectEqual(s.lines.lines.items.len, 1);
+    try testz.expectEqualStr(s.lines.texts.items[0], para);
+    const parts = s.lines.partsOf(0);
+    try testz.expectTrue(parts.len >= 2);
+
+    // The last word of the first rendered line and the first of the
+    // second, wherever the wrap fell.
+    const first = s.lines.texts.items[0][parts[0].start..][0..parts[0].len];
+    const second = s.lines.texts.items[0][parts[1].start..][0..parts[1].len];
+    const tail = first[std.mem.lastIndexOfScalar(u8, first, ' ').? + 1 ..];
+    const head = second[0..std.mem.indexOfScalar(u8, second, ' ').?];
+    const query = try std.mem.concat(alloc, u8, &.{ tail, " ", head });
+    defer alloc.free(query);
+
+    var r: search.Results = .{};
+    defer r.deinit(alloc);
+    try r.run(alloc, s.lines.texts.items, query, .{});
+    try testz.expectEqual(r.hits.items.len, 1);
+    try testz.expectEqual(s.lines.partOfHit(&r, r.hits.items[0]).row, parts[0].row);
+
+    var clipped: std.ArrayList(search.Range) = .empty;
+    defer clipped.deinit(alloc);
+    const ranges = r.rangesOf(r.hits.items[0]);
+    try testz.expectEqual(try search.clipRanges(alloc, ranges, parts[0].start, parts[0].len, &clipped), 1);
+    try testz.expectEqual(clipped.items[0].end, parts[0].len);
+    clipped.clearRetainingCapacity();
+    try testz.expectEqual(try search.clipRanges(alloc, ranges, parts[1].start, parts[1].len, &clipped), 1);
+    try testz.expectEqual(clipped.items[0].start, 0);
+    try testz.expectEqual(clipped.items[0].end, head.len);
+
+    // A hit on the second rendered line alone lands on that row.
+    try r.run(alloc, s.lines.texts.items, "eight", .{});
+    var rows: std.ArrayList(usize) = .empty;
+    defer rows.deinit(alloc);
+    try s.lines.hitRows(alloc, &r, &rows);
+    try testz.expectEqual(rows.items[0], parts[parts.len - 1].row);
+}
+
+/// A word too long for the column is split with no space between its
+/// halves, and a quote's bar between wrapped lines is skipped, so both
+/// still search as written.
+pub fn searchJoinsSplitWordsAndSkipsQuoteBarsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var s: Searched = undefined;
+    try s.init(alloc, "abcdefghijklmnopqrstu\n\n> one two three four five six seven\n", 12);
+    defer s.deinit(alloc);
+    try testz.expectEqual(s.lines.lines.items.len, 2);
+    try testz.expectEqualStr(s.lines.texts.items[0], "abcdefghijklmnopqrstu");
+    try testz.expectTrue(s.lines.partsOf(0).len >= 2);
+    try testz.expectEqualStr(s.lines.texts.items[1], "one two three four five six seven");
+    try testz.expectTrue(s.lines.partsOf(1).len >= 2);
+}
+
+/// Table header cells are searched (one line each, keyed as headers on
+/// the header row), alongside the body cells.
+pub fn searchFindsTableHeadersTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var s: Searched = undefined;
+    try s.init(alloc, "| Name | Size |\n|---|---|\n| a | 1 |\n", 40);
+    defer s.deinit(alloc);
+    const t = s.lay.ops[0].table;
+
+    var r: search.Results = .{};
+    defer r.deinit(alloc);
+    try r.run(alloc, s.lines.texts.items, "size", .{});
+    try testz.expectEqual(r.hits.items.len, 1);
+    const part = s.lines.partOfHit(&r, r.hits.items[0]);
+    try testz.expectEqual(part.key.kind, .header);
+    try testz.expectEqual(part.key.c, 1);
+    // Below the top border.
+    try testz.expectEqual(part.row, t.row + 1);
+    try testz.expectTrue(s.lines.partOf(.{ .op = 0, .kind = .header, .c = 0 }) != null);
+    try testz.expectTrue(s.lines.partOf(.{ .op = 0, .kind = .cell, .r = 0, .c = 1 }) != null);
+}
+
+/// A displayed image's alt text is searched and lands on the picture; a
+/// placeholder already shows its alt text, so it is searched as text and
+/// not twice.
+pub fn searchFindsImageAltTextTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var s: Searched = undefined;
+    try s.init(alloc, "![a wide picture](wide.png)\n\n![lost one](missing.png)\n", 52);
+    defer s.deinit(alloc);
+    const im = s.lay.ops[0].image;
+    try testz.expectEqualStr(im.alt, "a wide picture");
+
+    var r: search.Results = .{};
+    defer r.deinit(alloc);
+    try r.run(alloc, s.lines.texts.items, "wide", .{});
+    try testz.expectEqual(r.hits.items.len, 1);
+    const part = s.lines.partOfHit(&r, r.hits.items[0]);
+    try testz.expectEqual(part.key.op, 0);
+    try testz.expectEqual(part.row, im.row);
+
+    try r.run(alloc, s.lines.texts.items, "lost", .{});
+    try testz.expectEqual(r.hits.items.len, 1);
+    try testz.expectEqualStr(s.lines.texts.items[r.hits.items[0].line], "[image: lost one]");
 }
 
 // ─── Find bar ───────────────────────────────────────────────────────────
@@ -799,4 +949,57 @@ pub fn mdConfigBadCaseModeIgnoredTest(_: std.Io, alloc: std.mem.Allocator) !void
     var cfg = try parsedConfig(alloc, "config = { search_case = \"loud\" }");
     defer cfg.deinit();
     try testz.expectEqual(cfg.search_case, .smart);
+}
+
+/// `theme` and `themes` read the way every program config reads them,
+/// and the startup choice follows them: `md.conf.lua`'s theme when it
+/// names one, the window's when it doesn't.
+pub fn mdConfigThemeAndStartupChoiceTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parsedConfig(alloc,
+        \\config = {
+        \\  theme = "paper",
+        \\  themes = { paper = { base = "github-light" } },
+        \\}
+    );
+    defer cfg.deinit();
+    try testz.expectEqualStr(cfg.themes.name.?, "paper");
+    try testz.expectEqualStr(cfg.ownTheme().?.name, "paper");
+    try testz.expectFalse(cfg.ownTheme().?.dark);
+
+    const start = md.theming.resolve(&cfg, null).?;
+    try testz.expectEqual(start.source, .config);
+    try testz.expectEqualStr(start.theme.?.name, "paper");
+
+    // `--theme`: a built-in by name, `window`, or nothing at all.
+    const named = md.theming.resolve(&cfg, "nord").?;
+    try testz.expectEqual(named.source, .named);
+    try testz.expectEqualStr(named.theme.?.name, "nord");
+    const window = md.theming.resolve(&cfg, "window").?;
+    try testz.expectEqual(window.source, .window);
+    try testz.expectTrue(window.theme == null);
+    try testz.expectTrue(md.theming.resolve(&cfg, "no-such-theme") == null);
+
+    // No `theme`: the window's, and `config` falls back to it too.
+    var plain = try parsedConfig(alloc, "config = {}");
+    defer plain.deinit();
+    const follow = md.theming.resolve(&plain, null).?;
+    try testz.expectEqual(follow.source, .window);
+    try testz.expectTrue(follow.theme == null);
+    try testz.expectEqual(md.theming.resolve(&plain, "config").?.source, .window);
+}
+
+/// The shared picker names the program's own config, so gwmd's rows say
+/// `md.conf.lua` where zoe's say `zoe.conf.lua`.
+pub fn mdThemePickerNamesItsConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parsedConfig(alloc,
+        \\config = { theme = "paper", themes = { paper = { base = "nord" } } }
+    );
+    defer cfg.deinit();
+    const list = try themepicker.choices(alloc, cfg.shared_themes.customs, cfg.themes.customs, cfg.ownTheme(), md.config.conf_name);
+    defer alloc.free(list);
+    var buf: [64]u8 = undefined;
+    // `window`, then `config`.
+    try testz.expectEqualStr(themepicker.detail(&buf, &list[1]), "dark, md.conf.lua: paper");
+    const paper = themepicker.indexOf(list, "paper").?;
+    try testz.expectEqualStr(themepicker.detail(&buf, &list[paper]), "dark, md.conf.lua");
 }

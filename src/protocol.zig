@@ -340,7 +340,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.20.0";
+pub const protocol_version = "0.21.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -391,6 +391,10 @@ pub const TableStyle = struct {
     alt_row_bg: ?Color = null,
     header_fg: ?Color = null,
     header_bg: ?Color = null,
+    /// Per-column header backgrounds, by column index: a non-null entry
+    /// replaces `header_bg` for that column's header cell. Shorter than
+    /// the column list (or omitted) leaves the rest on `header_bg`.
+    column_header_bg: ?[]const ?Color = null,
     row_height: usize = 1,
     /// Upper bound in pixels on a body icon's rendered height (see
     /// `core.TableStyle.max_icon_px`). Omitted → the row height alone

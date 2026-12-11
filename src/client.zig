@@ -1355,6 +1355,9 @@ pub const Client = struct {
         alt_row_bg: ?core.Color = null,
         header_fg: ?core.Color = null,
         header_bg: ?core.Color = null,
+        /// Per-column header backgrounds -- see
+        /// `core.TableStyle.column_header_bg`.
+        column_header_bg: []const ?core.Color = &.{},
         row_height: usize = 1,
         /// Upper bound in pixels on a body icon's rendered height -- see
         /// `core.TableStyle.max_icon_px`.
@@ -1429,12 +1432,14 @@ pub const Client = struct {
             };
         }
 
+        const wire_style = try client_ops.tableStyleToJson(self.alloc, style);
+        defer client_ops.freeTableStyle(self.alloc, wire_style);
         var parsed = try self.request(protocol.CreateTableResult, "create_table", .{
             .layer = layer,
             .row = row,
             .col = col,
             .columns = wire_columns,
-            .style = client_ops.tableStyleToJson(style),
+            .style = wire_style,
         });
         defer parsed.deinit();
         return parsed.value.result.handle;

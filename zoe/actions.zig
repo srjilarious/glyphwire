@@ -43,7 +43,7 @@ pub const Action = enum {
     /// (`zoe/extlist.zig`); `:extensions` too.
     listExtensions,
     /// Every theme `:theme` can switch to, in the palette's popup, the
-    /// highlighted one applied as the cursor moves (`zoe/themepicker.zig`);
+    /// highlighted one applied as the cursor moves (`applib/themepicker.zig`);
     /// `:themes` too.
     selectTheme,
     /// Every language the focused buffer could be put in, in the

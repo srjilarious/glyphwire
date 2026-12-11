@@ -7,7 +7,7 @@ re-rasterized fonts, GFM tables as real tables, images inline, code
 blocks on their own background, and links you can follow. It is meant
 for reading READMEs and notes without leaving the window.
 
-This page covers `gwmd` 0.14.0.
+This page covers `gwmd` 0.15.0.
 
 ![gwmd reading docs/protocol.md](../images/gwmd.png)
 
@@ -18,6 +18,7 @@ This page covers `gwmd` 0.14.0.
 | `gwmd README.md` | Open the file |
 | `gwmd -m 80 README.md` | Cap the text column at 80 cells (default 100, or `max_width` in md.conf.lua) however wide the window |
 | `gwmd --dump README.md` | Print the laid-out text and exit, without a window (`-w` sets the width) |
+| `gwmd -t nord README.md` | Draw in a theme of its own instead of `md.conf.lua`'s or the window's (`-t window` follows the window's) |
 
 salacommander opens `.md` files in gwmd by default, and gw-shell can do
 the same from a `gw-ls` listing (an `open_actions` entry for
@@ -36,6 +37,7 @@ the same from a `gw-ls` listing (an `open_actions` entry for
 | `r` | Reload the file |
 | `/`, Ctrl+F | Find in the document |
 | `n`, F3 / Shift+N, Shift+F3 | Next / previous hit of the last search |
+| `t` | Pick a theme |
 | Escape | Drop the link highlight, then the search highlights, else quit |
 | `q` | Quit |
 
@@ -79,8 +81,11 @@ fuzzy.
   letter. A line is one hit however often it matches. Without fuzzy,
   every occurrence is a hit of its own.
 
-Search goes line by line as the page is laid out, so a phrase that word
-wrap split across two lines isn't found as one. After closing the bar,
+A paragraph is searched whole, so a phrase word wrap split across two
+lines is found, and lit on both. Table headers are searched too (the
+whole header cell lights up), and so is the alt text of a picture shown
+inline: landing on it scrolls to the picture and the status line names
+it. After closing the bar,
 `n` and Shift+N keep stepping through the hits, and Escape turns them
 off. Opening the bar again shows the last query selected: type to
 replace it, or press Enter to carry on with it.
@@ -97,27 +102,41 @@ absolute path.
 
 **md.conf.lua** ([template](../../md/md.conf.template.lua)) sets the
 text column's width (`--max-width` still overrides it), how the find bar
-starts out, and rebinds keys by action name: `keys` for reading,
-`find_keys` for the find bar. `false` takes a key away.
+starts out, a theme of gwmd's own, and rebinds keys by action name:
+`keys` for reading, `find_keys` for the find bar. `false` takes a key
+away.
 
 ```lua
 config = {
     max_width = 100,
     search_case = "smart",   -- or "sensitive", "insensitive"
     search_fuzzy = false,
+    theme = "github-light",  -- absent follows the window's
     keys = { ["ctrl+s"] = "find", ["/"] = false },
     find_keys = { ["ctrl+g"] = "findNext" },
 }
 ```
 
+## Themes
+
 gwmd draws in the window's theme (Super+F10 switches it live; the
-screenshot below is Catppuccin Latte), and its fonts and sizes come from
-`host.conf.lua`.
+screenshot below is Catppuccin Latte) unless `md.conf.lua` names a
+`theme`, or `--theme` names one for a single run. Either takes a
+built-in, a `themes` entry from `md.conf.lua` or `theme.lua`, or a theme
+table, the same shapes as every other program's config (see the
+[glyphwire guide](glyphwire.md)).
+
+`t` lists every theme, filtered as you type (`light` or `dark` finds
+those). The first row, `window`, follows the window's theme again, and
+when `md.conf.lua` sets a theme the second, `config`, goes back to it.
+The highlighted theme is shown as the cursor moves; Enter keeps it for
+this run, Escape or a click outside puts back the one from before.
+
+Fonts and sizes come from `host.conf.lua`.
 
 ![gwmd reading the zoe key reference in the Catppuccin Latte theme](../images/gwmd-light.png)
 
 ## Not there yet
 
-- No theme of its own: it always follows the window's.
-- Search doesn't find a phrase that word wrap split across two lines,
-  and doesn't look in table headers or image alt text.
+- A theme picked with `t` lasts for the run; to keep it, set `theme`
+  in `md.conf.lua`.

@@ -444,6 +444,50 @@ pub fn tableSetStyleTogglesAltRowBgTest(io: std.Io, alloc: std.mem.Allocator) !v
     try testz.expectEqual(snapshot.cellAt(2, 0).bg.?.r, 30);
 }
 
+/// `column_header_bg` lights one header cell: the column it names takes
+/// that colour, the others (and the gap between them) keep `header_bg`,
+/// and a later style without it puts the shared colour back.
+pub fn tableColumnHeaderBgLightsOneHeaderCellTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 10, 0);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-table-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+
+    const thread = try std.Thread.spawn(.{}, serveOne, .{ &srv, alloc });
+    defer thread.join();
+
+    var client = try glyphwire.Client.connect(io, alloc, socket_path);
+    defer client.deinit();
+
+    const shared: glyphwire.Color = .{ .r = 10, .g = 10, .b = 10, .a = 255 };
+    const lit: glyphwire.Color = .{ .r = 200, .g = 100, .b = 0, .a = 255 };
+    const table = try client.createTable(null, 0, 0, &.{
+        .{ .name = "Name", .width = 4 },
+        .{ .name = "Size", .width = 4 },
+    }, .{ .borders = false, .header_separator = false, .header_bg = shared, .column_header_bg = &.{ null, lit } });
+    try client.tableSetRows(table, &.{&.{ .{ .display = "a" }, .{ .display = "1" } }});
+
+    {
+        var snapshot = try client.getCells(.{});
+        defer snapshot.deinit();
+        // "Name" at cols 0-3, the gap at 4, "Size" at 5-8.
+        try testz.expectEqual(snapshot.cellAt(0, 0).bg.?.r, 10);
+        try testz.expectEqual(snapshot.cellAt(0, 4).bg.?.r, 10);
+        try testz.expectEqual(snapshot.cellAt(0, 5).bg.?.r, 200);
+        try testz.expectEqual(snapshot.cellAt(0, 8).bg.?.r, 200);
+    }
+
+    try client.tableSetStyle(table, .{ .borders = false, .header_separator = false, .header_bg = shared });
+    var snapshot = try client.getCells(.{});
+    defer snapshot.deinit();
+    try testz.expectEqual(snapshot.cellAt(0, 5).bg.?.r, 10);
+}
+
 /// `destroy_table` blanks whatever the table last painted -- a client
 /// checking `get_cells` afterward should see that region back to a
 /// default, untagged cell, not stale content.
