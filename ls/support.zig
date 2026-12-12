@@ -6,4 +6,4 @@
 
 pub const config = @import("config.zig");
 pub const listargs = @import("listargs.zig");
-pub const gitstatus = @import("gitstatus.zig");
+pub const gitstatus = @import("applib").gitstatus;

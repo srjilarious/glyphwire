@@ -44,6 +44,25 @@
 --     -- "inotify" or "poll" everywhere, or "off" (Ctrl+R only).
 --     dir_watch = "auto",
 --
+--     -- Mark each entry's git state by its name, as gw-ls does:
+--     -- ✖ conflict, ● modified, ✚ staged, » renamed, ? untracked;
+--     -- ignored names are dimmed, and a folder shows the worst state
+--     -- inside it. The marks come in after the listing, from a
+--     -- `git status` run in the background, and follow the repository
+--     -- (a `git add` in a terminal updates them). The
+--     -- toggleGitStatus action (palette: "Toggle Git Status", no key
+--     -- by default) turns them off or on for the session.
+--     git_status = true,
+--
+--     -- Where the mark goes: "column" lines them up at the right edge
+--     -- of the Name column; "after_name" puts each right after its
+--     -- name.
+--     git_mark_position = "column",
+--
+--     -- How long git status may take (100..60000 ms) before it's
+--     -- stopped and that listing goes without marks.
+--     git_timeout_ms = 2000,
+--
 --     -- What an Alt+double-click on a row runs, by its `keys` action
 --     -- name. "openSystem" (the default) hands the entry to xdg-open
 --     -- whatever open_actions says: the desktop's own application for

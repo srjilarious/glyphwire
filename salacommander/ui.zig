@@ -141,6 +141,7 @@ const Columns = paneview.Columns;
 const keybar = @import("keybar.zig");
 const launch = @import("launch.zig");
 const dirwatch = @import("dirwatch.zig");
+const gitmarks = @import("gitmarks.zig");
 const Landing = launch.Landing;
 const fieldview = @import("fieldview.zig");
 const homepath = @import("applib").homepath;
@@ -325,6 +326,9 @@ pub const Ui = struct {
     /// Each side's shown directory followed on disk, so outside changes
     /// show up on their own (`dirwatch.zig`, `followDirs`).
     dirs: dirwatch.Watch,
+    /// The git marks by each side's names (`gitmarks.zig`), run along
+    /// with `dirs` in `followDirs`.
+    git: gitmarks.GitMarks,
     quit: bool = false,
 
     pub const InitOptions = struct {
@@ -505,6 +509,7 @@ pub const Ui = struct {
             .ops = .init(io, alloc, .{ .ctx = listener, .wakeFn = wakeListener }),
             .launcher = .init(alloc, io),
             .dirs = .init(alloc, io, cfg.dir_watch, listener),
+            .git = .init(alloc, io, cfg.git_status, cfg.git_mark_position, cfg.git_timeout_ms),
             .finder = finder,
             .palette = palette,
             .history_popup = history_popup,
@@ -554,6 +559,7 @@ pub const Ui = struct {
         // question only this side can answer -- `deinit` answers it.
         self.ops.deinit();
         self.dirs.deinit();
+        self.git.deinit();
         // Before the context goes: the shell draws on a layer inside it,
         // and closing its control pipe is what tells it to leave.
         self.shell.deinit();
@@ -622,8 +628,11 @@ pub const Ui = struct {
                 launch.poll_ms
             else
                 null;
-            if (self.dirs.nextWakeNs(self.holdDirs())) |at| {
-                const ms: i64 = @intCast(@max(0, @divFloor(at - nowNs(self.io) + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
+            // A running git status wakes it on a short beat to be read.
+            const now = nowNs(self.io);
+            for ([_]?i96{ self.dirs.nextWakeNs(self.holdDirs()), self.git.nextWakeNs(now) }) |next| {
+                const at = next orelse continue;
+                const ms: i64 = @intCast(@max(0, @divFloor(at - now + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
                 wait_ms = if (wait_ms) |w| @min(w, ms) else ms;
             }
             const timeout: std.Io.Timeout = if (wait_ms) |ms|
@@ -976,6 +985,7 @@ pub const Ui = struct {
             .viewLarge => p.view = .large,
             .toggleView => p.view = if (p.view == .small) .large else .small,
             .toggleHidden => p.setShowHidden(!p.show_hidden) catch |err| self.setMessage("reread failed: {t}", .{err}),
+            .toggleGitStatus => self.toggleGitStatus(),
             .refresh => try self.reloadBoth(),
             .operations => try self.toggleOps(),
             .quit => try self.requestQuit(),
@@ -1829,12 +1839,32 @@ pub const Ui = struct {
     /// went away takes its pane up to the nearest one that's still there.
     /// A drag or the rename field holds re-reads back, since both point
     /// into the listing a re-read would replace.
+    ///
+    /// The git marks ride along: their repositories' git directories are
+    /// followed here too (`dirwatch.git_side`), and `git.update` sees any
+    /// re-read this made through `Pane.reads`.
     fn followDirs(self: *Ui) !void {
-        try self.dirs.sync(.{ self.panes[0].path, self.panes[1].path });
-        const due = self.dirs.due(nowNs(self.io), self.holdDirs());
-        for (due, 0..) |d, i| {
-            if (d) try self.followedChange(i);
+        try self.dirs.sync(.{ self.panes[0].path, self.panes[1].path, self.git.watchDir(0), self.git.watchDir(1) });
+        const now = nowNs(self.io);
+        const due = self.dirs.due(now, self.holdDirs());
+        for (0..2) |i| {
+            if (due[i]) try self.followedChange(i);
+            if (due[dirwatch.git_side + i]) self.git.markStale(i);
         }
+        const redraw = self.git.update(now, .{
+            .{ .path = self.panes[0].path, .reads = self.panes[0].reads },
+            .{ .path = self.panes[1].path, .reads = self.panes[1].reads },
+        });
+        for (redraw, 0..) |r, i| {
+            if (r) self.markDirty(i, .full);
+        }
+    }
+
+    /// `toggleGitStatus`: the marks off or on for both sides.
+    fn toggleGitStatus(self: *Ui) void {
+        self.git.setEnabled(!self.git.enabled);
+        self.markAllDirty();
+        self.setMessage("git status {s}", .{if (self.git.enabled) "on" else "off"});
     }
 
     fn holdDirs(self: *const Ui) bool {
@@ -3068,7 +3098,7 @@ pub const Ui = struct {
     fn writeListRow(self: *Ui, b: *Batch, i: usize, row: usize, w: usize, cols: Columns) !void {
         const p = &self.panes[i];
         const y = self.listTop(i) + (row - p.list.top) * p.view.rowHeight();
-        try paneview.writeRow(b, self.pane_layers[i], p, row, y, w, cols, i == self.active);
+        try paneview.writeRow(b, self.pane_layers[i], p, row, y, w, cols, i == self.active, self.git.view(i));
         try paneview.drawRowIcon(b, self.pane_layers[i], p, row, y, cols, self.iconPx(p.view));
     }
 
@@ -3119,7 +3149,8 @@ pub const Ui = struct {
         // Rows: text first, icons last -- a text write clears a cell's
         // foreground icon, and a tall icon spills into the row below.
         const end = @min(p.list.top + visible, p.rowCount());
-        for (p.list.top..end) |row| try paneview.writeRow(&b, layer, p, row, self.listTop(i) + (row - p.list.top) * rh, w, cols, active);
+        const git = self.git.view(i);
+        for (p.list.top..end) |row| try paneview.writeRow(&b, layer, p, row, self.listTop(i) + (row - p.list.top) * rh, w, cols, active, git);
         // The F2 field over its row's name, before the icons for the
         // same reason the rows are.
         if (self.nameEditFor(i)) |e| {
@@ -3172,7 +3203,7 @@ pub const Ui = struct {
     fn setRowColors(self: *Ui, b: *Batch, i: usize, row: usize, cols: Columns) !void {
         const p = &self.panes[i];
         const y = self.listTop(i) + (row - p.list.top) * p.view.rowHeight();
-        try paneview.setRowColors(b, self.pane_layers[i], p, row, y, self.paneWidth(i), cols, i == self.active);
+        try paneview.setRowColors(b, self.pane_layers[i], p, row, y, self.paneWidth(i), cols, i == self.active, self.git.view(i));
     }
 
     /// The bottom bar (`keybar.zig`).

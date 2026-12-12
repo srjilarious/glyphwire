@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.21.1.
+This page covers `salacommander` 0.22.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -45,6 +45,17 @@ pane takes it up to the nearest one still there. On network and FUSE
 mounts (NFS, SMB, sshfs) the pane checks once a second instead, and
 sees files come and go but not change in place; `dir_watch` picks
 another way, or turns it off.
+
+**Git status.** Inside a git repository each name carries the mark gw-ls
+shows: ✖ conflict, ● modified, ✚ staged, » renamed, ? untracked.
+Ignored names are dimmed, and a folder shows the worst state inside it.
+The listing never waits for git: the marks fill in a moment after it,
+and follow the repository, so a `git add` or a commit in a terminal
+updates them. `git_status = false` turns them off, the palette's
+"Toggle Git Status" switches them for the session (bind
+`toggleGitStatus` to a key if you use it often), and
+`git_mark_position` lines them up in a column (the default) or puts
+each right after its name.
 
 ## Moving around
 
@@ -192,6 +203,8 @@ config = {
     show_hidden = false,
     restore_session = true,      -- reopen last run's tabs
     dir_watch = "auto",          -- or "inotify", "poll", "off"
+    git_status = true,           -- git marks by the names
+    git_mark_position = "column", -- or "after_name"
     page_lines = 6,
 
     -- What Enter runs, by extension. {sel} is the file's path.

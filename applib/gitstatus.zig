@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Jeff DeWall
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 
 //! The git state of a listing's entries: ignored names draw dimmed, and
 //! modified / staged / renamed / untracked / conflicted ones get a mark
-//! after the name (see `ls/main.zig`).
+//! by the name (gw-ls, see `ls/main.zig`; salacommander, see
+//! `salacommander/gitmarks.zig`).
 //!
 //! The state comes from `git status --porcelain=v2 -z --ignored=matching`,
 //! one process per listed directory, pathspec-limited to that directory
@@ -14,7 +15,9 @@
 //! The run is time-boxed (`ls.conf.lua` `git_timeout_ms`): gw-ls runs on
 //! every `cd` the shell lists, so a slow repository must cost a missing
 //! decoration, never a slow prompt. Past the deadline git is killed and
-//! that listing draws without marks. A directory that isn't in a working
+//! that listing draws without marks. gw-ls waits for it (`finish`); a
+//! program with a run loop of its own reads it a bit at a time without
+//! blocking (`step`) and draws the marks when they come. A directory that isn't in a working
 //! tree is found by walking up for `.git` first, so outside a repository
 //! no process starts at all.
 //!
@@ -239,6 +242,19 @@ pub const Pending = struct {
     child: std.process.Child,
     /// `prefixOf` the listed directory, owned.
     prefix: []u8,
+    /// The repository's git directory (`GitDirs.git_dir`), owned: where
+    /// `index` and `HEAD` live, for a caller that wants to know when the
+    /// state may have changed without the listing changing (a `git add`
+    /// elsewhere).
+    git_dir: []u8,
+    /// What `step` has read so far.
+    out: std.ArrayList(u8) = .empty,
+
+    fn free(self: *Pending, alloc: std.mem.Allocator) void {
+        alloc.free(self.prefix);
+        alloc.free(self.git_dir);
+        self.out.deinit(alloc);
+    }
 };
 
 /// Starts `git status` in `dir` limited to `pathspecs` (names relative
@@ -266,6 +282,8 @@ pub fn start(io: std.Io, alloc: std.mem.Allocator, dir: []const u8, pathspecs: [
     });
 
     const prefix = try alloc.dupe(u8, prefix_view);
+    errdefer alloc.free(prefix);
+    const git_dir = try alloc.dupe(u8, dirs.git_dir);
     const child = std.process.spawn(io, .{
         .argv = argv,
         .stdin = .ignore,
@@ -273,9 +291,10 @@ pub fn start(io: std.Io, alloc: std.mem.Allocator, dir: []const u8, pathspecs: [
         .stderr = .ignore,
     }) catch {
         alloc.free(prefix);
+        alloc.free(git_dir);
         return null;
     };
-    return .{ .child = child, .prefix = prefix };
+    return .{ .child = child, .prefix = prefix, .git_dir = git_dir };
 }
 
 /// What `statusArgv` builds a command line from.
@@ -464,7 +483,7 @@ fn parseHeader(arena: std.mem.Allocator, line: []const u8) !?Header {
 /// after all, an old git), or on a read error. Always reaps git and
 /// frees `p`.
 pub fn finish(io: std.Io, alloc: std.mem.Allocator, p: *Pending, deadline_ms: i64) ?Marks {
-    defer alloc.free(p.prefix);
+    defer p.free(alloc);
     const output = readUntil(io, alloc, p.child.stdout.?.handle, deadline_ms) orelse {
         p.child.kill(io);
         return null;
@@ -475,9 +494,44 @@ pub fn finish(io: std.Io, alloc: std.mem.Allocator, p: *Pending, deadline_ms: i6
     return parse(alloc, output, p.prefix) catch null;
 }
 
+/// What a `step` found.
+pub const Step = union(enum) {
+    /// git is still writing: `step` again later.
+    running,
+    /// git is done and reaped, and `p` freed: its marks, or null when it
+    /// failed (as `finish`'s null).
+    done: ?Marks,
+};
+
+/// Reads whatever `p`'s git has written so far, without blocking, and
+/// finishes when it reaches end of file. For a run loop that can't wait:
+/// call it each turn while git runs, and `cancel` past its own deadline.
+/// After `.done`, `p` is freed and must not be used again.
+pub fn step(io: std.Io, alloc: std.mem.Allocator, p: *Pending) Step {
+    const fd = p.child.stdout.?.handle;
+    var chunk: [16 * 1024]u8 = undefined;
+    while (true) {
+        var pfd = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+        const ready = std.posix.poll(&pfd, 0) catch return failed(io, alloc, p);
+        if (ready == 0) return .running;
+        const n = std.posix.read(fd, &chunk) catch return failed(io, alloc, p);
+        if (n == 0) break;
+        p.out.appendSlice(alloc, chunk[0..n]) catch return failed(io, alloc, p);
+    }
+    defer p.free(alloc);
+    const term = p.child.wait(io) catch return .{ .done = null };
+    if (!term.success()) return .{ .done = null };
+    return .{ .done = parse(alloc, p.out.items, p.prefix) catch null };
+}
+
+fn failed(io: std.Io, alloc: std.mem.Allocator, p: *Pending) Step {
+    cancel(io, alloc, p);
+    return .{ .done = null };
+}
+
 /// Kills and reaps a `start`ed git without reading it.
 pub fn cancel(io: std.Io, alloc: std.mem.Allocator, p: *Pending) void {
-    alloc.free(p.prefix);
+    p.free(alloc);
     p.child.kill(io);
 }
 

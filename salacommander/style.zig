@@ -53,6 +53,9 @@ pub const fg_exec = role(.exec);
 pub const fg_other = role(.special);
 pub const fg_marked = role(.marked);
 pub const fg_detail = role(.fg_dim);
+/// A git-ignored name (`gitmarks.zig`), as gw-ls dims one.
+pub const fg_ignored = role(.hidden);
+pub const fg_ignored_dir = role(.hidden_dir);
 pub const fg_footer = role(.status_fg);
 pub const fg_bar_key = role(.keybar_key);
 pub const fg_bar_label = role(.keybar_label);

@@ -8,7 +8,7 @@
 //! `tests/ls_tests.zig` can exercise the parse without a running client.
 //!
 //! Right now `ls.conf.lua` carries the on-screen icon sizes and the git
-//! status marks (`ls/gitstatus.zig`); colour
+//! status marks (`applib/gitstatus.zig`); colour
 //! overrides are expected to land here later as a nested `colors = { ... }`
 //! table, which is why it's a Lua script and not a flat key=value file.
 

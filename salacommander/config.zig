@@ -25,6 +25,7 @@ const dividerconf = @import("dividerconf");
 const themeconf = @import("themeconf");
 const shellpanel = @import("applib").shellpanel;
 const WatchMode = @import("applib").inotify.Mode;
+const gitmarks = @import("gitmarks.zig");
 
 pub const conf_name = "salacommander.conf.lua";
 const conf: luaconf.Conf = .{ .prog = "salacommander", .name = conf_name };
@@ -105,6 +106,18 @@ pub const Config = struct {
     /// `"auto"` (the default: inotify, polling on network and FUSE
     /// mounts), `"inotify"`, `"poll"` or `"off"`. See `applib/inotify.zig`.
     dir_watch: WatchMode = .auto,
+    /// `git_status`: mark each entry's git state by its name, as gw-ls
+    /// does (`gitmarks.zig`). Default true; `toggleGitStatus` flips it
+    /// for the session.
+    git_status: bool = true,
+    /// `git_mark_position`: `"column"` (the default) lines the marks up
+    /// at the Name column's right edge; `"after_name"` puts each right
+    /// after its name, the way gw-ls does.
+    git_mark_position: gitmarks.Position = .column,
+    /// `git_timeout_ms`: how long a `git status` may run before it's
+    /// killed and the listing goes without marks. The listing never
+    /// waits for it, so this can be far longer than gw-ls's.
+    git_timeout_ms: u32 = gitmarks.default_timeout_ms,
     /// `alt_double_click`: the action an Alt+double-click on a row runs,
     /// by its `keys` name, after landing the cursor there. `false` makes
     /// it a plain double click. A single Alt+click (or drag) is always
@@ -150,6 +163,12 @@ const float_percent: luaconf.Range(u8) = .{
     .max = shellpanel.max_float_percent,
 };
 
+/// Bounds for `git_timeout_ms`: long enough for git to start, short
+/// enough that a hung one is noticed.
+pub const git_timeout_min: u32 = 100;
+pub const git_timeout_max: u32 = 60_000;
+const git_timeout: luaconf.Range(u32) = .{ .min = git_timeout_min, .max = git_timeout_max };
+
 pub const LoadResult = struct {
     config: Config = .{},
     /// A Lua load/run failure, owned. `config` still holds whatever was
@@ -181,6 +200,9 @@ const Apply = struct {
         if (conf.boolean(lua, "show_hidden")) |v| cfg.show_hidden = v;
         if (conf.boolean(lua, "restore_session")) |v| cfg.restore_session = v;
         if (conf.enumValue(lua, WatchMode, "dir_watch")) |v| cfg.dir_watch = v;
+        if (conf.boolean(lua, "git_status")) |v| cfg.git_status = v;
+        if (conf.enumValue(lua, gitmarks.Position, "git_mark_position")) |v| cfg.git_mark_position = v;
+        if (conf.uint(lua, u32, "git_timeout_ms", git_timeout)) |v| cfg.git_timeout_ms = v;
         if (conf.uint(lua, u32, "large_icon_px", icon_px)) |v| cfg.large_icon_px = v;
         if (conf.uint(lua, u32, "small_icon_px", icon_px)) |v| cfg.small_icon_px = v;
         // 0 is not "a screenful", it is nothing, so the floor is 1 -- the

@@ -211,7 +211,7 @@ const apps = [_]App{
     // with `lua` (salacommander.conf.lua).
     .{
         .name = "salacommander",
-        .version = "0.21.1",
+        .version = "0.22.0",
         .root = "salacommander/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "dividerconf", "applib", "zargunaught", "salacommander_support" },
         .lua = true,
@@ -345,6 +345,8 @@ pub fn build(b: *std.Build) void {
     const ls_support_mod = b.addModule("ls_support", .{
         .root_source_file = b.path("ls/support.zig"),
     });
+    // The git status reader, shared with salacommander.
+    ls_support_mod.addImport("applib", applib_mod);
 
     const grep_support_mod = b.addModule("grep_support", .{
         .root_source_file = b.path("grep/support.zig"),

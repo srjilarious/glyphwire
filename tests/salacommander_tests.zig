@@ -3158,7 +3158,7 @@ pub fn dirWatchStampChangeTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectTrue(!dirwatch.stampChanged(null, null));
 }
 
-fn expectDue(got: [2]bool, left: bool, right: bool) !void {
+fn expectDue(got: [dirwatch.side_count]bool, left: bool, right: bool) !void {
     try testz.expectEqual(got[0], left);
     try testz.expectEqual(got[1], right);
 }
@@ -3183,7 +3183,7 @@ pub fn dirWatchPollNoticesANewFileTest(io: std.Io, alloc: std.mem.Allocator) !vo
 
     var w: dirwatch.Watch = .init(alloc, io, .poll, null);
     defer w.deinit();
-    try w.sync(.{ s.path, other });
+    try w.sync(.{ s.path, other, "", "" });
     try testz.expectEqual(w.sides[0].source, .poll);
 
     const ms = std.time.ns_per_ms;
@@ -3216,7 +3216,7 @@ pub fn dirWatchInotifyNoticesAWriteTest(io: std.Io, alloc: std.mem.Allocator) !v
     var w: dirwatch.Watch = .init(alloc, io, .inotify, null);
     defer w.deinit();
     if (w.inotify == null) return; // out of instances: nothing to test
-    try w.sync(.{ shown, shown });
+    try w.sync(.{ shown, shown, "", "" });
     try testz.expectEqual(w.sides[0].source, .inotify);
 
     const ms = std.time.ns_per_ms;
@@ -3291,4 +3291,130 @@ pub fn paneClimbsOutOfAGoneDirectoryTest(io: std.Io, alloc: std.mem.Allocator) !
     try testz.expectTrue(try p.climbToExisting());
     try testz.expectEqualStr(p.path, a);
     try testz.expectEqualStr(rowName(&p, p.list.selected), "..");
+}
+
+// ─── Git marks ──────────────────────────────────────────────────────────
+
+const gitmarks = sala.gitmarks;
+
+/// `git_status` defaults on, `git_mark_position` to "column" and
+/// `git_timeout_ms` to 2000; each takes its value, an unknown position
+/// keeps the default and a timeout out of range is clamped.
+pub fn configReadsGitStatusTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var def = config.load(alloc, "config = {}");
+    defer def.deinit(alloc);
+    try testz.expectTrue(def.config.git_status);
+    try testz.expectEqual(def.config.git_mark_position, .column);
+    try testz.expectEqual(def.config.git_timeout_ms, gitmarks.default_timeout_ms);
+
+    var set = config.load(alloc, "config = { git_status = false, git_mark_position = \"after_name\", git_timeout_ms = 500 }");
+    defer set.deinit(alloc);
+    try testz.expectFalse(set.config.git_status);
+    try testz.expectEqual(set.config.git_mark_position, .after_name);
+    try testz.expectEqual(set.config.git_timeout_ms, 500);
+
+    var bad = config.load(alloc, "config = { git_mark_position = \"left\", git_timeout_ms = 5 }");
+    defer bad.deinit(alloc);
+    try testz.expectEqual(bad.config.git_mark_position, .column);
+    try testz.expectEqual(bad.config.git_timeout_ms, config.git_timeout_min);
+}
+
+/// "column" puts the mark in the Name column's last cell whatever the
+/// name's length; "after_name" one cell past the name. Either way a
+/// marked name gives up two cells, and an unmarked one none.
+pub fn gitNameLayoutTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [64]u8 = undefined;
+    const col = gitmarks.nameLayout(&buf, "a.txt", .modified, .column, 4, 20);
+    try testz.expectEqualStr(col.text, "a.txt");
+    try testz.expectEqualStr(col.mark.?, "●");
+    try testz.expectEqual(col.mark_col, 4 + 20 - 1);
+
+    const after = gitmarks.nameLayout(&buf, "a.txt", .untracked, .after_name, 4, 20);
+    try testz.expectEqual(after.mark_col, 4 + 5 + 1);
+
+    const plain = gitmarks.nameLayout(&buf, "a-rather-long-name.txt", .none, .column, 4, 10);
+    try testz.expectTrue(plain.mark == null);
+    try testz.expectEqual(glyphwire.stringWidth(plain.text), 10);
+
+    const cut = gitmarks.nameLayout(&buf, "a-rather-long-name.txt", .staged, .after_name, 4, 10);
+    try testz.expectEqual(glyphwire.stringWidth(cut.text), 8);
+    try testz.expectEqual(cut.mark_col, 4 + 8 + 1);
+
+    // Ignored dims the name instead of marking it.
+    try testz.expectTrue(gitmarks.nameLayout(&buf, "build", .ignored, .column, 4, 20).mark == null);
+}
+
+/// Runs git in `dir` with output discarded. False when git can't be run
+/// or fails, so a test can skip on a machine without it.
+fn runGit(io: std.Io, dir: []const u8, args: []const []const u8) bool {
+    var argv: [16][]const u8 = undefined;
+    const fixed = [_][]const u8{ "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null" };
+    @memcpy(argv[0..fixed.len], &fixed);
+    @memcpy(argv[fixed.len..][0..args.len], args);
+    var child = std.process.spawn(io, .{
+        .argv = argv[0 .. fixed.len + args.len],
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return false;
+    const term = child.wait(io) catch return false;
+    return term.success();
+}
+
+/// Turns `update` until no git runs, or about five seconds pass.
+fn settleGit(io: std.Io, g: *gitmarks.GitMarks, shown: [2]gitmarks.Shown) !void {
+    var t: i96 = 0;
+    for (0..500) |_| {
+        _ = g.update(t, shown);
+        if (g.sides[0].run == null and g.sides[1].run == null) return;
+        std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+        t += 10 * std.time.ns_per_ms;
+    }
+    return error.GitDidNotFinish;
+}
+
+/// A real repository: the marks come in without blocking `update`; a
+/// `git add` behind the listing's back moves them once the side is
+/// marked stale, without the listing being read again; turning them off
+/// forgets everything, and back on runs git afresh.
+pub fn gitMarksFollowTheRepositoryTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    // testz's Io has a failing allocator, and spawning needs a real one
+    // (see e2e_tests.zig).
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var s = try Scratch.init(io, alloc, "gitmarks");
+    defer s.deinit();
+    if (!runGit(io, s.path, &.{ "init", "-q" })) return; // no git here
+    try s.file("a.txt", "one\n");
+    try s.file(".gitignore", "build/\n");
+    try s.mkdir("build");
+    try testz.expectTrue(runGit(io, s.path, &.{ "add", "a.txt", ".gitignore" }));
+    try testz.expectTrue(runGit(io, s.path, &.{ "commit", "-q", "-m", "first" }));
+    try s.file("a.txt", "two\n");
+    try s.file("b.txt", "new\n");
+
+    var g: gitmarks.GitMarks = .init(alloc, io, true, .column, 5000);
+    defer g.deinit();
+    const shown: [2]gitmarks.Shown = .{ .{ .path = s.path, .reads = 1 }, .{ .path = s.path, .reads = 1 } };
+    try settleGit(io, &g, shown);
+    try testz.expectEqual(g.view(0).stateOf("a.txt"), .modified);
+    try testz.expectEqual(g.view(0).stateOf("b.txt"), .untracked);
+    try testz.expectEqual(g.view(0).stateOf("build"), .ignored);
+    try testz.expectEqual(g.view(0).stateOf(".gitignore"), .none);
+    try testz.expectTrue(std.mem.endsWith(u8, g.watchDir(0), ".git"));
+
+    try testz.expectTrue(runGit(io, s.path, &.{ "add", "a.txt" }));
+    g.markStale(0);
+    try settleGit(io, &g, shown);
+    try testz.expectEqual(g.view(0).stateOf("a.txt"), .staged);
+    // Side 1 wasn't told, and its listing wasn't read again.
+    try testz.expectEqual(g.view(1).stateOf("a.txt"), .modified);
+
+    g.setEnabled(false);
+    try testz.expectEqual(g.view(0).stateOf("a.txt"), .none);
+    try testz.expectEqualStr(g.watchDir(0), "");
+    g.setEnabled(true);
+    try settleGit(io, &g, shown);
+    try testz.expectEqual(g.view(1).stateOf("a.txt"), .staged);
 }

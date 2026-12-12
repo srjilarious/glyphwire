@@ -351,7 +351,7 @@ const GitRun = struct {
     parent: ?[]const u8,
 };
 
-/// Fills each listing's `git` from `git status` (see `ls/gitstatus.zig`).
+/// Fills each listing's `git` from `git status` (see `applib/gitstatus.zig`).
 /// Every run is started before any is read, so they overlap, and all of
 /// them share one `timeout_ms` budget: a listing whose git misses it is
 /// drawn without marks, the others keep theirs.

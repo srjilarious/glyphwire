@@ -117,6 +117,10 @@ pub const Pane = struct {
     /// whether the pane went anywhere meanwhile, even back to where it
     /// was (Shift+F4's landing, `Ui.Landing`).
     visits: u64 = 0,
+    /// Bumped each time `entries` is read from disk -- a `load`, Back,
+    /// Forward or a `reload` -- so something keyed to the listing (the
+    /// git marks, `gitmarks.zig`) can tell it was read again.
+    reads: u64 = 0,
 
     /// Opens `path` (absolute or relative to the cwd). Fails if it can't
     /// be listed.
@@ -238,6 +242,7 @@ pub const Pane = struct {
         self.list.selected = 0;
         self.list.top = 0;
         self.visits += 1;
+        self.reads += 1;
     }
 
     /// Re-reads the current directory, keeping the cursor on the entry it
@@ -261,6 +266,7 @@ pub const Pane = struct {
         self.marked = marked;
         self.list.selected = if (old_name) |n| self.rowOf(n) orelse old_cursor else old_cursor;
         self.clampCursor();
+        self.reads += 1;
     }
 
     fn readSorted(self: *Pane, path: []const u8) ![]FileEntry {

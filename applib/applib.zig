@@ -86,6 +86,8 @@
 //!   `icons`      file name -> icon name (gw-ls, salacommander, zoe)
 //!   `inotify`    waking a run loop when watched directories change
 //!                (zoe's `file_watch`, gwmd's reload)
+//!   `gitstatus`  the git state of a directory's entries, from a
+//!                time-boxed `git status` (gw-ls, salacommander)
 //!   `openexternal` handing a link or path to `xdg-open`, behind one
 //!                scheme policy (gwmd's links, salacommander's
 //!                Alt+double-click)
@@ -108,6 +110,7 @@ pub const lineedit = @import("lineedit.zig");
 pub const interrupt = @import("interrupt.zig");
 pub const openexternal = @import("openexternal.zig");
 pub const inotify = @import("inotify.zig");
+pub const gitstatus = @import("gitstatus.zig");
 pub const keybind = @import("keybind");
 pub const shellpanel = @import("shellpanel.zig");
 pub const wordsplit = @import("wordsplit.zig");

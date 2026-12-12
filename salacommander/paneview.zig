@@ -21,6 +21,7 @@ const style = @import("style.zig");
 const lsfmt = @import("applib").format;
 const lsentries = @import("applib").entries;
 const gridlayout = @import("applib").gridlayout;
+const gitmarks = @import("gitmarks.zig");
 
 const Pane = pane_mod.Pane;
 const FileEntry = pane_mod.FileEntry;
@@ -164,14 +165,31 @@ pub fn drawRowIcon(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row:
 /// dirty level: the row's text and icon are already on the host and
 /// correct, because nothing but the highlight moved -- a few hundred
 /// bytes against resending the row.
-pub fn setRowColors(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row: usize, y: usize, w: usize, cols: Columns, active_pane: bool) !void {
+pub fn setRowColors(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row: usize, y: usize, w: usize, cols: Columns, active_pane: bool, git: gitmarks.View) !void {
     const rh = p.view.rowHeight();
-    const fg = rowFg(p, row, active_pane);
+    const fg = rowFg(p, row, active_pane, git);
     try b.setBg(.{ .layer = layer, .row = y, .rows = rh, .cols = w, .bg = rowBg(p, row, active_pane) });
     try b.setFg(.{ .layer = layer, .row = y, .rows = rh, .cols = w, .fg = fg.detail });
     if (!fg.name.eql(fg.detail)) {
         try b.setFg(.{ .layer = layer, .row = y, .col = cols.name_col, .rows = 1, .cols = cols.name_w, .fg = fg.name });
     }
+    // The git mark sits inside the name column, so it took the name's
+    // colour just now and needs its own back.
+    var nbuf: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
+    const layout = rowNameLayout(&nbuf, p, row, cols, git);
+    if (layout.mark != null and !fg.mark.eql(fg.name)) {
+        try b.setFg(.{ .layer = layer, .row = y, .col = layout.mark_col, .rows = 1, .cols = 1, .fg = fg.mark });
+    }
+}
+
+/// Row `row`'s name and git mark placed in the Name column
+/// (`gitmarks.nameLayout`), the cut name in `buf`. Shared by `writeRow`
+/// and `setRowColors` so both put the mark in the same cell.
+fn rowNameLayout(buf: []u8, p: *const Pane, row: usize, cols: Columns, git: gitmarks.View) gitmarks.NameLayout {
+    const entry = p.entryAt(row);
+    const name = if (entry) |e| e.name else "..";
+    const state = if (entry) |e| git.stateOf(e.name) else .none;
+    return gitmarks.nameLayout(buf, name, state, git.position, cols.name_col, cols.name_w);
 }
 
 /// The host scrollbar's extent for `p` in a pane `height` rows tall with
@@ -201,35 +219,44 @@ pub fn rowBg(p: *const Pane, row: usize, active_pane: bool) glyphwire.Color {
 /// what reads on a light theme's saturated cursor; a marked row is
 /// all the mark colour. Shared by `writeRow` and `setRowColors` for
 /// the same reason `rowBg` is.
-pub const RowFg = struct { name: glyphwire.Color, detail: glyphwire.Color };
+/// `mark` is the git mark's: its state's colour on an ordinary row, the
+/// row's own on the cursor and marked rows, for the same reason the name
+/// takes it there. Likewise a git-ignored name is dimmed only on an
+/// ordinary row.
+pub const RowFg = struct { name: glyphwire.Color, detail: glyphwire.Color, mark: glyphwire.Color };
 
-pub fn rowFg(p: *const Pane, row: usize, active_pane: bool) RowFg {
+pub fn rowFg(p: *const Pane, row: usize, active_pane: bool, git: gitmarks.View) RowFg {
     if (row == p.list.selected) {
         const c = if (active_pane) style.fg_cursor else style.fg_cursor_inactive;
-        return .{ .name = c, .detail = c };
+        return .{ .name = c, .detail = c, .mark = c };
     }
-    if (p.isMarked(row)) return .{ .name = style.fg_marked, .detail = style.fg_marked };
-    const name = if (p.entryAt(row)) |e| entryColor(e.*) else style.fg_dir;
-    return .{ .name = name, .detail = style.fg_detail };
+    if (p.isMarked(row)) return .{ .name = style.fg_marked, .detail = style.fg_marked, .mark = style.fg_marked };
+    const entry = p.entryAt(row) orelse return .{ .name = style.fg_dir, .detail = style.fg_detail, .mark = style.fg_dir };
+    const state = git.stateOf(entry.name);
+    const name = if (state == .ignored)
+        (if (entry.kind == .directory) style.fg_ignored_dir else style.fg_ignored)
+    else
+        entryColor(entry.*);
+    return .{ .name = name, .detail = style.fg_detail, .mark = gitmarks.markColor(state) };
 }
 
-pub fn writeRow(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row: usize, y: usize, w: usize, cols: Columns, active_pane: bool) !void {
+pub fn writeRow(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row: usize, y: usize, w: usize, cols: Columns, active_pane: bool, git: gitmarks.View) !void {
     const rh = p.view.rowHeight();
     const marked = p.isMarked(row);
     const bg = rowBg(p, row, active_pane);
     try b.clear(.{ .layer = layer, .row = y, .rows = rh, .cols = w, .bg = bg });
 
     const entry = p.entryAt(row);
-    const name = if (entry) |e| e.name else "..";
-    const colors = rowFg(p, row, active_pane);
+    const colors = rowFg(p, row, active_pane, git);
     const fg = colors.name;
     const detail_fg = colors.detail;
 
     if (marked) try b.writeText("*", .{ .layer = layer, .row = y, .col = 0, .fg = detail_fg, .bg = bg });
 
     var nbuf: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
-    const name_text = gridlayout.truncateToCols(&nbuf, name, cols.name_w);
-    try b.writeText(name_text, .{ .layer = layer, .row = y, .col = cols.name_col, .fg = fg, .bg = bg });
+    const layout = rowNameLayout(&nbuf, p, row, cols, git);
+    try b.writeText(layout.text, .{ .layer = layer, .row = y, .col = cols.name_col, .fg = fg, .bg = bg });
+    if (layout.mark) |m| try b.writeText(m, .{ .layer = layer, .row = y, .col = layout.mark_col, .fg = colors.mark, .bg = bg });
 
     if (cols.size_col) |c| {
         var sbuf: [24]u8 = undefined;

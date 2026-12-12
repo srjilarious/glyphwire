@@ -156,6 +156,10 @@ pub const Action = enum {
     viewLarge,
     toggleView,
     toggleHidden,
+    /// Turn the git marks by the names (`gitmarks.zig`) off or on, in
+    /// both panes, for the rest of the session. `git_status` in the
+    /// config is where a session starts. No key by default.
+    toggleGitStatus,
     refresh,
     quit,
 };
@@ -310,6 +314,7 @@ pub fn barLabel(action: Action) []const u8 {
         .refresh => "Reread",
         .quit => "Quit",
         .toggleHidden => "Hidden",
+        .toggleGitStatus => "Git",
         else => @tagName(action),
     };
 }
@@ -385,6 +390,7 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
         .viewSmall => "Compact View (One Row per Entry)",
         .viewLarge => "Detailed View (Two Rows per Entry)",
         .toggleHidden => "Toggle Hidden Files",
+        .toggleGitStatus => "Toggle Git Status",
         else => null,
     };
 }

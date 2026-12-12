@@ -30,6 +30,13 @@
 //!
 //! The re-read itself, and what happens when the directory is gone, are
 //! the caller's (`Ui.followDirs`): this only says *when*.
+//!
+//! Besides the two listings it follows each side's git directory, for
+//! the git marks (`gitmarks.zig`): sides `git_side + i` are side `i`'s
+//! repository, where `index` and `HEAD` are replaced by rename on every
+//! `git add` and commit. The same sources, settle and gap apply, so a
+//! long rebase re-runs `git status` at most every `min_gap_ms`. An empty
+//! path (no repository, marks off) follows nothing.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
@@ -80,7 +87,12 @@ pub fn dueAt(pending_ns: i96, last_reload_ns: ?i96) i96 {
     return @max(settled, last + min_gap_ms * ns_per_ms);
 }
 
-/// One side's shown directory and how it's being followed.
+/// The listings are sides 0 and 1; side `i`'s git directory is
+/// `git_side + i`.
+pub const git_side = 2;
+pub const side_count = 4;
+
+/// One followed directory and how it's being followed.
 pub const Side = struct {
     /// The directory `source` was picked for. Owned; empty before the
     /// first `sync`.
@@ -101,7 +113,7 @@ pub const Watch = struct {
     inotify: ?*inotify_mod.Watcher = null,
     /// Why the watcher didn't start, for the bar to say once.
     start_error: ?anyerror = null,
-    sides: [2]Side = .{ .{}, .{} },
+    sides: [side_count]Side = @splat(.{}),
     /// When the `.poll` sides are next stat'ed.
     next_poll_ns: i96 = 0,
 
@@ -124,18 +136,22 @@ pub const Watch = struct {
         for (&self.sides) |*s| self.alloc.free(s.path);
     }
 
-    /// Points the sides at the directories now shown. Run every loop
-    /// turn, which costs a compare per side when nothing moved -- cheaper
-    /// than hooking every place a pane changes directory or tab. A side
-    /// whose directory changed picks its source again, starts a fresh
-    /// stamp and drops a pending re-read meant for the old one.
-    pub fn sync(self: *Watch, paths: [2][]const u8) !void {
+    /// Points the sides at the directories now shown, and the git
+    /// directories behind them (empty for none). Run every loop turn,
+    /// which costs a compare per side when nothing moved -- cheaper than
+    /// hooking every place a pane changes directory or tab. A side whose
+    /// directory changed picks its source again, starts a fresh stamp and
+    /// drops a pending re-read meant for the old one.
+    pub fn sync(self: *Watch, paths: [side_count][]const u8) !void {
         for (&self.sides, paths) |*s, path| {
             if (std.mem.eql(u8, s.path, path)) continue;
             const copy = try self.alloc.dupe(u8, path);
             self.alloc.free(s.path);
             s.path = copy;
-            s.source = inotify_mod.sourceFor(self.mode, inotify_mod.isRemote(path), self.inotify != null);
+            s.source = if (path.len == 0)
+                .off
+            else
+                inotify_mod.sourceFor(self.mode, inotify_mod.isRemote(path), self.inotify != null);
             s.stamp = if (s.source == .poll) self.stampOf(path) else null;
             s.pending_ns = null;
         }
@@ -152,9 +168,9 @@ pub const Watch = struct {
     /// (`markReloaded`), so the caller must re-read it. `hold` (a drag or
     /// a rename field over the listing) notes changes but reports none,
     /// leaving them pending for a later call.
-    pub fn due(self: *Watch, now_ns: i96, hold: bool) [2]bool {
+    pub fn due(self: *Watch, now_ns: i96, hold: bool) [side_count]bool {
         self.collect(now_ns);
-        var out: [2]bool = .{ false, false };
+        var out: [side_count]bool = @splat(false);
         if (hold) return out;
         for (&self.sides, &out) |*s, *o| {
             const pending = s.pending_ns orelse continue;
