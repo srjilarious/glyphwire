@@ -53,7 +53,7 @@ pub const font_size_step: f32 = 2.0;
 // Root layer scrollback depth in rows, passed to `Context.init`.
 // `host.conf.lua`'s `scrollback_rows` overrides this at startup,
 // clamped to `[0, scrollback_rows_max]`. `var`, not `const`, for that.
-pub const scrollback_rows_default = 1000;
+pub const scrollback_rows_default = 2000;
 pub const scrollback_rows_max = 100_000;
 pub var scrollback_rows: usize = scrollback_rows_default;
 
@@ -90,11 +90,12 @@ pub fn bundledFontRelPath(value: []const u8, default_rel_path: []const u8) ?[]co
 }
 
 /// The four caret shapes `host.conf.lua`'s `cursor_shape` can select.
-/// `line` (a vertical bar at the cell's left edge) is the default and the
-/// original behavior; the rest fill, outline, or underline the cell.
+/// `underline` is the default: it marks the cell without hiding the
+/// character on it. `line` is a vertical bar at the cell's left edge;
+/// `block` and `box` fill or outline the cell.
 pub const CursorShape = enum { line, block, box, underline };
 
-pub const cursor_shape_default: CursorShape = .line;
+pub const cursor_shape_default: CursorShape = .underline;
 
 /// The shape the caret is actually drawn in, given what `host.conf.lua`
 /// configured, what the visible context's client asked for with
@@ -204,12 +205,14 @@ pub const Chord = struct {
     }
 };
 
-/// Super+F12: a chord no program binds (Ctrl+Z stays free for undo, and
-/// the Super modifier is otherwise unused inside the window).
-pub const context_switcher_default: Chord = .{ .key = .F12, .super = true };
+/// Super+Tab: the chord desktops use to switch between windows, so it
+/// reads as "switch" without being learned, and no program inside the
+/// window binds Super. A desktop that keeps Super+Tab for itself never
+/// passes it on; `context_switcher_key` picks another then.
+pub const context_switcher_default: Chord = .{ .key = .tab, .super = true };
 
-/// Super+F10, the theme switcher's: next to the context switcher's, for
-/// the same reason.
+/// Super+F10, the theme switcher's: Super keeps it clear of every
+/// program's keys, as with the context switcher's.
 pub const theme_switcher_default: Chord = .{ .key = .F10, .super = true };
 
 /// Super+F11, fullscreen's. Not plain F11 as in browsers: the host takes
@@ -234,6 +237,20 @@ pub fn parseChord(text: []const u8) ?Chord {
         .super = parsed.mods.super,
     };
 }
+
+/// `window_close`: what a window's close button does when there are
+/// panes in it.
+pub const WindowClose = enum {
+    /// Ask whether to move its panes into another window or close them
+    /// (`windows.ClosePrompt`). The last window, with nowhere to move
+    /// them, asks y/n as `confirm` does.
+    ask,
+    /// Ask y/n only when something is running in its panes beyond an
+    /// idle shell; otherwise close at once.
+    confirm,
+    /// Close at once, stopping the programs in its panes.
+    close,
+};
 
 /// Everything `config_load.loadConfig` resolves from `host.conf.lua`.
 pub const HostConfig = struct {
@@ -285,11 +302,12 @@ pub const HostConfig = struct {
     /// preset, with any `pane_divider_chars` glyphs laid over it. Glyph
     /// strings are `arena`-owned when set from `host.conf.lua`.
     pane_divider: dividers.Style = dividers.default_style,
-    /// `pane_divider_style = "line"`: the bands between panes are drawn
-    /// as thin pixel lines (`host/pane_lines.zig`) instead of glyphs.
-    /// Host-only: `pane_divider` stays `single` for the bands inside a
-    /// program's split tree.
-    pane_divider_line: bool = false,
+    /// `pane_divider_style = "line"`, the default: the bands between
+    /// panes are drawn as thin pixel lines (`host/pane_lines.zig`)
+    /// instead of glyphs. Host-only: `pane_divider` stays `single` for
+    /// the bands inside a program's split tree. Naming a glyph preset
+    /// (`"single"`, `"heavy"`, ...) turns it off.
+    pane_divider_line: bool = true,
     /// `pane_divider_line_px`: how thick those lines are, clamped to
     /// `[pane_lines.line_px_min, pane_lines.line_px_max]`.
     pane_divider_line_px: f32 = pane_lines.line_px_default,
@@ -308,10 +326,15 @@ pub const HostConfig = struct {
     pane_dim: pane_dim.Config = .{},
     /// `default_program`: the argv the root pane's gw-shell execs into
     /// (`gmux`, `{ "zoe", "notes.md" }`) when the command line forwards
-    /// none. Empty -- the default -- is gw-shell's own interactive
-    /// prompt. Like a forwarded command, the window closes when it exits.
-    /// `arena`-owned when set from `host.conf.lua`.
-    default_program: []const [:0]const u8 = &.{},
+    /// none. `gmux` by default, so a window opens with panes ready to
+    /// split; `default_program = false` (or `{}`) leaves it empty, which
+    /// is gw-shell's own interactive prompt. Like a forwarded command,
+    /// the window closes when it exits. `arena`-owned when set from
+    /// `host.conf.lua`.
+    default_program: []const [:0]const u8 = &.{"gmux"},
+    /// `window_close`: what closing a window does with its panes, the
+    /// same for every window, the main one included.
+    window_close: WindowClose = .ask,
     /// How far one wheel tick scrolls: `wheel_lines` plain, and
     /// `alt_wheel_lines` with Alt held, for a long jump without reaching
     /// for the scrollbar.

@@ -17,29 +17,30 @@ This page covers `glyphwire` 0.34.1.
 
 | Command | What it does |
 |---|---|
-| `glyphwire` | A window running `gw-shell` |
+| `glyphwire` | A window running [gmux](gmux.md), with `gw-shell` in its first pane |
 | `glyphwire zoe notes.md` | A window running that program instead; it closes when the program exits |
 | `glyphwire --ssh host` | A shell on `host`, with every remote glyphwire program drawing in this window (see [gw-agent](tools.md#gw-agent)) |
 | `glyphwire --grid-cols 160 --grid-rows 45` | A different starting size |
 
 ### Starting in gmux (or anything else)
 
-`default_program` in `host.conf.lua` names what every new window runs
-instead of the bare shell prompt. The most useful setting is gmux:
-
-```lua
-config = { default_program = "gmux" }
-```
-
-The window then opens straight into [gmux](gmux.md), which starts its own
-`gw-shell` in the first pane. You get the same prompt you would have had,
-but with pane management available from the first keystroke: Ctrl+B %
-splits right, Ctrl+B " splits below, and Ctrl+B P lists everything else.
-Nothing has to be launched by hand first.
+`default_program` in `host.conf.lua` names what every new window runs.
+It is gmux unless you say otherwise, so the window opens straight into
+[gmux](gmux.md), which starts its own `gw-shell` in the first pane. You
+get a shell prompt with pane management available from the first
+keystroke: Ctrl+B % splits right, Ctrl+B " splits below, and Ctrl+B P
+lists everything else.
 
 It takes a program name or an argv list (`{ "zoe", "notes.md" }`), and
-the window closes when that program exits. A command on the command line
-(`glyphwire zoe`) wins over it, and `--ssh` ignores it.
+the window closes when that program exits. `false` gives you the bare
+shell prompt instead:
+
+```lua
+config = { default_program = false }
+```
+
+A command on the command line (`glyphwire zoe`) wins over it, and `--ssh`
+ignores it.
 
 ## Contexts and the context switcher
 
@@ -48,18 +49,20 @@ version of a terminal's alternate screen. When you start zoe from the
 shell, zoe opens a context of its own over the shell's; quit it and the
 shell's scrollback is exactly as you left it.
 
-**Super+F12** opens the context switcher: a list of the programs the
+**Super+Tab** opens the context switcher: a list of the programs the
 focused pane is holding, most recent first. It opens with the *second*
-row selected, so Super+F12 then Enter flips between the two most recent
-programs, like Alt+Tab.
+row selected, so Super+Tab then Enter flips between the two most recent
+programs, like Alt+Tab. Pressing Super+Tab again while it is open moves
+down the list, and Super+Shift+Tab moves up.
 
 | Key | In the switcher |
 |---|---|
 | Up / Down, `j` / `k` | Move (held keys repeat) |
-| `1`..`9`, then `a`..`z` | Jump straight to that row (letters skip `h`, `j`, `k`, `n` and `v`) |
+| `1`..`9`, then `a`..`z` | Jump straight to that row (letters skip `h`, `j`, `k`, `n`, `v` and `x`) |
 | Enter | Switch to it |
 | `n`, or the `+ new shell` row | A fresh shell in a context of its own |
 | `v` / `h` | Split the selected program out into a pane of its own, to the right (`v`) or below (`h`). Only with a window manager running ([gmux](gmux.md)) |
+| `x` | Kill the selected program: a hangup first, so it can clean up (zoe keeps its backups), then a forced kill if it is still there two seconds later. Killing a pane's last program closes the pane, and a window's last pane closes the window |
 | Escape | Close |
 
 Switching away from a program leaves it running. The shell's `jobs` and
@@ -157,6 +160,21 @@ process the kernel picks, not the whole window, and
   SIGTERM is killed after 5 seconds.
 - `pane_scopes = false` turns all of this off.
 
+### Closing windows
+
+With gmux you can have several windows (Ctrl+B ! breaks a pane out into
+one). A window's close button does what `window_close` says, the same
+for every window:
+
+| `window_close` | Closing a window |
+|---|---|
+| `"ask"` (default) | Asks: **`m`** moves its panes into another window, **`c`** closes them and stops their programs, Escape keeps it open. The last window, with nowhere to move them, asks y/n instead, and only when something is running |
+| `"confirm"` | Asks y/n only when something more than an idle shell is running in its panes (a program, or a shell with a command still going); otherwise closes at once |
+| `"close"` | Closes at once |
+
+Closing the main window doesn't take the others with it: the next window
+becomes the main one, staying where it is. Closing the last window quits.
+
 ## host.conf.lua
 
 Template: [`host/host.conf.template.lua`](../../host/host.conf.template.lua).
@@ -179,11 +197,14 @@ config = {
     wheel_lines = 5,
     alt_wheel_lines = "0.8 pages",
 
-    -- Start every window in gmux instead of the shell.
+    -- What every window runs: gmux by default; false for the bare shell.
     default_program = "gmux",
 
+    -- What a window's close button does with its panes.
+    window_close = "ask",           -- "confirm", "close"
+
     -- The two switchers' chords; false turns one off.
-    context_switcher_key = "super+f12",
+    context_switcher_key = "super+tab",
     theme_switcher_key = "super+f10",
 
     -- Fullscreen toggle, and whether to start fullscreen.
@@ -191,7 +212,7 @@ config = {
     fullscreen = false,
 
     -- How pane dividers look, and the focused pane's highlight.
-    pane_divider_style = "single",  -- "heavy", "double", "block", "line"
+    pane_divider_style = "line",    -- "single", "heavy", "double", "block"
     pane_focus_highlight = "pulse", -- "solid", "none"
 
     icon_theme = "oxygen",          -- "material", "papirus"
@@ -206,21 +227,22 @@ Every option, grouped:
 | `font_fallback` | bundled JetBrains Mono | Fonts tried for characters the primary lacks; one or a list |
 | `font_emoji` | `true` | Colour emoji from a colour emoji font |
 | `font_size` | `20.0` | Starting cell size in pixels (Ctrl+0 returns to it) |
-| `cursor_shape`, `cursor_blink`, `cursor_blink_ms` | `"line"`, `true`, `530` | The caret |
+| `cursor_shape`, `cursor_blink`, `cursor_blink_ms` | `"underline"`, `true`, `530` | The caret: `"line"`, `"block"`, `"box"` or `"underline"` |
 | `key_repeat_delay_ms`, `key_repeat_interval_ms` | `500`, `40` | Held-key repeat; programs like zoe ask for their own while focused |
-| `context_switcher_key`, `theme_switcher_key` | `"super+f12"`, `"super+f10"` | The switchers' chords; `false` turns one off |
+| `context_switcher_key`, `theme_switcher_key` | `"super+tab"`, `"super+f10"` | The switchers' chords; `false` turns one off |
 | `fullscreen_key` | `"super+f11"` | Toggles the window between fullscreen and windowed; `false` turns it off |
 | `fullscreen` | `false` | Open the window fullscreen |
-| `pane_divider_style`, `pane_divider_chars` | `"single"` | How lines between panes are drawn: `"single"`, `"heavy"`, `"double"`, `"block"`, or your own glyphs. `"line"` draws thin pixel lines instead of glyphs (pane bands only; bands inside programs use `"single"`) |
-| `pane_divider_line_px` | `1` | Thickness of `"line"` dividers in pixels (1 to 8) |
-| `pane_focus_highlight`, `pane_focus_color`, `pane_focus_pulse_color`, `pane_focus_pulse_seconds` | `"pulse"` | The focused pane's highlight on its dividers: `"none"`, `"solid"` or `"pulse"` |
-| `pane_focus_glow`, `pane_focus_glow_px`, `pane_focus_glow_alpha` | `"none"`, `6`, `0.55` | A soft glow in the highlight colour along the focused pane's divider sides: starting against the line and fading `"outward"` (away from the pane) or `"inward"` (over the pane's edge), with its reach in pixels (1 to 128) and its opacity against the line (0.05 to 1) |
+| `pane_divider_style`, `pane_divider_chars` | `"line"` | How lines between panes are drawn. `"line"` draws thin pixel lines (pane bands only; bands inside programs use `"single"`); `"single"`, `"heavy"`, `"double"`, `"block"` or your own glyphs draw box-drawing characters instead |
+| `pane_divider_line_px` | `2` | Thickness of `"line"` dividers in pixels (1 to 8) |
+| `pane_focus_highlight`, `pane_focus_color`, `pane_focus_pulse_color`, `pane_focus_pulse_seconds` | `"pulse"`, `#006600`, `#228822`, `2` | The focused pane's highlight on its dividers: `"none"`, `"solid"` or `"pulse"`. The colours come from the theme's `pane_focus` and `pane_focus_pulse` roles, a green pair in every built-in theme |
+| `pane_focus_glow`, `pane_focus_glow_px`, `pane_focus_glow_alpha` | `"inward"`, `9`, `0.55` | A soft glow in the highlight colour along the focused pane's divider sides: starting against the line and fading `"outward"` (away from the pane) or `"inward"` (over the pane's edge), with its reach in pixels (1 to 128) and its opacity against the line (0.05 to 1) |
 | `pane_dim_inactive`, `pane_dim_unfocused_window`, `pane_dim_percent`, `pane_dim_toward` | `true`, `true`, `20`, `"background"` | Fade panes toward their theme's background (or `"black"`) by this percent (0 to 90): every pane but the focused one, and/or every pane while the window doesn't have the keyboard. Both `false` (or `0`) turns dimming off |
 | `drop_target_opacity` | `0.25` | How strongly a drag's drop target is washed |
 | `grid_cols`, `grid_rows` | `120`, `50` | Starting size in cells |
-| `scrollback_rows` | `1000` | The shell's scrollback depth |
+| `scrollback_rows` | `2000` | The shell's scrollback depth |
 | `wheel_lines`, `alt_wheel_lines` | `3`, `"page"` | One wheel tick, and one with Alt held: lines, or `"page"` / `"0.5 page"` |
-| `default_program` | unset (the shell) | What a new window runs, e.g. `"gmux"`; see [above](#starting-in-gmux-or-anything-else) |
+| `default_program` | `"gmux"` | What a new window runs; `false` for the bare shell. See [above](#starting-in-gmux-or-anything-else) |
+| `window_close` | `"ask"` | What a window's close button does when it has panes, the same for every window: `"ask"` offers to move them to another window or close them, `"confirm"` asks y/n only when something more than an idle shell is running, `"close"` closes at once. See [Closing windows](#closing-windows) |
 | `pane_scopes` | `true` | Run each pane's program in its own systemd user scope; see [above](#panes-memory-and-closing) |
 | `remote_clipboard_read` | `true` | Let programs in a remote session (`gwssh`, `glyphwire --ssh`) read this machine's clipboard; see [gw-shell's Remote shells](gw-shell.md#remote-shells) |
 | `max_image_side`, `max_image_pixels` | `16384`, `67108864` | The largest image a program may send (a side, and in all); a larger one gets an error rather than being decoded. At most `32768` and `268435456` |
@@ -234,7 +256,7 @@ replaces it.
 
 ## Not there yet
 
-- Some desktops grab Super chords for themselves. If Super+F12,
+- Some desktops grab Super chords for themselves. If Super+Tab,
   Super+F10 or Super+F11 never arrives, move them with
   `context_switcher_key`, `theme_switcher_key` and `fullscreen_key`.
 - Release binaries need glibc 2.39 or newer and working OpenGL.

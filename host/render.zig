@@ -2042,8 +2042,9 @@ pub const Renderer = struct {
         // Over everything a program drew, dividers and scrollbar included:
         // it is a modal the host owns.
         overlays.drawListDialog(self, eng);
-        // The rest is the main window's alone.
-        if (self.app.view.id != app_mod.Engine.primary_window) return;
+        // The rest is the main window's alone: whichever shows the root
+        // tree, which is not always the first window.
+        if (self.app.view.tree != glyphwire.root_tree_handle) return;
 
         // While the window closes, over the dialog too: nothing else
         // takes input any more.

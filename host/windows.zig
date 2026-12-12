@@ -103,8 +103,17 @@ pub fn syncTrees(app: *App, eng: *Engine) void {
     while (i > 0) {
         i -= 1;
         const v = app.views.items[i];
-        if (v.id == Engine.primary_window) continue;
+        if (v.tree == glyphwire.root_tree_handle or v.tree == no_tree) continue;
         if (contains(trees, v.tree)) continue;
+        // The main window was closed, and the window manager emptied this
+        // tree into the root one (its panes moved, or the main window's
+        // went and these took their place): this window becomes the main
+        // one where it stands, rather than closing.
+        if (app.main_handoff) {
+            app.main_handoff = false;
+            takeOverMain(app, eng, v);
+            continue;
+        }
         closeView(app, eng, i);
     }
     for (trees, 0..) |t, n| {
@@ -113,6 +122,43 @@ pub fn syncTrees(app: *App, eng: *Engine) void {
             std.log.err("glyphwire-host: opening a window for pane tree {d} failed: {t}", .{ t, err });
         };
     }
+}
+
+/// The tree of a view that shows none: the first window, hidden once
+/// another took over as main (it owns the GL context, so it can't close).
+pub const no_tree: glyphwire.TreeHandle = @enumFromInt(std.math.maxInt(u32));
+
+/// `v`'s window shows the root tree from now on, in place of the window
+/// that did. That one goes: closed, or hidden if it is the first window.
+/// The root tree is resized to `v`'s grid, which the window sizing would
+/// otherwise see as already committed.
+fn takeOverMain(app: *App, eng: *Engine, v: *View) void {
+    if (viewFor(app, glyphwire.root_tree_handle)) |old| {
+        if (app.close_prompt.tree == old.tree) app.close_prompt.dismiss();
+        if (old.id == Engine.primary_window) {
+            eng.hideWindow(old.id);
+            old.tree = no_tree;
+            old.panes.deinit();
+            old.panes = .{ .app = app, .tree = no_tree };
+        } else {
+            for (app.views.items, 0..) |x, n| {
+                if (x == old) {
+                    closeView(app, eng, n);
+                    break;
+                }
+            }
+        }
+    }
+    std.log.info("glyphwire-host: pane tree {d}'s window is the main window now", .{v.tree});
+    if (app.close_prompt.tree == v.tree) app.close_prompt.dismiss();
+    v.tree = glyphwire.root_tree_handle;
+    v.panes.deinit();
+    v.panes = .{ .app = app, .tree = glyphwire.root_tree_handle };
+    v.redraw_prev = null;
+    app.server.reportTreeResize(app.alloc, glyphwire.root_tree_handle, v.grid.cols, v.grid.rows) catch |err| {
+        std.log.err("glyphwire-host: resizing the root tree for its new window failed: {t}", .{err});
+    };
+    app.invalidate();
 }
 
 fn contains(trees: []const glyphwire.TreeHandle, tree: glyphwire.TreeHandle) bool {
@@ -240,59 +286,157 @@ pub fn titlePane(app: *App) ?glyphwire.PaneHandle {
     return v.last_focused;
 }
 
-/// The question a tree's window asks when its close button is pressed:
-/// move its panes into the main window, or close them. Shown in that
-/// window, in the look and keys of the other host dialogs. One at a time;
-/// a second close request replaces the first.
+/// A window's close button was pressed: does what `host.conf.lua`'s
+/// `window_close` says (`config.WindowClose`), for every window alike.
+///
+/// The main window (the root tree's) can't go the way another one does,
+/// as the root tree can't: its panes close, or merge, and the next window
+/// takes over as main where it stands (`syncTrees` rebinds it). The last
+/// window closing quits the host.
+pub fn closeRequested(app: *App, eng: *Engine, v: *View) void {
+    const last = visibleCount(app, eng) <= 1;
+    switch (app.window_close) {
+        .close => closeNow(app, eng, v.tree, false),
+        .confirm => if (windowBusy(app, v.tree)) app.close_prompt.ask(v, .confirm) else closeNow(app, eng, v.tree, false),
+        .ask => if (!last)
+            app.close_prompt.ask(v, .move_or_close)
+        else if (windowBusy(app, v.tree))
+            app.close_prompt.ask(v, .confirm)
+        else
+            closeNow(app, eng, v.tree, false),
+    }
+}
+
+/// Closes the window showing `tree` now: with `merge` its panes move to
+/// another window, else they close and their programs stop. The last
+/// window quits the host instead.
+pub fn closeNow(app: *App, eng: *Engine, tree: glyphwire.TreeHandle, merge: bool) void {
+    if (visibleCount(app, eng) <= 1) {
+        app.quit_requested = true;
+        return;
+    }
+    if (tree == glyphwire.root_tree_handle) app.main_handoff = true;
+    app.server.requestTreeClose(app.alloc, tree, merge) catch |err| {
+        std.log.err("glyphwire-host: asking the window manager to close pane tree {d} failed: {t}", .{ tree, err });
+        app.main_handoff = false;
+    };
+}
+
+/// Windows on screen: every view but a hidden first window's.
+fn visibleCount(app: *App, eng: *Engine) usize {
+    var n: usize = 0;
+    for (app.views.items) |v| {
+        if (!eng.windowHidden(v.id)) n += 1;
+    }
+    return n;
+}
+
+/// Whether closing `tree`'s window would stop something more than idle
+/// shells: a program on any of its panes' stacks, or a shell with a
+/// child process (a build, a `less`). What `window_close = "confirm"`
+/// asks about.
+pub fn windowBusy(app: *App, tree: glyphwire.TreeHandle) bool {
+    const Shell = struct { pane: glyphwire.PaneHandle, context: glyphwire.ContextHandle };
+    var shells: [64]Shell = undefined;
+    var n: usize = 0;
+    {
+        const server = app.server;
+        const session_lock = server.lockSession();
+        defer session_lock.unlock();
+        const session = &server.session;
+        var it = session.panes.iterator();
+        while (it.next()) |e| {
+            if (!e.value_ptr.mapped or e.value_ptr.tree != tree) continue;
+            if (session.isOverlayPane(e.key_ptr.*)) continue;
+            for (e.value_ptr.stack.items) |ctx| {
+                if (!session.isShellContext(ctx)) return true;
+                if (n < shells.len) {
+                    shells[n] = .{ .pane = e.key_ptr.*, .context = ctx };
+                    n += 1;
+                }
+            }
+        }
+    }
+    // Outside the session lock: `pidFor` takes the procs lock, and the
+    // `/proc` reads needn't hold up every connection.
+    const pp = app.pane_procs orelse return false;
+    for (shells[0..n]) |sh| {
+        const pid = pp.pidFor(sh.pane, sh.context) orelse
+            (if (sh.pane == glyphwire.root_pane_handle and sh.context == glyphwire.root_context_handle) pp.rootShellPid() else null) orelse continue;
+        if (hasChildren(app, pid)) return true;
+    }
+    return false;
+}
+
+/// Whether `pid` has a child process, by `/proc/<pid>/task/<pid>/children`.
+/// False when that can't be read.
+fn hasChildren(app: *App, pid: std.posix.pid_t) bool {
+    var path_buf: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/task/{d}/children", .{ pid, pid }) catch return false;
+    var buf: [64]u8 = undefined;
+    const bytes = std.Io.Dir.cwd().readFile(app.server.io, path, &buf) catch return false;
+    return std.mem.trim(u8, bytes, " \n").len > 0;
+}
+
+/// What a window asks when its close button is pressed, in the look and
+/// keys of the other host dialogs: move its panes into another window or
+/// close them (`move_or_close`), or just whether to close (`confirm`).
+/// Shown in that window. One at a time; a second close request replaces
+/// the first.
 pub const ClosePrompt = struct {
     app: *App,
-    /// The tree whose window asked, or the root tree while nothing is up
-    /// (the root tree's window never asks: closing it quits).
+    active: bool = false,
+    kind: Kind = .move_or_close,
+    /// The tree whose window asked.
     tree: glyphwire.TreeHandle = glyphwire.root_tree_handle,
     /// The pane the dialog is centred on, in that window.
     pane: glyphwire.PaneHandle = glyphwire.root_pane_handle,
-    selected: usize = move_row,
+    selected: usize = 0,
     /// As `Switcher.consumed`: this frame's presses are the dialog's.
     consumed: bool = false,
     rows_buf: [2]modal_list.Row = undefined,
 
+    pub const Kind = enum { move_or_close, confirm };
+
     const move_row = 0;
     const close_row = 1;
+    const yes_row = 0;
 
     pub fn open(self: *const ClosePrompt) bool {
-        return self.tree != glyphwire.root_tree_handle;
+        return self.active;
     }
 
-    /// The close button of `view`'s window was pressed.
-    pub fn ask(self: *ClosePrompt, target: *View) void {
+    /// Asks `kind` in `target`'s window.
+    pub fn ask(self: *ClosePrompt, target: *View, kind: Kind) void {
         const app = self.app;
         const server = app.server;
         const pane = blk: {
             const session_lock = server.lockSession();
             defer session_lock.unlock();
-            if (!server.hasWindowManager()) break :blk null;
             if (target.last_focused) |p| if (server.session.panePtr(p)) |pp| if (pp.mapped and pp.tree == target.tree) break :blk p;
             var it = server.session.panes.iterator();
             while (it.next()) |e| {
                 if (e.value_ptr.mapped and e.value_ptr.tree == target.tree) break :blk e.key_ptr.*;
             }
+            if (target.tree == glyphwire.root_tree_handle) break :blk glyphwire.root_pane_handle;
             break :blk null;
         };
-        // No pane left (or no manager to ask): there is nothing to keep,
-        // and nobody who could keep it.
+        // No pane left: there is nothing to keep.
         const p = pane orelse {
             std.log.info("glyphwire-host: pane tree {d}'s window closed with nothing to ask about", .{target.tree});
             return;
         };
+        self.active = true;
+        self.kind = kind;
         self.tree = target.tree;
         self.pane = p;
-        self.selected = move_row;
+        self.selected = 0;
         app.invalidate();
     }
 
     pub fn dismiss(self: *ClosePrompt) void {
-        if (!self.open()) return;
-        self.tree = glyphwire.root_tree_handle;
+        if (!self.active) return;
+        self.active = false;
         self.app.invalidate();
     }
 
@@ -300,50 +444,88 @@ pub const ClosePrompt = struct {
     /// takes the keys only in the window it is shown in. Returns
     /// `consumed`.
     pub fn handleKeys(self: *ClosePrompt, eng: *Engine) bool {
-        self.consumed = self.open() and self.app.view.tree == self.tree and self.step(eng);
+        self.consumed = self.active and self.app.view.tree == self.tree and self.step(eng);
         return self.consumed;
     }
 
     fn step(self: *ClosePrompt, eng: *Engine) bool {
         const kb = &eng.inputs.keyboard;
         const plain = !(kb.ctrl() or kb.alt() or kb.super());
-        if (plain and kb.pressed(.m)) return self.decide(true);
-        if (plain and kb.pressed(.c)) return self.decide(false);
+        switch (self.kind) {
+            .move_or_close => {
+                if (plain and kb.pressed(.m)) return self.decide(eng, true);
+                if (plain and kb.pressed(.c)) return self.decide(eng, false);
+            },
+            .confirm => {
+                if (plain and kb.pressed(.y)) return self.decide(eng, false);
+                if (plain and kb.pressed(.n)) {
+                    self.dismiss();
+                    return true;
+                }
+            },
+        }
         switch (modal_list.readAction(kb, false)) {
             .none => {},
             .close => self.dismiss(),
-            .commit => return self.decide(self.selected == move_row),
+            .commit => return self.choose(eng, self.selected),
             .move => |d| {
                 self.selected = listcursor.wrap(self.selected, 2, d);
                 self.app.invalidate();
             },
-            .pick => |i| if (i < 2) return self.decide(i == move_row),
+            .pick => |i| if (i < 2) return self.choose(eng, i),
         }
         return true;
     }
 
-    fn decide(self: *ClosePrompt, merge: bool) bool {
+    /// Row `i` taken, by Enter or its label.
+    fn choose(self: *ClosePrompt, eng: *Engine, i: usize) bool {
+        switch (self.kind) {
+            .move_or_close => return self.decide(eng, i == move_row),
+            .confirm => {
+                if (i == yes_row) return self.decide(eng, false);
+                self.dismiss();
+                return true;
+            },
+        }
+    }
+
+    fn decide(self: *ClosePrompt, eng: *Engine, merge: bool) bool {
         const tree = self.tree;
         self.dismiss();
-        self.app.server.requestTreeClose(self.app.alloc, tree, merge) catch |err| {
-            std.log.err("glyphwire-host: asking the window manager to close pane tree {d} failed: {t}", .{ tree, err });
-        };
+        closeNow(self.app, eng, tree, merge);
         return true;
     }
 
     /// What to draw while the question is up, in its own window only.
     pub fn view(self: *ClosePrompt) ?modal_list.View {
-        if (!self.open()) return null;
-        self.rows_buf = .{
-            .{ .text = "Move its panes to the main window" },
-            .{ .text = "Close them", .tag = " (stops their programs)" },
-        };
-        return .{
-            .pane = self.pane,
-            .title = "Close this window",
-            .foot = "m move  c close  Esc cancel",
-            .rows = &self.rows_buf,
-            .selected = self.selected,
-        };
+        if (!self.active) return null;
+        switch (self.kind) {
+            .move_or_close => {
+                self.rows_buf = .{
+                    .{ .text = if (self.tree == glyphwire.root_tree_handle) "Move its panes to the next window" else "Move its panes to the main window" },
+                    .{ .text = "Close them", .tag = " (stops their programs)" },
+                };
+                return .{
+                    .pane = self.pane,
+                    .title = "Close this window",
+                    .foot = "m move  c close  Esc cancel",
+                    .rows = &self.rows_buf,
+                    .selected = self.selected,
+                };
+            },
+            .confirm => {
+                self.rows_buf = .{
+                    .{ .text = "Close it", .tag = " (stops what is running in it)" },
+                    .{ .text = "Keep it open" },
+                };
+                return .{
+                    .pane = self.pane,
+                    .title = "Programs are running in this window",
+                    .foot = "y close  n keep  Esc cancel",
+                    .rows = &self.rows_buf,
+                    .selected = self.selected,
+                };
+            },
+        }
     }
 };

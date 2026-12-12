@@ -168,6 +168,13 @@ pub const Window = struct {
     }
 
     /// Raises the window and asks the window manager for the keyboard.
+    /// Takes the window off the screen without destroying it: the first
+    /// window owns the GL context every other one draws with, so when the
+    /// user closes it while others stay, it is hidden instead.
+    pub fn hide(self: *Window) void {
+        if (!sdl.SDL_HideWindow(self.handle)) std.log.warn("SDL_HideWindow failed: {s}", .{sdl.SDL_GetError()});
+    }
+
     pub fn raise(self: *Window) void {
         _ = sdl.SDL_RaiseWindow(self.handle);
     }

@@ -593,6 +593,7 @@ pub fn main(init: std.process.Init) !void {
         .size = font_cfg.size,
     }, host_cfg.cursor, host_cfg.profile, host_cfg.key_repeat);
     app.switcher.chord = host_cfg.context_switcher;
+    app.window_close = host_cfg.window_close;
     app.theme_switcher.chord = host_cfg.theme_switcher;
     app.fullscreen_chord = host_cfg.fullscreen_key;
     app.renderer.pane_divider = host_cfg.pane_divider;

@@ -17,16 +17,14 @@ This page covers `gmux` 0.15.1.
 Run `gmux` from the shell. Its first pane starts a fresh shell in the
 same directory.
 
-To have every window start in gmux, set it as the host's default
-program in `host.conf.lua`:
+Every glyphwire window starts in gmux by default (the host's
+`default_program`), with its own `gw-shell` in the first pane: a shell
+prompt with splitting and pane management ready from the first
+keystroke. To get the bare shell instead, set in `host.conf.lua`:
 
 ```lua
-config = { default_program = "gmux" }
-```
-
-The window then opens straight into gmux, with its own `gw-shell` in the
-first pane: the same prompt you would have had without it, but with
-splitting and pane management ready from the first keystroke. Closing
+config = { default_program = false }
+``` Closing
 the last pane (or Ctrl+B q) closes the window. See
 [The window](glyphwire.md#starting-in-gmux-or-anything-else).
 
@@ -95,17 +93,22 @@ pane that last had focus there. A window left with no panes closes.
 Clicking into a window, or switching to it with the window manager,
 puts focus back on the pane it last had focused there.
 
-Closing a window other than the main one asks what to do with its
-panes: **`m`** moves them into the main window, **`c`** closes them
-(stopping their programs), Escape keeps the window open. Closing the
-main window still closes everything. When the main window's last pane
-closes, the next window's panes move into it.
+Closing a window asks what to do with its panes: **`m`** moves them into
+another window, **`c`** closes them (stopping their programs), Escape
+keeps the window open. Every window works this way, the main one
+included: closing the main window leaves the others open, and the next
+one becomes the main window where it stands. Only closing the last
+window quits. `window_close` in `host.conf.lua` can make it ask only
+when something is running (`"confirm"`) or not ask at all (`"close"`);
+see [glyphwire's Closing windows](glyphwire.md#closing-windows). When
+the main window's last pane closes, the next window's panes move into
+it.
 
 ## Each pane
 
 Each pane keeps its own scrollback, scrolled with the wheel over that
 pane. Selection, copy and paste are the window's (Ctrl+Shift+C / V), and
-the context switcher (Super+F12) lists the programs the focused pane
+the context switcher (Super+Tab) lists the programs the focused pane
 holds.
 
 ## Splitting a program out, and joining it back

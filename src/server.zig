@@ -80,6 +80,12 @@ pub const Connection = struct {
     /// subscription sees the format too. Written only when it changes,
     /// which is on the first frame alone.
     format: wire.Format = .json,
+    /// The peer process, from `SO_PEERCRED` on a local socket; null for a
+    /// remote channel (the process is on another machine) or when the
+    /// kernel wouldn't say. Set before the connection is registered and
+    /// never changed. What the host's context switcher signals to kill a
+    /// program (`host_api.contextPids`).
+    peer_pid: ?std.posix.pid_t = null,
 
     /// The copy of a connection's `Dispatcher` state that the fan-out
     /// needs, kept here so `broadcastIn` can filter without a `Dispatcher`
@@ -640,6 +646,23 @@ pub const Server = struct {
         try self.serveConnection(alloc, ConnStream{ .net = stream }, null, .local);
     }
 
+    /// The process on the other end of a local socket, by `SO_PEERCRED`.
+    fn peerPid(stream: ConnStream) ?std.posix.pid_t {
+        if (@import("builtin").os.tag != .linux) return null;
+        const s = switch (stream) {
+            .net => |n| n,
+            .channel => return null,
+        };
+        const linux = std.os.linux;
+        // `struct ucred` from <sys/socket.h>; this std doesn't carry it.
+        const Ucred = extern struct { pid: i32, uid: u32, gid: u32 };
+        var cred: Ucred = undefined;
+        var len: linux.socklen_t = @sizeOf(Ucred);
+        const rc = linux.getsockopt(s.socket.handle, linux.SOL.SOCKET, linux.SO.PEERCRED, @ptrCast(&cred), &len);
+        if (linux.errno(rc) != .SUCCESS or cred.pid <= 0) return null;
+        return cred.pid;
+    }
+
     fn serveConnection(self: *Server, alloc: std.mem.Allocator, stream_in: ConnStream, grant: ?core.ContextHandle, origin: dispatch.Origin) !void {
         var stream = stream_in;
         defer stream.close(self.io);
@@ -649,6 +672,7 @@ pub const Server = struct {
             .alloc = alloc,
             .id = self.next_conn_id.fetchAdd(1, .monotonic),
             .max_queued_bytes = self.max_queued_bytes,
+            .peer_pid = peerPid(stream),
         };
         // Deferred in this order so they run as: leave the registry (no
         // one can queue to it after), flush and stop the writer, close.
@@ -1045,6 +1069,7 @@ pub const Server = struct {
 
     // The in-process API, in host_api.zig.
     pub const visibleContextGen = host_api.visibleContextGen;
+    pub const contextPids = host_api.contextPids;
     pub const mouseSelectAllowed = host_api.mouseSelectAllowed;
     pub const mouseReportOn = host_api.mouseReportOn;
     pub const reportContext = host_api.reportContext;

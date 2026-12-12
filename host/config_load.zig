@@ -50,6 +50,28 @@ fn readStringOrList(lua: *Lua, arena: std.mem.Allocator, key: [:0]const u8) ?[]c
     return out;
 }
 
+/// `default_program`: one program or an argv list, as `readStringOrList`
+/// reads it, or `false` / `{}` / `""` for none (gw-shell's own prompt,
+/// in place of the `gmux` default). Anything else keeps `out`.
+fn readDefaultProgram(lua: *Lua, arena: std.mem.Allocator, out: *[]const [:0]const u8) void {
+    const t = lua.getField(-1, "default_program");
+    const none = switch (t) {
+        .boolean => !lua.toBoolean(-1),
+        .table => lua.rawLen(-1) == 0,
+        .string => blk: {
+            const v: []const u8 = lua.toString(-1) catch "";
+            break :blk v.len == 0;
+        },
+        else => false,
+    };
+    lua.pop(1);
+    if (none) {
+        out.* = &.{};
+        return;
+    }
+    if (readStringOrList(lua, arena, "default_program")) |v| out.* = v;
+}
+
 /// Resolves everything `host.conf.lua` controls for this run: starts from
 /// the `*_default` constants and overlays whatever the global `config`
 /// table in `~/.config/glyphwire/host.conf.lua` (see
@@ -122,6 +144,7 @@ const Apply = struct {
                 cfg.pane_divider_line = true;
             } else if (dividers.preset(v)) |style| {
                 cfg.pane_divider = style;
+                cfg.pane_divider_line = false;
             } else {
                 conf.warn("pane_divider_style '{s}' unknown (single, heavy, double, block, line); keeping the default", .{v});
             }
@@ -202,7 +225,14 @@ const Apply = struct {
         if (conf.uint(lua, usize, "grid_rows", .{ .min = geometry.min_grid_rows })) |v| cfg.grid.rows = v;
         if (conf.uint(lua, usize, "scrollback_rows", .{ .max = config.scrollback_rows_max })) |v| cfg.grid.scrollback = v;
 
-        if (readStringOrList(lua, arena, "default_program")) |v| cfg.default_program = v;
+        readDefaultProgram(lua, arena, &cfg.default_program);
+        if (conf.string(lua, "window_close")) |v| {
+            if (std.meta.stringToEnum(config.WindowClose, v)) |mode| {
+                cfg.window_close = mode;
+            } else {
+                conf.warn("window_close '{s}' unknown (ask, confirm, close); keeping '{t}'", .{ v, cfg.window_close });
+            }
+        }
 
         readWheelStep(lua, "wheel_lines", &cfg.wheel.plain);
         readWheelStep(lua, "alt_wheel_lines", &cfg.wheel.alt);

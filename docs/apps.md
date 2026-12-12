@@ -166,10 +166,11 @@ raised over the window only while the palette or layout mode is open.
 - Dividers are host-drawn and draggable, and keep their ratios when panes
   split or close. The host highlights the dividers around the focused
   pane, solid or slowly pulsing (`pane_focus_highlight` in
-  `host.conf.lua`). `pane_divider_style = "line"` draws them as thin
-  pixel lines instead of box-drawing glyphs, and `pane_focus_glow`
-  (`"outward"` or `"inward"`) adds a soft glow in the highlight colour
-  along the focused pane's divider sides.
+  `host.conf.lua`). By default they are thin pixel lines
+  (`pane_divider_style = "line"`) with a soft green glow fading into the
+  focused pane (`pane_focus_glow = "inward"`); a glyph style
+  (`"single"`, `"heavy"`, ...) draws box-drawing characters instead, and
+  `pane_focus_glow = "none"` drops the glow.
 - Panes can fade toward the theme background when you aren't typing in
   them: by default every pane but the focused one dims 20%, and the
   focused one too while the window has lost focus;
@@ -178,8 +179,8 @@ raised over the window only while the palette or layout mode is open.
   choose which panes, how far and toward what.
 - The first pane starts where gmux was started, and a split starts in
   the directory of the shell in the pane it was split from.
-- `default_program = "gmux"` in `host.conf.lua` opens every window in
-  gmux instead of the shell.
+- Every window opens in gmux by default (`default_program`);
+  `default_program = false` in `host.conf.lua` gives the bare shell.
 
 ## salacommander
 

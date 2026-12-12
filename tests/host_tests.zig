@@ -375,7 +375,9 @@ pub fn parseChordReadsModifiersAndKeyInAnyCaseTest(_: std.Io, _: std.mem.Allocat
     try testz.expectEqual(sf12.key, .F12);
     try testz.expectTrue(sf12.super);
     try testz.expectFalse(sf12.ctrl or sf12.alt or sf12.shift);
-    try testz.expectTrue(std.meta.eql(sf12, config.context_switcher_default));
+
+    // The switcher's default is Super+Tab.
+    try testz.expectTrue(std.meta.eql(config.parseChord("super+tab").?, config.context_switcher_default));
 
     const cat = config.parseChord("Ctrl + Alt + Tab").?;
     try testz.expectEqual(cat.key, .tab);
@@ -468,16 +470,23 @@ pub fn fontFallbackTakesOneFontOrAListTest(_: std.Io, alloc: std.mem.Allocator) 
     try testz.expectEqualStr(empty.font.fallbacks[0], config.font_fallback_default);
 }
 
-/// `default_program` takes one program or an argv list; unset (or an
-/// empty list) leaves it empty, which is the shell's own prompt. A lone
-/// string is never split on spaces.
+/// `default_program` takes one program or an argv list, and is `gmux`
+/// when unset. `false`, an empty list or an empty string leave it empty,
+/// which is the shell's own prompt. A lone string is never split on
+/// spaces.
 pub fn defaultProgramTakesOneProgramOrAListTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const parse = hs.config_load.parseSource;
 
-    try testz.expectEqual(parse(arena, alloc, "config = {}").default_program.len, 0);
+    const unset = parse(arena, alloc, "config = {}").default_program;
+    try testz.expectEqual(unset.len, 1);
+    try testz.expectEqualStr(unset[0], "gmux");
+    try testz.expectEqual(parse(arena, alloc, "config = { default_program = false }").default_program.len, 0);
+    try testz.expectEqual(parse(arena, alloc, "config = { default_program = \"\" }").default_program.len, 0);
+    // `true` is no program: the default stands.
+    try testz.expectEqual(parse(arena, alloc, "config = { default_program = true }").default_program.len, 1);
 
     const one = parse(arena, alloc, "config = { default_program = \"gmux\" }");
     try testz.expectEqual(one.default_program.len, 1);
@@ -595,7 +604,7 @@ pub fn paneDimAlphaTest(_: std.Io, _: std.mem.Allocator) !void {
 
 // ─── pane_focus ───────────────────────────────────────────────────────
 
-/// The highlight defaults to a 1.5-second pulse between the two theme
+/// The highlight defaults to a 2-second pulse between the two theme
 /// roles; each key overrides its own part, and a bad value keeps the
 /// default.
 pub fn paneFocusConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
@@ -606,7 +615,7 @@ pub fn paneFocusConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
 
     const none = parse(arena, alloc, "config = {}").pane_focus;
     try testz.expectTrue(none.mode == .pulse);
-    try testz.expectEqual(none.pulse_ms, 1500);
+    try testz.expectEqual(none.pulse_ms, 2000);
     try testz.expectTrue(none.color.role == .pane_focus);
     try testz.expectTrue(none.pulse_color.role == .pane_focus_pulse);
 
@@ -652,7 +661,7 @@ pub fn paneFocusPulseMixTest(_: std.Io, _: std.mem.Allocator) !void {
 /// on the highlight colour; only a focused window's pulse wakes the loop,
 /// and only while there is a pane divider to colour.
 pub fn paneFocusClockTest(_: std.Io, _: std.mem.Allocator) !void {
-    var pf: hs.pane_focus.PaneFocus = .{};
+    var pf: hs.pane_focus.PaneFocus = .{ .cfg = .{ .pulse_ms = 1500 } };
     _ = pf.tick(@enumFromInt(1), true, 0);
     _ = pf.tick(@enumFromInt(1), true, 1000);
     try testz.expectEqual(pf.elapsed_ms, 1000);
@@ -1483,10 +1492,10 @@ pub fn wheelConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
 
 // ─── pane_lines ───────────────────────────────────────────────────────
 
-/// `pane_divider_style = "line"` is the host's own: it switches the pane
-/// bands to pixel lines and leaves `pane_divider` (the layer bands'
-/// style) at `single`. The glow is off by default; bad values keep the
-/// defaults and sizes are clamped.
+/// `pane_divider_style = "line"` is the host's own, and the default: the
+/// pane bands are pixel lines and `pane_divider` (the layer bands' style)
+/// stays `single`. Naming a glyph preset turns the lines off. The glow is
+/// inward by default; bad values keep the defaults and sizes are clamped.
 pub fn paneLinesConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -1494,9 +1503,12 @@ pub fn paneLinesConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     const parse = hs.config_load.parseSource;
 
     const none = parse(arena, alloc, "config = {}");
-    try testz.expectFalse(none.pane_divider_line);
+    try testz.expectTrue(none.pane_divider_line);
     try testz.expectEqual(none.pane_divider_line_px, hs.pane_lines.line_px_default);
-    try testz.expectTrue(none.pane_focus.glow == .none);
+    try testz.expectTrue(none.pane_focus.glow == .inward);
+
+    const glyphs = parse(arena, alloc, "config = { pane_divider_style = \"heavy\" }");
+    try testz.expectFalse(glyphs.pane_divider_line);
     try testz.expectEqual(none.pane_focus.glow_px, hs.pane_lines.glow_px_default);
     try testz.expectEqual(none.pane_focus.glow_alpha, hs.pane_lines.glow_alpha_default);
 
@@ -1517,7 +1529,7 @@ pub fn paneLinesConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
         \\  pane_focus_glow_alpha = 3 }
     );
     try testz.expectEqual(bad.pane_focus.glow_alpha, hs.pane_lines.glow_alpha_max);
-    try testz.expectTrue(bad.pane_focus.glow == .none);
+    try testz.expectTrue(bad.pane_focus.glow == .inward);
     try testz.expectEqual(bad.pane_divider_line_px, hs.pane_lines.line_px_max);
     try testz.expectEqual(bad.pane_focus.glow_px, hs.pane_lines.glow_px_min);
 }
@@ -1917,4 +1929,18 @@ pub fn confirmQueueEntryCutsLongNamesTest(_: std.Io, _: std.mem.Allocator) !void
     const e = confirm_queue.Entry.init(@enumFromInt(1), &long, &long);
     try testz.expectEqual(e.fromText().len, e.from_buf.len);
     try testz.expectEqual(e.destText().len, e.dest_buf.len);
+}
+
+/// `window_close` picks what a window's close button does; unset, or an
+/// unknown value, asks (move or close).
+pub fn windowCloseConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parse = hs.config_load.parseSource;
+
+    try testz.expectTrue(parse(arena, alloc, "config = {}").window_close == .ask);
+    try testz.expectTrue(parse(arena, alloc, "config = { window_close = \"confirm\" }").window_close == .confirm);
+    try testz.expectTrue(parse(arena, alloc, "config = { window_close = \"close\" }").window_close == .close);
+    try testz.expectTrue(parse(arena, alloc, "config = { window_close = \"maybe\" }").window_close == .ask);
 }

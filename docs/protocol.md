@@ -493,7 +493,7 @@ same rule governs layers (`create_layer` / `adopt_layer`).
 not on top keeps running and keeps its screen, putting a full-screen
 program "in the background" is nothing more than changing which context
 is on top of its pane: no signal, no suspend. The host owns a switcher
-for this (Super+F12 by default, `context_switcher_key` in
+for this (Super+Tab by default, `context_switcher_key` in
 `host.conf.lua`) that lists the focused pane's stack and
 activates the pick. A context carries an optional `title` for that list
 (`create_context`'s `title`, or `set_context_title`); a client

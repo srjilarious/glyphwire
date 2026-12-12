@@ -1286,3 +1286,38 @@ pub fn setClipboardFiles(self: *Server, text: []const u8, files: []const []const
     try self.session.setClipboardFiles(text, files, cut);
     return self.session.clipboard_serial;
 }
+
+/// The local processes behind `context`, into `out`: the peers of the
+/// connections that own it (`create_context`), or, for a context nobody
+/// owns (a pane's base, a spawned shell's), of those that hold its
+/// token. Empty for a remote program, or a context that is gone. What
+/// the context switcher's kill signals when the host didn't start the
+/// program itself.
+pub fn contextPids(self: *Server, context: core.ContextHandle, out: []std.posix.pid_t) []std.posix.pid_t {
+    var ids_buf: [16]core.ConnId = undefined;
+    var n_ids: usize = 0;
+    {
+        const session_lock = self.lockSession();
+        defer session_lock.unlock();
+        const ctx = self.session.contextPtr(context) orelse return out[0..0];
+        const set = if (ctx.owners.count() > 0) &ctx.owners else &ctx.members;
+        var it = set.keyIterator();
+        while (it.next()) |id| {
+            if (n_ids == ids_buf.len) break;
+            ids_buf[n_ids] = id.*;
+            n_ids += 1;
+        }
+    }
+    var n: usize = 0;
+    self.registry_mutex.lockUncancelable(self.io);
+    defer self.registry_mutex.unlock(self.io);
+    for (self.connections.items) |conn| {
+        if (n == out.len) break;
+        if (std.mem.indexOfScalar(core.ConnId, ids_buf[0..n_ids], conn.id) == null) continue;
+        const pid = conn.peer_pid orelse continue;
+        if (std.mem.indexOfScalar(std.posix.pid_t, out[0..n], pid) != null) continue;
+        out[n] = pid;
+        n += 1;
+    }
+    return out[0..n];
+}

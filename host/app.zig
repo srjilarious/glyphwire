@@ -23,6 +23,7 @@ const pane_proc_mod = @import("pane_proc.zig");
 const redraw_mod = @import("redraw.zig");
 const profiler_mod = @import("profiler.zig");
 const switcher_mod = @import("switcher.zig");
+const context_kill = @import("context_kill.zig");
 const theme_switcher_mod = @import("theme_switcher.zig");
 const remote_confirm_mod = @import("remote_confirm.zig");
 const window_title_mod = @import("window_title.zig");
@@ -203,9 +204,22 @@ pub const App = struct {
     trees_gen_seen: u64 = 0,
     /// A tree window's close button: move its panes, or close them.
     close_prompt: windows_mod.ClosePrompt,
-    /// Super+F12's context switcher. Its chord comes from `host.conf.lua`;
+    /// `host.conf.lua`'s `window_close`. Set by `main` after `init`.
+    window_close: config.WindowClose = .ask,
+    /// The main window was closed with others open, and the window
+    /// manager has been asked to empty another tree into the root one;
+    /// `windows.syncTrees` makes that tree's window the main one.
+    main_handoff: bool = false,
+    /// The last window was closed: quit, on the next main tick.
+    quit_requested: bool = false,
+    /// Super+Tab's context switcher. Its chord comes from `host.conf.lua`;
     /// `main` sets it after `init`.
     switcher: switcher_mod.Switcher,
+    /// The switcher's kills waiting out their grace before SIGKILL.
+    kills: context_kill.Kills = .{},
+    /// The switcher killed the root pane's first shell, so its death by
+    /// signal is no surprise to hold the window open for.
+    root_kill_requested: bool = false,
     /// Super+F10's theme switcher. Chord and theme list set by `main`
     /// after `init`.
     theme_switcher: theme_switcher_mod.ThemeSwitcher,
@@ -362,12 +376,11 @@ pub const App = struct {
         self.server.setPointerTree(next.tree);
     }
 
-    /// The close button of a window other than the main one: ask what to
-    /// do with its panes (`windows.ClosePrompt`).
+    /// A window's close button, the main one's included: what happens
+    /// is `window_close`'s (`windows.closeRequested`).
     pub fn windowCloseRequested(self: *App, eng: *Engine, id: Engine.WindowId) void {
-        _ = eng;
         const v = windows_mod.viewOf(self, id) orelse return;
-        self.close_prompt.ask(v);
+        windows_mod.closeRequested(self, eng, v);
     }
 
     /// Whether the selected window is the main one, whose tick also runs
@@ -400,6 +413,13 @@ pub const App = struct {
             return self.closing.tick();
         }
 
+        // The last window's close button, answered.
+        if (self.quit_requested) {
+            self.quit_requested = false;
+            if (!self.closing.begin()) return false;
+            return true;
+        }
+
         // Before `pump`, so a pane released here closes in this frame's.
         self.acknowledgeDeath(eng);
 
@@ -407,6 +427,7 @@ pub const App = struct {
         // here, on the main loop -- never from a reader thread. See
         // `pane_proc.PaneProcs.pump`.
         if (self.pane_procs) |pp| pp.pump(self.alloc);
+        self.kills.tick(self, deltaTimeMs);
 
         // After `pump`, which may just have dropped the last thing
         // holding the window open.
@@ -424,6 +445,10 @@ pub const App = struct {
         // Another program's copy, into the session clipboard before this
         // frame's keys go out (a paste key may be among them).
         self.selection.syncClipboardFromOs(eng);
+        // The first window hidden after another took over as main: it
+        // still runs the per-host work above, but has no window of its
+        // own to tick.
+        if (eng.windowHidden(self.view.id)) return true;
         return self.updateWindow(eng, deltaTimeMs);
     }
 
@@ -834,7 +859,7 @@ pub const App = struct {
     /// window for Enter (`rootDeathHeld`) -- what `PaneProcs` does for
     /// every other pane, here because `main` started this shell.
     fn noteRootDeath(self: *App) void {
-        if (self.root_death_shown) return;
+        if (self.root_death_shown or self.root_kill_requested) return;
         const sig = if (self.root_signal) |s| s.load(.monotonic) else 0;
         if (!pane_scope.unexpectedSignal(sig)) return;
         self.root_death_shown = true;

@@ -14,7 +14,7 @@ const Engine = app_mod.Engine;
 
 /// The context switcher: a small modal list of the programs the focused
 /// pane is holding (its context stack), opened by a host-owned chord
-/// (`host.conf.lua`'s `context_switcher_key`, Super+F12 by default).
+/// (`host.conf.lua`'s `context_switcher_key`, Super+Tab by default).
 /// Picking one brings it to the top of the stack, which is all
 /// "foregrounding" a glyphwire program means -- a context that isn't on
 /// top keeps running and keeps its screen, it just isn't drawn and gets
@@ -41,7 +41,8 @@ const Engine = app_mod.Engine;
 /// Keys while open are `modal_list.readAction`'s: Up/Down move (held,
 /// they keep moving), Enter switches, a row's label (1..9, then letters)
 /// switches straight to that row, Escape closes; plus `n`
-/// for a new shell and `v` / `h` to split one out. Drawn by `overlays.drawListDialog` from `view`, like
+/// for a new shell, `v` / `h` to split one out and `x` to kill the
+/// selected program (`context_kill`). Drawn by `overlays.drawListDialog` from `view`, like
 /// the theme switcher. It opens with the *second* program selected, so
 /// the chord then Enter flips between the two most recent programs.
 pub const Switcher = struct {
@@ -70,8 +71,8 @@ pub const Switcher = struct {
     row_buf: [max_entries + 1]modal_list.Row = undefined,
 
     pub const max_entries = 32;
-    pub const foot_plain = "Enter switch  n new shell  Esc close";
-    pub const foot_split = "Enter switch  v/h split out  n new shell  Esc close";
+    pub const foot_plain = "Enter switch  n new shell  x kill  Esc close";
+    pub const foot_split = "Enter switch  v/h split out  n new shell  x kill  Esc close";
     pub const max_title = glyphwire.Context.max_title_len;
     pub const new_shell_text = "+ new shell";
 
@@ -117,6 +118,10 @@ pub const Switcher = struct {
         }
         if ((kb.pressed(.v) or kb.pressed(.h)) and plain) {
             self.splitOut(if (kb.pressed(.v)) .row else .column);
+            return true;
+        }
+        if (kb.pressed(.x) and plain) {
+            self.kill();
             return true;
         }
         switch (modal_list.readAction(kb, chord_hit)) {
@@ -244,6 +249,15 @@ pub const Switcher = struct {
         self.app.server.requestContextSplit(self.app.alloc, self.pane, entry.context, axis) catch |err| {
             std.log.err("glyphwire-host: asking to split a context out failed: {t}", .{err});
         };
+    }
+
+    /// `x`: kills the program on the selected row (`context_kill`). The
+    /// list stays open and drops the row once the program has gone; the
+    /// last one going closes the pane, and the list with it. Nothing on
+    /// the new-shell row.
+    fn kill(self: *Switcher) void {
+        if (self.selected >= self.len) return;
+        self.app.kills.start(self.app, self.pane, self.entries[self.selected].context);
     }
 
     fn hasManager(self: *Switcher) bool {

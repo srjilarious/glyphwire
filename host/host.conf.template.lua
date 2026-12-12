@@ -74,11 +74,11 @@
 --
 --     ---- Caret --------------------------------------------------------
 --
---     -- Caret shape: "line" (a vertical bar at the cell's left edge, the
---     -- default), "block" (fills the cell), "box" (a hollow outline), or
---     -- "underline" (a bar along the cell's bottom). block/box/underline
---     -- cover both cells of a wide (CJK) character.
---     cursor_shape = "line",
+--     -- Caret shape: "underline" (a bar along the cell's bottom, the
+--     -- default), "line" (a vertical bar at the cell's left edge),
+--     -- "block" (fills the cell) or "box" (a hollow outline).
+--     -- block/box/underline cover both cells of a wide (CJK) character.
+--     cursor_shape = "underline",
 --
 --     -- Whether the caret blinks. It always shows solid the moment the
 --     -- caret moves or the window scrolls, and resumes blinking once
@@ -118,7 +118,7 @@
 --     -- alias ("esc", "1").
 --     -- false turns it off. Some desktops grab Super chords for
 --     -- themselves; pick another here if this one never arrives.
---     context_switcher_key = "super+f12",
+--     context_switcher_key = "super+tab",
 --
 --     ---- Theme switcher -----------------------------------------------
 --
@@ -180,14 +180,14 @@
 --     -- `divider` colour, unless that program's own config sets
 --     -- `divider_style` / `divider_chars`.
 --     --
---     -- "line" draws the bands between panes as thin pixel lines
---     -- through the middle of the band instead of glyphs, joined where
---     -- they meet. It applies to the pane bands only: the bands inside
---     -- programs fall back to "single".
---     pane_divider_style = "single",
+--     -- "line", the default, draws the bands between panes as thin pixel
+--     -- lines through the middle of the band instead of glyphs, joined
+--     -- where they meet. It applies to the pane bands only: the bands
+--     -- inside programs fall back to "single".
+--     pane_divider_style = "line",
 --
 --     -- How thick a "line" divider is, in pixels. Clamped to 1..8.
---     pane_divider_line_px = 1,
+--     pane_divider_line_px = 2,
 --
 --     -- Override any of the style's glyphs, each one cell wide. Keys:
 --     -- h, v, cross, t_down (┬), t_up (┴), t_left (┤), t_right (├),
@@ -209,12 +209,12 @@
 --     -- pane_focus_pulse_seconds, clamped to 0.1..60). Colours are a
 --     -- palette slot ("bright_blue"), a theme role ("accent"), or
 --     -- "#rrggbb"; the defaults are the theme's `pane_focus` and
---     -- `pane_focus_pulse` roles. An unfocused window holds the first
---     -- colour still.
+--     -- `pane_focus_pulse` roles (#006600 and #228822 in every built-in
+--     -- theme). An unfocused window holds the first colour still.
 --     pane_focus_highlight = "pulse",
 --     pane_focus_color = "pane_focus",
 --     pane_focus_pulse_color = "pane_focus_pulse",
---     pane_focus_pulse_seconds = 1.5,
+--     pane_focus_pulse_seconds = 2,
 --
 --     -- A soft glow along the focused pane's divider sides, in the
 --     -- highlight's colour (so it pulses with it), starting right
@@ -224,8 +224,8 @@
 --     -- far it reaches, clamped to 1..128, and pane_focus_glow_alpha
 --     -- how opaque it is against the line before it fades, clamped to
 --     -- 0.05..1. Works with any divider style, best with "line".
---     pane_focus_glow = "none",
---     pane_focus_glow_px = 6,
+--     pane_focus_glow = "inward",
+--     pane_focus_glow_px = 9,
 --     pane_focus_glow_alpha = 0.55,
 --
 --     -- Pane dimming: a pane you aren't typing in is drawn faded toward
@@ -253,7 +253,7 @@
 --     -- Root layer scrollback depth, in rows: how many scrolled-off rows
 --     -- the history ring keeps for the mouse wheel / scrollbar to reach.
 --     -- Clamped to 0..100000.
---     scrollback_rows = 1000,
+--     scrollback_rows = 2000,
 --
 --     ---- Mouse wheel ------------------------------------------------
 --
@@ -268,14 +268,25 @@
 --
 --     ---- Startup ----------------------------------------------------
 --
---     -- What the window runs instead of the gw-shell prompt: a program
---     -- name ("gmux") or an argv list ({ "zoe", "notes.md" }). A lone
+--     -- What the window runs in place of the bare gw-shell prompt: a
+--     -- program name or an argv list ({ "zoe", "notes.md" }). A lone
 --     -- string is one program, never split on spaces, so put arguments
 --     -- in the list form. It's started the same way `glyphwire gmux`
 --     -- would be, so the window closes when it exits. A command given on
 --     -- the command line (`glyphwire zoe`) wins over this, and `--ssh`
---     -- ignores it. Unset (the default) runs the shell's prompt.
+--     -- ignores it. "gmux" by default; false (or {}) runs the shell's
+--     -- own prompt.
 --     default_program = "gmux",
+--
+--     -- What a window's close button does when it has panes, the same
+--     -- for every window, the main one included: "ask" (the default)
+--     -- offers to move them into another window (m) or close them (c);
+--     -- "confirm" asks y/n only when something more than an idle shell
+--     -- is running in them; "close" closes at once. Closing the main
+--     -- window leaves the others open, and the next one becomes main.
+--     -- The last window has nowhere to move panes to, so "ask" asks y/n
+--     -- there, and closing it quits.
+--     window_close = "ask",
 --
 --     ---- Icons ------------------------------------------------------
 --

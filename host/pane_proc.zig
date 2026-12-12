@@ -508,10 +508,29 @@ pub const PaneProcs = struct {
         self.root_shell_pid = pid;
     }
 
-    fn rootShellPid(self: *PaneProcs) ?std.posix.pid_t {
+    pub fn rootShellPid(self: *PaneProcs) ?std.posix.pid_t {
         const procs_lock = self.lockProcs();
         defer procs_lock.unlock();
         return self.root_shell_pid;
+    }
+
+    /// Sends `sig` to the process group of the program the host started
+    /// on `context` (a spawned shell, or `pane`'s own program when
+    /// `context` is its base), for the context switcher's kill. Marks it
+    /// as asked to go, so a SIGKILL death closes the pane like any exit
+    /// instead of holding it open (`holdForDeath`). False when the host
+    /// didn't start what is on `context`.
+    pub fn signalContext(self: *PaneProcs, pane: glyphwire.PaneHandle, context: glyphwire.ContextHandle, sig: std.posix.SIG) bool {
+        const procs_lock = self.lockProcs();
+        defer procs_lock.unlock();
+        const proc = self.shells.get(context) orelse blk: {
+            const p = self.procs.get(pane) orelse return false;
+            if (p.context != context) return false;
+            break :blk p;
+        };
+        proc.acked = true;
+        if (!proc.pty.reaped()) proc.pty.signalGroup(sig);
+        return true;
     }
 
     pub fn pidFor(self: *PaneProcs, pane: glyphwire.PaneHandle, context: glyphwire.ContextHandle) ?std.posix.pid_t {

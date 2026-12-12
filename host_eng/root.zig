@@ -153,17 +153,21 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
             self.lag += delta;
 
             self.engine.pollEvents();
-            // A close request on a window other than the first is the
-            // app's to answer (glyphwire-host asks what to do with its
-            // panes); the first window's is `gameLoop`'s.
+            // An app with a `windowCloseRequested` hook answers every
+            // window's close button, the first window's included
+            // (glyphwire-host asks what to do with the panes, and may hand
+            // the main role to another window). Without one, closing the
+            // first window ends the loop (`gameLoop`). Quitting the whole
+            // app (`quit_requested`) is never the hook's.
             if (comptime @hasDecl(AppData, "windowCloseRequested")) {
                 for (self.engine.slots.items) |*slot| {
-                    if (slot.id == Engine.primary_window or !slot.window.close_requested) continue;
+                    if (!slot.window.close_requested) continue;
                     slot.window.close_requested = false;
                     app.windowCloseRequested(self.engine, slot.id);
                 }
             }
             for (self.engine.slots.items) |slot| {
+                if (slot.hidden) continue;
                 self.selectWindow(app, slot.id);
                 self.engine.refreshWindowState();
             }
@@ -192,6 +196,7 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
 
             var i: usize = 0;
             while (i < self.engine.slots.items.len) : (i += 1) {
+                if (self.engine.slots.items[i].hidden) continue;
                 self.selectWindow(app, self.engine.slots.items[i].id);
                 if (comptime engOpts.redrawOnDemand) {
                     if (self.drew_once and !app.needsRedraw(self.engine)) continue;
@@ -237,7 +242,8 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
 
         pub fn gameLoop(self: *Self, app: *AppData) void {
             while (true) {
-                if (self.engine.primaryWindow().shouldClose()) {
+                const close_hooked = comptime @hasDecl(AppData, "windowCloseRequested");
+                if (self.engine.quit_requested or (!close_hooked and self.engine.primaryWindow().shouldClose())) {
                     // An app that declares `holdClose` can keep the
                     // window up past a close request, to finish work it
                     // wants to show (glyphwire-host stopping its pane
@@ -246,6 +252,7 @@ pub fn AppRunner(comptime AppData: type, comptime engOpts: EngineOptions) type {
                     if (comptime !@hasDecl(AppData, "holdClose")) return;
                     if (!app.holdClose()) return;
                     self.engine.primaryWindow().close_requested = false;
+                    self.engine.quit_requested = false;
                 }
                 if (!self.gameLoopCore(app)) return;
             }
@@ -293,6 +300,10 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
         slots: std.ArrayList(WindowSlot) = .empty,
         /// Which window's state is in the fields above.
         active_window: WindowId = primary_window,
+        /// The app as a whole was asked to quit (`SDL_EVENT_QUIT`: a
+        /// signal, the session ending), as opposed to one window's close
+        /// button. `gameLoop` ends the loop on it.
+        quit_requested: bool = false,
         next_window_id: WindowId = primary_window + 1,
 
         const Self = @This();
@@ -312,6 +323,9 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
             viewport: Viewport,
             projMat: zmath.Mat,
             inputs: input_mod.InputManager,
+            /// Taken off the screen by `hideWindow`: neither drawn nor
+            /// given events, but still ticked.
+            hidden: bool = false,
         };
 
         pub fn init(title: [:0]const u8, allocator: std.mem.Allocator, options: EngineInitOptions) !*Self {
@@ -332,6 +346,13 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
             // click is an ordinary click, pane focus and all.
             if (!sdl.SDL_SetHint(sdl.SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1")) {
                 std.log.warn("SDL_SetHint(MOUSE_FOCUS_CLICKTHROUGH) failed: {s}", .{sdl.SDL_GetError()});
+            }
+
+            // A window closing is the app's to answer, never an
+            // automatic quit: glyphwire-host keeps running on its other
+            // windows, and its first window may be hidden by then.
+            if (!sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")) {
+                std.log.warn("SDL_SetHint(QUIT_ON_LAST_WINDOW_CLOSE) failed: {s}", .{sdl.SDL_GetError()});
             }
 
             if (!sdl.SDL_Init(sdl.SDL_INIT_VIDEO | sdl.SDL_INIT_EVENTS)) return platform_mod.sdlError(error.SdlInitFailed);
@@ -465,7 +486,9 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
         /// Writes the selected window's live state back into its slot.
         fn saveSelected(self: *Self) void {
             const i = self.slotIndex(self.active_window) orelse return;
-            self.slots.items[i] = self.currentSlot();
+            var slot = self.currentSlot();
+            slot.hidden = self.slots.items[i].hidden;
+            self.slots.items[i] = slot;
         }
 
         /// Makes window `id` the selected one: its state into the engine's
@@ -554,6 +577,22 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
         /// Closes window `id`. The first window can't be closed this way
         /// (`gameLoop` ends the app instead). When `id` is selected, the
         /// first window is selected in its place.
+        /// Hides window `id` (see `Window.hide`). The first window can't be
+        /// closed, as it owns the GL context; this is how it goes away
+        /// while others stay.
+        pub fn hideWindow(self: *Self, id: WindowId) void {
+            const i = self.slotIndex(id) orelse return;
+            const w = if (self.active_window == id) self.window else self.slots.items[i].window;
+            w.hide();
+            self.slots.items[i].hidden = true;
+        }
+
+        /// Whether window `id` was hidden by `hideWindow`.
+        pub fn windowHidden(self: *const Self, id: WindowId) bool {
+            const i = self.slotIndex(id) orelse return false;
+            return self.slots.items[i].hidden;
+        }
+
         pub fn closeWindow(self: *Self, id: WindowId) void {
             if (id == primary_window) return;
             if (self.active_window == id) self.selectWindow(primary_window);
@@ -591,7 +630,7 @@ pub fn EngineType(comptime engOpts: EngineOptions) type {
             while (sdl.SDL_PollEvent(&event)) {
                 const target = self.eventTarget(&event);
                 switch (event.type) {
-                    sdl.SDL_EVENT_QUIT => self.primaryWindow().close_requested = true,
+                    sdl.SDL_EVENT_QUIT => self.quit_requested = true,
                     sdl.SDL_EVENT_WINDOW_CLOSE_REQUESTED => target.window.close_requested = true,
                     sdl.SDL_EVENT_WINDOW_RESIZED,
                     sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,

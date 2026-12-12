@@ -869,9 +869,16 @@ pub const Ui = struct {
     /// `close_tree_request`: the user closed one of the host's windows.
     /// With `merge` its panes move into the main window, else they close;
     /// either way the window's tree goes with its last pane.
+    ///
+    /// The main window's tree can't go, so closing the main window empties
+    /// the next window into it instead, and the host makes that window
+    /// the main one (it watches for the tree that goes). With `merge` the
+    /// next window's panes join the main window's; without, the main
+    /// window's panes close and the next window's layout takes their
+    /// place (`removePane`'s `absorbInto`).
     fn closeTree(self: *Ui, r: glyphwire.CloseTreeRequestEvent) !void {
         const g = self.groupFor(r.tree) orelse return;
-        if (g == self.mainGroup()) return;
+        if (g == self.mainGroup()) return self.closeMain(r.merge);
         self.endMode();
         try self.unzoom(g);
         var ids: std.ArrayList(PaneId) = .empty;
@@ -884,6 +891,28 @@ pub const Ui = struct {
             } else {
                 try self.removePane(id);
             }
+        }
+    }
+
+    /// The main window's half of `closeTree`. Nothing with no other
+    /// window: the host quits instead of asking.
+    fn closeMain(self: *Ui, merge: bool) !void {
+        if (self.groups.items.len < 2) return;
+        self.endMode();
+        const main = self.mainGroup();
+        const next = self.groups.items[1];
+        try self.unzoom(main);
+        try self.unzoom(next);
+        var ids: std.ArrayList(PaneId) = .empty;
+        defer ids.deinit(self.alloc);
+        if (merge) {
+            try next.tree.leavesInOrder(self.alloc, &ids);
+            // The last one dissolves `next`.
+            for (ids.items) |id| try self.moveToGroup(id, next, main);
+        } else {
+            try main.tree.leavesInOrder(self.alloc, &ids);
+            // The last one brings `next`'s layout into the main window.
+            for (ids.items) |id| try self.removePane(id);
         }
     }
 
