@@ -51,14 +51,14 @@
 //! and moves it there on release -- copies, with Ctrl down at that
 //! moment (`dragMove`, `drag.zig`); an Alt+drag carries the same out of
 //! the window instead (`startDrag`). The dialogs run their own nested event
-//! loop (`runDialog`). Copy, move, trash and delete go to the background
+//! loop (`modal.runDialog`). Copy, move, trash and delete go to the background
 //! queue (`opqueue.zig`) once confirmed, and the loop keeps running: a
 //! job's question ("target exists") waits on the job until it is
 //! answered from the Ctrl+J operations pane, or comes straight up as a
 //! dialog with `operation_questions = "dialog"`, answered through the
 //! same hooks (`hookConflict` and its fellows) a synchronous operation
 //! uses. chmod/chown, mkdir and rename stay synchronous. F1's menu and
-//! its chmod/chown forms (`attrdialog.zig`) run in `runModal`.
+//! its chmod/chown forms (`attrdialog.zig`) run in `modal.runModal`.
 //!
 //! Held modifiers are tracked (`held`) from the key and mouse events, so
 //! the key bar can show what each F-key does under them and the F1 menu
@@ -77,6 +77,10 @@
 //!     keybar.zig      the bottom bar
 //!     opspane.zig     the Ctrl+J operations popup
 //!     dialogview.zig  drawing dialogs, F1's menu and forms
+//!     modal.zig       the nested loops waiting on them (`runDialog`,
+//!                     `runModal`)
+//!     rootops.zig     the Super+F-key forms: sudo's password, the
+//!                     helper, sudoedit
 //!     drag.zig        what a drag carries, where it drops, its card
 //!     launch.zig      programs started in contexts of their own
 //!     style.zig       every colour role and popup style
@@ -86,6 +90,7 @@ const glyphwire = @import("glyphwire");
 const pane_mod = @import("pane.zig");
 const actions = @import("actions.zig");
 const fileops = @import("applib").fileops;
+const openexternal = @import("applib").openexternal;
 const StatusMessage = @import("applib").StatusMessage;
 const attrs = @import("attrs.zig");
 const attrdialog = @import("attrdialog.zig");
@@ -99,6 +104,7 @@ const Drag = drag_mod.Drag;
 const tabs_mod = @import("tabs.zig");
 const session_mod = @import("session.zig");
 const sudo = @import("sudo.zig");
+const rootops = @import("rootops.zig");
 const opqueue = @import("opqueue.zig");
 const opspane = @import("opspane.zig");
 const shellpanel = @import("applib").shellpanel;
@@ -129,6 +135,7 @@ const fullscreen = @import("applib").fullscreen;
 const style = @import("style.zig");
 const typefind = @import("typefind.zig");
 const dialogview = @import("dialogview.zig");
+const modal = @import("modal.zig");
 const paneview = @import("paneview.zig");
 const Columns = paneview.Columns;
 const keybar = @import("keybar.zig");
@@ -726,7 +733,7 @@ pub const Ui = struct {
         self.shell.setFrameStyle(self.th.panelStyle());
     }
 
-    fn handleResize(self: *Ui, r: glyphwire.ResizeEvent) !void {
+    pub fn handleResize(self: *Ui, r: glyphwire.ResizeEvent) !void {
         self.win = .{ .cols = r.cols, .rows = r.rows };
         // A font-size step changes the cell metrics too, and arrives as
         // one resize carrying them.
@@ -740,7 +747,7 @@ pub const Ui = struct {
 
     /// The split tree was re-laid-out: a window resize, or the band
     /// between the panes dragged.
-    fn handleLayout(self: *Ui, l: glyphwire.LayoutEvent) !void {
+    pub fn handleLayout(self: *Ui, l: glyphwire.LayoutEvent) !void {
         var moved = false;
         for (self.pane_layers, 0..) |layer, i| {
             const b = l.boundsFor(layer) orelse continue;
@@ -764,7 +771,7 @@ pub const Ui = struct {
     /// event is trusted for its bit over the event's `mods`, which the
     /// server captures as it routes the event and so may or may not
     /// count the key itself yet. True when `held` changed.
-    fn noteKey(self: *Ui, k: glyphwire.KeyEvent) bool {
+    pub fn noteKey(self: *Ui, k: glyphwire.KeyEvent) bool {
         var m = k.mods;
         if (k.key == .left_shift or k.key == .right_shift) m.shift = k.pressed;
         if (k.key == .left_control or k.key == .right_control) m.ctrl = k.pressed;
@@ -776,7 +783,7 @@ pub const Ui = struct {
     /// Sets `held`, redrawing the bar if that changes what it shows --
     /// which it doesn't while the terminal has the keyboard: the bar
     /// says so instead of listing this program's chords (`renderBar`).
-    fn noteMods(self: *Ui, m: glyphwire.Mods) bool {
+    pub fn noteMods(self: *Ui, m: glyphwire.Mods) bool {
         if (std.meta.eql(m, self.held)) return false;
         self.held = m;
         if (!self.terminalHasKeys()) self.bar_dirty = true;
@@ -1288,7 +1295,7 @@ pub const Ui = struct {
     /// so zoe's sidebar, its Ctrl+P and a `:e` there are about the file.
     /// For a new file under a directory that isn't there yet, the active
     /// pane's. Borrows from `path` or the pane.
-    fn startDir(self: *const Ui, path: []const u8) []const u8 {
+    pub fn startDir(self: *const Ui, path: []const u8) []const u8 {
         if (std.fs.path.dirname(path)) |dir| {
             if (std.Io.Dir.cwd().statFile(self.io, dir, .{})) |st| {
                 if (st.kind == .directory) return dir;
@@ -1300,7 +1307,7 @@ pub const Ui = struct {
     /// `runInSession`, named `name` in the bar, with stderr kept in
     /// `complaint` and `land` to put the cursor on once it exits (see
     /// `launch.Launcher.spawn`). A failure to start lands in the bar.
-    fn runInSessionAs(self: *Ui, argv: []const []const u8, name: []const u8, complaint: ?sudo.Complaint, cwd: []const u8, land: ?Landing) !void {
+    pub fn runInSessionAs(self: *Ui, argv: []const []const u8, name: []const u8, complaint: ?sudo.Complaint, cwd: []const u8, land: ?Landing) !void {
         self.launcher.spawn(argv, name, complaint, cwd, land) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => return self.setMessage("{s}: {t}", .{ name, err }),
@@ -1356,19 +1363,14 @@ pub const Ui = struct {
         try self.openExternal(owned);
     }
 
-    /// Hands a file to the desktop's opener, detached (`setsid -f`) so
-    /// the commander doesn't wait on it.
+    /// Hands a file to the desktop's opener (`applib/openexternal.zig`).
+    /// Not asked about even when it's a `.desktop` file or executable:
+    /// the user picked this entry, it isn't a link someone else wrote.
     fn openExternal(self: *Ui, path: []const u8) !void {
-        var child = std.process.spawn(self.io, .{
-            .argv = &.{ "setsid", "-f", "xdg-open", path },
-            .stdin = .ignore,
-            .stdout = .ignore,
-            .stderr = .ignore,
-        }) catch |err| {
+        openexternal.spawn(self.io, path) catch |err| {
             self.setMessage("couldn't run xdg-open ({t})", .{err});
             return;
         };
-        _ = child.wait(self.io) catch {};
         self.setMessage("opening {s}", .{std.fs.path.basename(path)});
     }
 
@@ -1415,7 +1417,7 @@ pub const Ui = struct {
         var title_buf: [64]u8 = undefined;
         var d = try Dialog.init(self.alloc, titleFor(&title_buf, "New file", as_root), "Name of the file to edit:", &dialog_mod.ok_cancel, .{ .input = "" });
         defer d.deinit(self.alloc);
-        if (try self.runDialog(&d) != .ok) return;
+        if (try modal.runDialog(self, &d) != .ok) return;
         const typed = std.mem.trim(u8, d.inputText(), " ");
         if (typed.len == 0) return;
 
@@ -1437,10 +1439,10 @@ pub const Ui = struct {
         if (as_root) {
             // sudoedit runs `SUDO_EDITOR` with the copy appended, so a
             // terminal editor goes in behind gw-shell's prefix there too.
-            if (!terminal) return self.editAsRoot(template, path, land);
+            if (!terminal) return rootops.editAsRoot(self, template, path, land);
             const prefixed = try std.mem.join(self.alloc, " ", &(openaction.terminal_prefix ++ [_][]const u8{template}));
             defer self.alloc.free(prefixed);
-            return self.editAsRoot(prefixed, path, land);
+            return rootops.editAsRoot(self, prefixed, path, land);
         }
         var arena: std.heap.ArenaAllocator = .init(self.alloc);
         defer arena.deinit();
@@ -1450,22 +1452,6 @@ pub const Ui = struct {
         };
         const name = argv[if (terminal) openaction.terminal_prefix.len else 0];
         try self.runInSessionAs(argv, name, null, self.startDir(path), land);
-    }
-
-    /// sudoedit: sudo copies `path` somewhere you can write, runs the
-    /// editor on the copy *as you*, and puts it back as root if it
-    /// changed. Safer than an editor running as root, and a missing file
-    /// is created on save. sudo's refusals ("editing files in a writable
-    /// directory is not permitted") land in the bar.
-    fn editAsRoot(self: *Ui, template: []const u8, path: []const u8, land: ?Landing) !void {
-        if (!try self.sudoAuthorize()) return;
-        var arena: std.heap.ArenaAllocator = .init(self.alloc);
-        defer arena.deinit();
-        const argv = sudo.editArgv(arena.allocator(), self.environ, template, path) catch |err| {
-            return self.setMessage("editor \"{s}\": {t}", .{ template, err });
-        };
-        // `runInSessionAs` keeps it until sudoedit exits, and closes it.
-        try self.runInSessionAs(argv, "sudoedit", sudo.Complaint.open(), self.startDir(path), land);
     }
 
     // ── F3: find ────────────────────────────────────────────────────────
@@ -1815,7 +1801,7 @@ pub const Ui = struct {
         if (typed.len == 0 or std.mem.eql(u8, typed, e.original)) return self.endNameEdit();
 
         const renamed = if (e.as_root)
-            self.runSudoSingle(&.{ "rename", p.path, e.original, typed })
+            rootops.runSudoSingle(self, &.{ "rename", p.path, e.original, typed })
         else
             fileops.renameInDir(self.io, self.alloc, p.path, e.original, typed);
         renamed catch |err| {
@@ -2373,7 +2359,7 @@ pub const Ui = struct {
         var title_buf: [64]u8 = undefined;
         var d = try Dialog.init(self.alloc, titleFor(&title_buf, kind.label(), as_root), prompt, &dialog_mod.ok_cancel, .{ .input = self.panes[1 - src_i].path });
         defer d.deinit(self.alloc);
-        if (try self.runDialog(&d) != .ok) return;
+        if (try modal.runDialog(self, &d) != .ok) return;
 
         const dest = try self.resolveTyped(src.path, d.inputText());
         defer self.alloc.free(dest);
@@ -2394,7 +2380,7 @@ pub const Ui = struct {
         var exe: ?[]u8 = null;
         defer if (exe) |e| self.alloc.free(e);
         if (s.as_root) {
-            if (!try self.sudoAuthorize()) return false;
+            if (!try rootops.sudoAuthorize(self)) return false;
             exe = try std.process.executablePathAlloc(self.io, self.alloc);
             s.exe = exe.?;
         }
@@ -2431,7 +2417,7 @@ pub const Ui = struct {
 
         var d = try Dialog.init(self.alloc, "Trash", prompt, &dialog_mod.yes_no, .{});
         defer d.deinit(self.alloc);
-        if (try self.runDialog(&d) != .yes) return;
+        if (try modal.runDialog(self, &d) != .yes) return;
 
         const xdg = if (self.environ) |env| env.get("XDG_DATA_HOME") else null;
         const home_trash = try trash_mod.homeTrashPath(self.alloc, xdg, self.home);
@@ -2464,7 +2450,7 @@ pub const Ui = struct {
         var title_buf: [64]u8 = undefined;
         var d = try Dialog.init(self.alloc, titleFor(&title_buf, "Delete", as_root), prompt, &dialog_mod.yes_no, .{ .danger = true, .focus = 1 });
         defer d.deinit(self.alloc);
-        if (try self.runDialog(&d) != .yes) return;
+        if (try modal.runDialog(self, &d) != .yes) return;
 
         if (try self.submitOp(.{ .kind = .delete, .sources = sel, .as_root = as_root, .from = p.path })) p.unmarkAll();
     }
@@ -2476,13 +2462,13 @@ pub const Ui = struct {
         var title_buf: [64]u8 = undefined;
         var d = try Dialog.init(self.alloc, titleFor(&title_buf, "Make directory", as_root), "Name of the new directory:", &dialog_mod.ok_cancel, .{ .input = "" });
         defer d.deinit(self.alloc);
-        if (try self.runDialog(&d) != .ok) return;
+        if (try modal.runDialog(self, &d) != .ok) return;
         const typed = std.mem.trim(u8, d.inputText(), " ");
         if (typed.len == 0) return;
 
         const path = try self.resolveTyped(p.path, typed);
         defer self.alloc.free(path);
-        const made = if (as_root) self.runSudoSingle(&.{ "mkdir", path }) else fileops.makeDir(self.io, path);
+        const made = if (as_root) rootops.runSudoSingle(self, &.{ "mkdir", path }) else fileops.makeDir(self.io, path);
         made catch |err| {
             if (err == error.NotRun) return;
             self.setMessage("mkdir {s}: {t}", .{ typed, err });
@@ -2508,7 +2494,7 @@ pub const Ui = struct {
             self.setMessage("menu_keys binds nothing without modifiers", .{});
             return;
         }
-        const pick = try self.runModal(MenuModal{ .ui = self, .menu = &menu });
+        const pick = try modal.runModal(self, modal.MenuModal{ .ui = self, .menu = &menu });
         switch (pick) {
             .cancel => {},
             // Not itself again: a menu inside the menu is no help.
@@ -2529,7 +2515,7 @@ pub const Ui = struct {
         defer self.alloc.free(what);
         var f = try attrdialog.ModeForm.init(self.alloc, what, @truncate(first.mode & 0o7777), p.selectionHasDir(), as_root);
         defer f.deinit(self.alloc);
-        if (try self.runModal(FormModal(attrdialog.ModeForm){ .ui = self, .form = &f }) != .set) return;
+        if (try modal.runModal(self, modal.FormModal(attrdialog.ModeForm){ .ui = self, .form = &f }) != .set) return;
 
         try self.runAttrs(.{ .change = .{ .mode = f.mode }, .sources = sel, .recursive = f.recursive(), .filter = f.filter() }, as_root);
     }
@@ -2557,7 +2543,7 @@ pub const Ui = struct {
 
         var f = try attrdialog.OwnerForm.init(self.alloc, what, user, group, p.selectionHasDir(), as_root);
         defer f.deinit(self.alloc);
-        if (try self.runModal(FormModal(attrdialog.OwnerForm){ .ui = self, .form = &f }) != .set) return;
+        if (try modal.runModal(self, modal.FormModal(attrdialog.OwnerForm){ .ui = self, .form = &f }) != .set) return;
 
         try self.runAttrs(.{ .change = .{ .owner = f.owner }, .sources = sel, .recursive = f.recursive(), .filter = f.filter() }, as_root);
     }
@@ -2569,13 +2555,13 @@ pub const Ui = struct {
     /// do again.
     fn runAttrs(self: *Ui, op: attrs.Operation, as_root: bool) !void {
         const p = &self.panes[self.active];
-        const result = if (as_root) (try self.runAttrsAsRoot(op)) orelse return else blk: {
+        const result = if (as_root) (try rootops.runAttrsAsRoot(self, op)) orelse return else blk: {
             self.root_retry = .offered;
             const r = op.run(self.io, self.alloc, self.fileHooks());
             const chosen = self.root_retry == .chosen;
             self.root_retry = .off;
             if (!chosen) break :blk r;
-            break :blk (try self.runAttrsAsRoot(op)) orelse {
+            break :blk (try rootops.runAttrsAsRoot(self, op)) orelse {
                 try self.reloadBoth();
                 return;
             };
@@ -2585,17 +2571,11 @@ pub const Ui = struct {
         try self.reportResult(op.change.kind(), result);
     }
 
-    fn runAttrsAsRoot(self: *Ui, op: attrs.Operation) !?fileops.Result {
-        var arena: std.heap.ArenaAllocator = .init(self.alloc);
-        defer arena.deinit();
-        return self.runSudo(try attrs.helperArgs(arena.allocator(), op));
-    }
-
     /// The dialogs and progress line a synchronous operation (chmod,
     /// chown) reports through, in-process or relayed from the sudo
     /// helper. A background job's questions come to the same dialogs by
     /// way of `answerJob`.
-    fn fileHooks(self: *Ui) fileops.Hooks {
+    pub fn fileHooks(self: *Ui) fileops.Hooks {
         return .{
             .ctx = self,
             .onConflict = hookConflict,
@@ -2605,73 +2585,13 @@ pub const Ui = struct {
         };
     }
 
-    /// Runs the sudo helper for `args` (see `sudo.Op`), after the
-    /// password if sudo wants one. Null when it didn't run.
-    fn runSudo(self: *Ui, args: []const []const u8) !?fileops.Result {
-        if (!try self.sudoAuthorize()) return null;
-        const exe = try std.process.executablePathAlloc(self.io, self.alloc);
-        defer self.alloc.free(exe);
-        const outcome = try sudo.run(self.io, self.alloc, exe, args, self.fileHooks());
-        defer outcome.deinit(self.alloc);
-        switch (outcome) {
-            .result => |r| return r,
-            .failed => |why| {
-                self.setMessage("sudo: {s}", .{why});
-                return null;
-            },
-        }
-    }
-
-    /// `runSudo` for a one-shot operation (mkdir, rename), as the error
-    /// it failed with, so its caller reads it like the in-process call's.
-    /// `error.NotRun` when it never ran.
-    fn runSudoSingle(self: *Ui, args: []const []const u8) anyerror!void {
-        const r = (try self.runSudo(args)) orelse return error.NotRun;
-        if (r.first_error) |err| return err;
-    }
-
-    /// Makes sure sudo will run things without asking: straight through
-    /// when it remembers a recent password (or needs none), otherwise a
-    /// masked password dialog, three tries as sudo itself gives. False
-    /// when cancelled or refused; a refusal is said in the bar.
-    fn sudoAuthorize(self: *Ui) !bool {
-        if (sudo.hasCachedCredentials(self.io)) return true;
-        var why: ?[]u8 = null;
-        defer if (why) |w| self.alloc.free(w);
-        for (0..3) |_| {
-            const prompt = if (why) |w|
-                try std.fmt.allocPrint(self.alloc, "{s}\nPassword for sudo:", .{w})
-            else
-                try self.alloc.dupe(u8, "Password for sudo:");
-            defer self.alloc.free(prompt);
-            var d = try Dialog.init(self.alloc, "sudo", prompt, &dialog_mod.ok_cancel, .{ .input = "", .masked = true });
-            defer d.deinit(self.alloc);
-            if (try self.runDialog(&d) != .ok) return false;
-
-            self.setMessage("checking the password...", .{});
-            self.renderBar() catch {};
-            switch (try sudo.checkPassword(self.io, self.alloc, d.inputText())) {
-                .ok => {
-                    self.setMessage("", .{});
-                    return true;
-                },
-                .rejected => |w| {
-                    if (why) |old| self.alloc.free(old);
-                    why = w;
-                },
-            }
-        }
-        self.setMessage("sudo: {s}", .{why.?});
-        return false;
-    }
-
     fn hookConflict(ctx: *anyopaque, src: []const u8, dest: []const u8) fileops.Conflict {
         const self: *Ui = @ptrCast(@alignCast(ctx));
         const msg = std.fmt.allocPrint(self.alloc, "Target already exists:\n{s}\n\nReplace it with:\n{s}", .{ dest, src }) catch return .cancel;
         defer self.alloc.free(msg);
         var d = Dialog.init(self.alloc, "File exists", msg, &dialog_mod.conflict_buttons, .{ .danger = true }) catch return .cancel;
         defer d.deinit(self.alloc);
-        const b = self.runDialog(&d) catch return .cancel;
+        const b = modal.runDialog(self, &d) catch return .cancel;
         return switch (b) {
             .overwrite => .overwrite,
             .skip => .skip,
@@ -2699,7 +2619,7 @@ pub const Ui = struct {
         const buttons: []const Button = if (offer_root) &dialog_mod.error_root_buttons else &dialog_mod.error_buttons;
         var d = Dialog.init(self.alloc, "Error", msg, buttons, .{ .danger = true }) catch return false;
         defer d.deinit(self.alloc);
-        const b = self.runDialog(&d) catch return false;
+        const b = modal.runDialog(self, &d) catch return false;
         if (b == .retry_as_root) {
             self.root_retry = .chosen;
             return false;
@@ -2715,7 +2635,7 @@ pub const Ui = struct {
         defer self.alloc.free(msg);
         var d = Dialog.init(self.alloc, "No trash", msg, &dialog_mod.no_trash_buttons, .{ .danger = true, .focus = dialog_mod.no_trash_skip }) catch return .cancel;
         defer d.deinit(self.alloc);
-        const b = self.runDialog(&d) catch return .cancel;
+        const b = modal.runDialog(self, &d) catch return .cancel;
         return switch (b) {
             .delete => .delete,
             .skip => .skip,
@@ -2836,7 +2756,7 @@ pub const Ui = struct {
         defer self.alloc.free(msg);
         var d = try Dialog.init(self.alloc, "Quit", msg, &dialog_mod.quit_buttons, .{});
         defer d.deinit(self.alloc);
-        switch (try self.runDialog(&d)) {
+        switch (try modal.runDialog(self, &d)) {
             .wait => {
                 self.quit_when_idle = true;
                 self.setMessage("quitting once the operations finish", .{});
@@ -2891,119 +2811,6 @@ pub const Ui = struct {
     }
 
     // ── Dialogs ─────────────────────────────────────────────────────────
-
-    /// Shows `d` and runs a nested event loop until one of its buttons is
-    /// pressed. Resizes keep redrawing everything underneath; a shutdown
-    /// answers with the dialog's escape button and ends the program.
-    pub fn runDialog(self: *Ui, d: *Dialog) !Button {
-        defer self.dialog_view.hide(self.client);
-        try self.flush();
-        try self.dialog_view.renderDialog(self.client, d, self.dialogWin());
-
-        while (true) {
-            const ev = try self.listener.next(.none) orelse continue;
-            defer ev.deinit(self.alloc);
-            switch (ev) {
-                .key => |k| if (k.pressed) {
-                    if (d.handleKey(k.key, k.mods)) |b| return b;
-                    try self.dialog_view.renderDialog(self.client, d, self.dialogWin());
-                },
-                .text, .paste => |t| {
-                    try d.handleText(self.alloc, t.text);
-                    try self.dialog_view.renderDialog(self.client, d, self.dialogWin());
-                },
-                .mouse_button => |m| if (m.pressed and m.button == .left) {
-                    if (self.dialog_view.buttonAt(d, m.cell)) |b| return b;
-                },
-                .resize => |r| {
-                    try self.handleResize(r);
-                    try self.flush();
-                    try self.dialog_view.renderDialog(self.client, d, self.dialogWin());
-                },
-                .shutdown => {
-                    self.quit = true;
-                    return d.handleKey(.escape, .{}).?;
-                },
-                else => {},
-            }
-        }
-    }
-
-    fn dialogWin(self: *const Ui) dialogview.Win {
-        return .{ .cols = self.win.cols, .rows = self.win.rows };
-    }
-
-    /// `runDialog` for F1's menu and forms: `modal` is a `MenuModal` or a
-    /// `FormModal`, and this loops on the dialog layer until it answers.
-    /// A modifier going down or up redraws it as well as the bar -- the
-    /// menu's lines say what a pick would run under them.
-    fn runModal(self: *Ui, modal: anytype) !@TypeOf(modal).Result {
-        defer self.dialog_view.hide(self.client);
-        try self.flush();
-        try modal.render();
-
-        // Typing sends a key press before its text, so text that comes
-        // before any press here belongs to the key that opened this --
-        // the `m` that picked chmod in the F1 menu -- and would otherwise
-        // land in the form's first field.
-        var pressed_here = false;
-        while (true) {
-            const ev = try self.listener.next(.none) orelse continue;
-            defer ev.deinit(self.alloc);
-            switch (ev) {
-                .key => |k| {
-                    const mods_changed = self.noteKey(k);
-                    if (!isModifierKey(k.key) and k.pressed) {
-                        pressed_here = true;
-                        if (try modal.key(k)) |r| return r;
-                    } else if (!mods_changed) continue;
-                    try self.flush();
-                    try modal.render();
-                },
-                .text => |t| if (pressed_here) {
-                    if (try modal.text(t.text)) |r| return r;
-                    try modal.render();
-                },
-                .paste => |t| {
-                    if (try modal.text(t.text)) |r| return r;
-                    try modal.render();
-                },
-                .mouse_move => |mv| if (self.noteMods(mv.mods)) {
-                    try self.flush();
-                    try modal.render();
-                },
-                .mouse_button => |m| {
-                    _ = self.noteMods(m.mods);
-                    if (m.pressed and m.button == .left) {
-                        if (self.dialog_view.cellOf(m.cell)) |c| {
-                            if (try modal.click(c, m.mods)) |r| return r;
-                        }
-                    }
-                    try self.flush();
-                    try modal.render();
-                },
-                .focus => |f| if (!f.focused and self.noteMods(.{})) {
-                    try self.flush();
-                    try modal.render();
-                },
-                .resize => |r| {
-                    try self.handleResize(r);
-                    try self.flush();
-                    try modal.render();
-                },
-                .layout => |l| {
-                    try self.handleLayout(l);
-                    try self.flush();
-                    try modal.render();
-                },
-                .shutdown => {
-                    self.quit = true;
-                    return modal.cancelled();
-                },
-                else => {},
-            }
-        }
-    }
 
     // ── Geometry ────────────────────────────────────────────────────────
 
@@ -3125,7 +2932,7 @@ pub const Ui = struct {
 
     // ── Rendering ───────────────────────────────────────────────────────
 
-    fn flush(self: *Ui) !void {
+    pub fn flush(self: *Ui) !void {
         self.syncTitle();
         for (0..2) |i| {
             // Drawn when it comes back (`toggleZoom` marks it); drawing
@@ -3369,7 +3176,7 @@ pub const Ui = struct {
     }
 
     /// The bottom bar (`keybar.zig`).
-    fn renderBar(self: *Ui) !void {
+    pub fn renderBar(self: *Ui) !void {
         self.bar_dirty = false;
         try keybar.render(self.client, .{
             .layer = self.bar_layer,
@@ -3397,7 +3204,7 @@ pub const Ui = struct {
         return homepath.displayPath(buf, path, self.home, max_cols);
     }
 
-    fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
+    pub fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
         self.message.set(fmt, args);
         self.bar_dirty = true;
     }
@@ -3407,75 +3214,12 @@ pub const Ui = struct {
     }
 };
 
-/// The F1 menu under `Ui.runModal`.
-const MenuModal = struct {
-    ui: *Ui,
-    menu: *attrdialog.Menu,
-
-    pub const Result = attrdialog.Menu.Pick;
-
-    fn key(self: MenuModal, k: glyphwire.KeyEvent) !?Result {
-        return self.menu.handleKey(k.key, k.mods);
-    }
-
-    fn text(_: MenuModal, _: []const u8) !?Result {
-        return null;
-    }
-
-    /// The entries start on the dialog's third row.
-    fn click(self: MenuModal, cell: glyphwire.CellPos, mods: glyphwire.Mods) !?Result {
-        if (cell.row < 2) return null;
-        return self.menu.click(cell.row - 2, mods);
-    }
-
-    fn cancelled(_: MenuModal) Result {
-        return .cancel;
-    }
-
-    fn render(self: MenuModal) !void {
-        const ui = self.ui;
-        try ui.dialog_view.renderMenu(ui.client, self.menu, &ui.menu_keymap, ui.held, ui.dialogWin());
-    }
-};
-
-/// `attrdialog.ModeForm` or `.OwnerForm` under `Ui.runModal`.
-fn FormModal(comptime T: type) type {
-    return struct {
-        const Self = @This();
-        ui: *Ui,
-        form: *T,
-
-        pub const Result = attrdialog.Answer;
-
-        fn key(self: Self, k: glyphwire.KeyEvent) !?Result {
-            return self.form.handleKey(self.ui.alloc, k.key, k.mods);
-        }
-
-        fn text(self: Self, s: []const u8) !?Result {
-            return self.form.handleText(self.ui.alloc, s);
-        }
-
-        fn click(self: Self, cell: glyphwire.CellPos, _: glyphwire.Mods) !?Result {
-            return self.form.click(self.ui.alloc, cell.row, cell.col);
-        }
-
-        fn cancelled(_: Self) Result {
-            return .cancel;
-        }
-
-        fn render(self: Self) !void {
-            const ui = self.ui;
-            try ui.dialog_view.renderForm(ui.client, &self.form.form, ui.dialogWin());
-        }
-    };
-}
-
-/// Whether `key` is a modifier on its own: it changes what the bar and
-/// the F1 menu show, and is never a command.
 fn nowNs(io: std.Io) i96 {
     return std.Io.Clock.awake.now(io).nanoseconds;
 }
 
+/// Whether `key` is a modifier on its own: it changes what the bar and
+/// the F1 menu show, and is never a command.
 fn isModifierKey(key: glyphwire.Key) bool {
     return key.isModifier();
 }

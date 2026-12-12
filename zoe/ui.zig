@@ -225,18 +225,10 @@ pub fn finderStyle(th: *const themes.Stored) finderpopup.Style {
     };
 }
 
-/// The Ctrl+Shift+P command palette's look: the finder's colours, in the
-/// palette's top-anchored shape (`applib/palette.zig`).
+/// The Ctrl+Shift+P command palette's look: the one every program's
+/// palette has (`palette.styleFromTheme`).
 pub fn paletteStyle(th: *const themes.Stored) palette_mod.Style {
-    var s = palette_mod.default_style;
-    const f = finderStyle(th);
-    s.frame_style = f.frame_style;
-    s.bg = f.bg;
-    s.selected_bg = f.selected_bg;
-    s.selected_fg = f.selected_fg;
-    s.text_fg = f.text_fg;
-    s.dim_fg = f.dim_fg;
-    return s;
+    return palette_mod.styleFromTheme(th, .{});
 }
 
 /// The extension list's look: the palette's colours, centred like a

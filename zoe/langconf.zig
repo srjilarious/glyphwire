@@ -18,7 +18,7 @@
 //! zoe runs on the built-in languages, the `default` theme, injection
 //! enabled, and a 4-cell expanding Tab.
 //!
-//! Split out here (rather than in `ui.zig`) so `tests/zoe_tests.zig` can
+//! Split out here (rather than in `ui.zig`) so `tests/zoe_*_tests.zig` can
 //! exercise the parse without a Lua state wired into a running client,
 //! matching how `ls/config.zig` sits in `ls_support`.
 
@@ -34,7 +34,7 @@ const shellpanel = @import("applib").shellpanel;
 const actions = @import("actions.zig");
 const editor = @import("editor.zig");
 const lsp = @import("lsp.zig");
-const diskwatch = @import("diskwatch.zig");
+const inotify = @import("applib").inotify;
 const fileformat = @import("fileformat.zig");
 const session = @import("session.zig");
 
@@ -277,10 +277,11 @@ pub const Config = struct {
     /// panel takes, each way. Default 80; clamped to 10..100.
     shell_float_percent: u8 = shellpanel.default_float_percent,
     /// `config.file_watch` -- what notices an open file changing or
-    /// vanishing on disk: `"poll"` (the default, a stat a second),
-    /// `"inotify"` (Linux; poll elsewhere) or `"off"`. See
-    /// `zoe/diskwatch.zig`.
-    file_watch: diskwatch.Mode = .poll,
+    /// vanishing on disk: `"auto"` (the default: inotify, but a stat a
+    /// second on network and FUSE mounts), `"inotify"` (everywhere; Linux
+    /// only), `"poll"` (a stat a second) or `"off"`. See
+    /// `applib/inotify.zig` and `zoe/diskwatch.zig`.
+    file_watch: inotify.Mode = .auto,
     /// `config.unignore` -- globs, relative to a workspace folder, that
     /// Ctrl+P and the tree's `/` search list even though a `.gitignore`
     /// excludes them. The repository's own linked worktrees need no entry
@@ -364,7 +365,7 @@ pub fn load(
 }
 
 /// The parse half of `load`, over config text already in hand. Split out so
-/// `tests/zoe_tests.zig` can exercise it against a string -- which is the
+/// `tests/zoe_*_tests.zig` can exercise it against a string -- which is the
 /// whole reason this file isn't part of `ui.zig` (see the module comment),
 /// and what `config.lsp`'s merge-by-name rules are checked against.
 ///
@@ -431,7 +432,7 @@ const Apply = struct {
         if (conf.boolean(lua, "backups")) |v| cfg.backups = v;
         if (conf.enumValue(lua, shellpanel.Position, "shell_position")) |v| cfg.shell_position = v;
         if (conf.uint(lua, u8, "shell_float_percent", float_percent)) |v| cfg.shell_float_percent = v;
-        if (conf.enumValue(lua, diskwatch.Mode, "file_watch")) |v| cfg.file_watch = v;
+        if (conf.enumValue(lua, inotify.Mode, "file_watch")) |v| cfg.file_watch = v;
         if (conf.stringList(lua, a, "unignore")) |v| cfg.unignore = v;
         readLsp(lua, a, cfg);
         // Per-mode tables (`global`, `normal`, `visual`, `insert`; see

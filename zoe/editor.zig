@@ -34,6 +34,7 @@ const fold = @import("fold.zig");
 const substitute = @import("substitute.zig");
 const tabs = @import("tabs.zig");
 const fileformat = @import("fileformat.zig");
+const excommands = @import("excommands.zig");
 
 const Buffer = buffer.Buffer;
 const Pos = buffer.Pos;
@@ -973,7 +974,7 @@ pub const Editor = struct {
 
     /// A plain `:w` on a read-only buffer: refused with E45. True when
     /// it was.
-    fn refuseReadOnlyWrite(self: *Editor) bool {
+    pub fn refuseReadOnlyWrite(self: *Editor) bool {
         if (!self.buf.format.read_only) return false;
         self.setStatus(read_only_write_msg, .{});
         return true;
@@ -1632,7 +1633,7 @@ pub const Editor = struct {
 
     /// Moves the cursor, refreshing the sticky column for a horizontal
     /// move and preserving it for a vertical one.
-    fn moveTo(self: *Editor, offset: usize, horizontal: bool) void {
+    pub fn moveTo(self: *Editor, offset: usize, horizontal: bool) void {
         self.cursor = offset;
         if (horizontal) self.syncSticky();
     }
@@ -3765,362 +3766,7 @@ pub const Editor = struct {
         // `:w` to a bad path) is still there to fix with Up -- vim does
         // the same.
         if (self.cmd_history) |h| try h.record(line);
-
-        // A line range in front of `:s` (`:%s`, `:'<,'>s`, `:5,$s`), or
-        // standing alone as a jump to its last line (`:'<,'>`). A range
-        // in front of anything else is left to the forms below, which
-        // read `:42` and `:+3` their own way.
-        const parsed = substitute.parseRange(line, self.rangeContext());
-        const sub_arg = substitute.commandArg(parsed.rest);
-        if (sub_arg != null or (parsed.explicit and parsed.rest.len == 0)) {
-            if (parsed.err) |e| {
-                switch (e) {
-                    .invalid_range => self.setStatus("E16: Invalid range", .{}),
-                    .mark_not_set => self.setStatus("E20: Mark not set", .{}),
-                }
-                return .none;
-            }
-            if (sub_arg) |arg| {
-                try self.substituteCommand(parsed.range, arg);
-            } else {
-                self.moveTo(motion.gotoLine(self.buf, parsed.range.?.last), true);
-            }
-            return .none;
-        }
-
-        // `:42` -- jump to a line.
-        if (allDigits(line)) {
-            const n = std.fmt.parseInt(usize, line, 10) catch return .none;
-            self.moveTo(motion.gotoLine(self.buf, if (n == 0) 0 else n - 1), true);
-            return .none;
-        }
-
-        // `:$`, `:.`, `:+N`, `:-N`, and `:{count}{motion}` (`:23k`) --
-        // a line address or a normal-mode motion typed on the `:` line.
-        if (self.commandLineJump(line)) return .none;
-
-        const name_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
-        const name = line[0..name_end];
-        const arg = std.mem.trim(u8, line[name_end..], " \t");
-
-        self.cmd_arg.clearRetainingCapacity();
-        try self.cmd_arg.appendSlice(self.alloc, arg);
-        const arg_opt: ?[]const u8 = if (self.cmd_arg.items.len == 0) null else self.cmd_arg.items;
-
-        const eq = std.mem.eql;
-        // `:noh` -- drop the search highlight, keeping the pattern so `n`
-        // still works. vim spells it `:nohlsearch`; both are here because
-        // nobody types the long one.
-        if (eq(u8, name, "noh") or eq(u8, name, "nohl") or eq(u8, name, "nohlsearch")) {
-            self.search_hl = false;
-            self.search_match = null;
-            return .none;
-        }
-        if (eq(u8, name, "cd") or eq(u8, name, "chdir")) return .{ .chdir = arg_opt };
-        if (eq(u8, name, "pwd")) return .pwd;
-        // The bare forms of these, and `:open` / `:saveas`, put up the
-        // file dialog to pick what was left out.
-        if (eq(u8, name, "addfolder")) {
-            return if (arg_opt) |a| .{ .add_folder = a } else .{ .file_dialog = .{ .kind = .add_folder } };
-        }
-        if (eq(u8, name, "rmfolder")) return .{ .remove_folder = arg_opt };
-        if (eq(u8, name, "wssave")) return .{ .ws_save = arg_opt };
-        if (eq(u8, name, "wsopen") or eq(u8, name, "wsopen!")) {
-            const force = name.len == "wsopen!".len;
-            return if (arg_opt) |a| .{ .ws_open = .{ .path = a, .force = force } } else .{ .file_dialog = .{ .kind = .open_workspace, .force = force } };
-        }
-        // `:open <path>` is `:e <path>`; bare, it asks which.
-        if (eq(u8, name, "open") or eq(u8, name, "o")) {
-            return if (arg_opt) |a| .{ .edit = a } else .{ .file_dialog = .{ .kind = .open_file } };
-        }
-        // `:saveas <path>` is `:w <path>`; bare, it asks where.
-        if (eq(u8, name, "saveas") or eq(u8, name, "sav")) {
-            return if (arg_opt) |a| .{ .write = .{ .path = a, .force = false } } else .{ .file_dialog = .{ .kind = .save_as } };
-        }
-        if (eq(u8, name, "set")) {
-            // The one option that is the host's: which language the
-            // buffer is in. Empty after the `=` goes back to auto.
-            if (setSyntaxValue(arg_opt)) |val| return .{ .set_syntax = if (val.len == 0) null else val };
-            self.applySet(arg_opt);
-            return .none;
-        }
-        // `:syntax` alone is the picker, `:syntax <name>` sets it, and
-        // `:setsyntax` is the same set with a bare form for auto.
-        if (eq(u8, name, "syntax") or eq(u8, name, "syn")) {
-            return if (arg_opt) |a| .{ .set_syntax = a } else .syntax_picker;
-        }
-        if (eq(u8, name, "setsyntax")) return .{ .set_syntax = arg_opt };
-        // A read-only buffer is only written with the `!` form -- vim's
-        // E45 -- and then only if the file itself is writable. A `:w
-        // <other name>` is a copy, not a change to this file, and is let
-        // through.
-        if (eq(u8, name, "w") or eq(u8, name, "write")) {
-            if (arg_opt == null and self.refuseReadOnlyWrite()) return .none;
-            return .{ .write = .{ .path = arg_opt, .force = false } };
-        }
-        if (eq(u8, name, "w!") or eq(u8, name, "write!")) return .{ .write = .{ .path = arg_opt, .force = true } };
-        // The all-buffer forms. Only the UI sees every buffer, so these
-        // just name what was asked; the E37 / E45 checks are its.
-        if (eq(u8, name, "wa") or eq(u8, name, "wall")) return .write_all;
-        if (eq(u8, name, "qa") or eq(u8, name, "qall") or eq(u8, name, "quitall"))
-            return .{ .quit_all = .{ .force = false } };
-        if (eq(u8, name, "qa!") or eq(u8, name, "qall!") or eq(u8, name, "quitall!"))
-            return .{ .quit_all = .{ .force = true } };
-        if (eq(u8, name, "wqa") or eq(u8, name, "wqall") or eq(u8, name, "xa") or eq(u8, name, "xall"))
-            return .write_quit_all;
-        if (eq(u8, name, "grep") or eq(u8, name, "gr")) return .{ .grep = arg_opt };
-        // `:view <path>` is `:e <path>` opening the file read-only; a
-        // bare `:view` makes this buffer read-only.
-        if (eq(u8, name, "view") or eq(u8, name, "vie")) {
-            if (arg_opt == null) {
-                self.buf.format.read_only = true;
-                self.setStatus("read-only", .{});
-                return .none;
-            }
-            return .{ .view = arg_opt.? };
-        }
-        if (eq(u8, name, "e") or eq(u8, name, "edit")) {
-            // A *bare* `:e` re-reads this buffer from disk and throws
-            // away unsaved changes, so it needs the same guard `:q` has.
-            // `:e <path>` opens another buffer in another tab and
-            // abandons nothing.
-            if (arg_opt == null and self.buf.dirty) {
-                self.setStatus("E37: No write since last change (add ! to override)", .{});
-                return .none;
-            }
-            return .{ .edit = arg_opt };
-        }
-        if (eq(u8, name, "e!") or eq(u8, name, "edit!")) return .{ .edit = arg_opt };
-        if (eq(u8, name, "bn") or eq(u8, name, "bnext")) return .{ .buffer_step = .{ .forward = true } };
-        if (eq(u8, name, "bp") or eq(u8, name, "bprev") or eq(u8, name, "bprevious"))
-            return .{ .buffer_step = .{ .forward = false } };
-        if (eq(u8, name, "ene") or eq(u8, name, "enew")) return .buffer_new;
-        if (eq(u8, name, "bd!") or eq(u8, name, "bdelete!")) return .{ .buffer_close = .{ .force = true } };
-        if (tabCloseCommand(name)) |tc| return .{ .tabs_close = tc };
-        if (eq(u8, name, "bd") or eq(u8, name, "bdelete")) {
-            if (self.buf.dirty) {
-                self.setStatus("E37: No write since last change (add ! to override)", .{});
-                return .none;
-            }
-            return .{ .buffer_close = .{ .force = false } };
-        }
-        if (eq(u8, name, "vs") or eq(u8, name, "vsp") or eq(u8, name, "vsplit"))
-            return .{ .split = .{ .vertical = true, .path = arg_opt } };
-        if (eq(u8, name, "sp") or eq(u8, name, "split"))
-            return .{ .split = .{ .vertical = false, .path = arg_opt } };
-        if (eq(u8, name, "clo") or eq(u8, name, "close")) return .close_group;
-        if (eq(u8, name, "zoom")) return .zoom_group;
-        // `:lsp` reports which language servers are attached; `:lsp restart`
-        // brings back one that crashed. The editor core knows about neither,
-        // so both are just relayed (see `Outcome.lsp_status`).
-        if (eq(u8, name, "lsp")) return .{ .lsp_status = arg_opt };
-        if (eq(u8, name, "diag") or eq(u8, name, "diagnostics")) return .diag_list;
-        if (eq(u8, name, "extensions")) return .extensions_list;
-        if (eq(u8, name, "themes")) return .theme_picker;
-        if (eq(u8, name, "recover")) return .recover;
-        if (eq(u8, name, "theme") or eq(u8, name, "colo") or eq(u8, name, "colorscheme")) return .{ .theme = arg_opt };
-        if (eq(u8, name, "shell")) return .{ .shell_position = arg_opt };
-        if (eq(u8, name, "wq") or eq(u8, name, "x")) {
-            // Nothing to write in an untouched read-only buffer: it is a
-            // plain `:q`.
-            if (arg_opt == null and self.buf.format.read_only and !self.buf.dirty) return .{ .quit = .{ .force = false } };
-            if (arg_opt == null and self.refuseReadOnlyWrite()) return .none;
-            return .{ .write_quit = .{ .path = arg_opt, .force = false } };
-        }
-        if (eq(u8, name, "q!") or eq(u8, name, "quit!")) return .{ .quit = .{ .force = true } };
-        if (eq(u8, name, "wq!") or eq(u8, name, "x!")) return .{ .write_quit = .{ .path = arg_opt, .force = true } };
-        if (eq(u8, name, "q") or eq(u8, name, "quit")) {
-            if (self.buf.dirty and !self.hot_exit) {
-                self.setStatus("E37: No write since last change (add ! to override)", .{});
-                return .none;
-            }
-            return .{ .quit = .{ .force = false } };
-        }
-
-        self.setStatus("E492: Not an editor command: {s}", .{name});
-        return .none;
-    }
-
-    /// The value of a `:set syntax=<name>` argument (vim's `filetype=`
-    /// and `ft=` too), possibly empty; null for any other option.
-    fn setSyntaxValue(arg: ?[]const u8) ?[]const u8 {
-        const a = arg orelse return null;
-        const eq_at = std.mem.indexOfScalar(u8, a, '=') orelse return null;
-        const opt = std.mem.trim(u8, a[0..eq_at], " \t");
-        for ([_][]const u8{ "syntax", "filetype", "ft" }) |n| {
-            if (std.mem.eql(u8, opt, n)) return std.mem.trim(u8, a[eq_at + 1 ..], " \t");
-        }
-        return null;
-    }
-
-    /// The options `:set` understands, all of them `name=value` with
-    /// spaces around the `=` tolerated (`:set lineno = relative`):
-    ///
-    ///  - `lineno=off|absolute|relative` -- the line-number gutter
-    ///  - `tabwidth=N`                   -- cells between tab stops
-    ///  - `expandtab=on|off`             -- Tab inserts spaces
-    ///  - `whitespace=on|off`            -- mark spaces and tabs
-    ///  - `wrap=on|off`                  -- soft-wrap long lines (vim's
-    ///                                      bare `wrap` / `nowrap` too)
-    ///  - `autoindent=on|off`            -- indent new lines
-    ///  - `autoclose=on|off`             -- close brackets and quotes
-    ///  - `foldcolumn=on|off`            -- the fold markers' column
-    ///
-    /// An unknown option name or value leaves the setting as it was and
-    /// reports the matching vim error. `zoe/ui.zig` pushes whatever
-    /// changed to every open buffer, so `:set` reads as session-wide.
-    ///
-    /// `syntax=<name>` is the exception: it is this buffer's alone, and
-    /// handed to `zoe/ui.zig` as `Outcome.set_syntax` (`setSyntaxValue`).
-    fn applySet(self: *Editor, arg: ?[]const u8) void {
-        const a = arg orelse {
-            self.setStatus("E518: Unknown option: {s}", .{""});
-            return;
-        };
-        // vim's own spelling of the one boolean people reach for most.
-        const bare = std.mem.trim(u8, a, " \t");
-        if (std.mem.eql(u8, bare, "wrap") or std.mem.eql(u8, bare, "nowrap")) {
-            self.wrap = std.mem.eql(u8, bare, "wrap");
-            return;
-        }
-        // The same for read-only, and a bare option name asking what
-        // this buffer's file format is.
-        if (std.mem.eql(u8, bare, "ro") or std.mem.eql(u8, bare, "readonly")) {
-            self.buf.format.read_only = true;
-            return;
-        }
-        if (std.mem.eql(u8, bare, "noro") or std.mem.eql(u8, bare, "noreadonly")) {
-            self.buf.format.read_only = false;
-            return;
-        }
-        if (std.mem.eql(u8, bare, "ff") or std.mem.eql(u8, bare, "fileformat")) {
-            self.reportFormat();
-            return;
-        }
-        const eq_at = std.mem.indexOfScalar(u8, a, '=') orelse {
-            self.setStatus("E518: Unknown option: {s}", .{a});
-            return;
-        };
-        const opt = std.mem.trim(u8, a[0..eq_at], " \t");
-        const val = std.mem.trim(u8, a[eq_at + 1 ..], " \t");
-
-        if (std.mem.eql(u8, opt, "lineno")) {
-            self.line_numbers = if (std.mem.eql(u8, val, "off"))
-                .off
-            else if (std.mem.eql(u8, val, "absolute"))
-                .absolute
-            else if (std.mem.eql(u8, val, "relative"))
-                .relative
-            else {
-                self.setStatus("E474: Invalid argument: lineno={s}", .{val});
-                return;
-            };
-            return;
-        }
-        if (std.mem.eql(u8, opt, "tabwidth")) {
-            const n = std.fmt.parseInt(usize, val, 10) catch 0;
-            if (n < 1 or n > max_tab_width) {
-                self.setStatus("E474: Invalid argument: tabwidth={s}", .{val});
-                return;
-            }
-            self.tab_width = n;
-            return;
-        }
-        if (std.mem.eql(u8, opt, "expandtab")) {
-            self.expand_tab = parseFlag(val) orelse {
-                self.setStatus("E474: Invalid argument: expandtab={s}", .{val});
-                return;
-            };
-            return;
-        }
-        if (std.mem.eql(u8, opt, "wrap")) {
-            self.wrap = parseFlag(val) orelse {
-                self.setStatus("E474: Invalid argument: wrap={s}", .{val});
-                return;
-            };
-            return;
-        }
-        if (std.mem.eql(u8, opt, "whitespace")) {
-            self.show_whitespace = parseFlag(val) orelse {
-                self.setStatus("E474: Invalid argument: whitespace={s}", .{val});
-                return;
-            };
-            return;
-        }
-        if (std.mem.eql(u8, opt, "autoindent")) {
-            self.auto_indent = parseFlag(val) orelse {
-                self.setStatus("E474: Invalid argument: autoindent={s}", .{val});
-                return;
-            };
-            return;
-        }
-        if (std.mem.eql(u8, opt, "autoclose")) {
-            self.auto_close = parseFlag(val) orelse {
-                self.setStatus("E474: Invalid argument: autoclose={s}", .{val});
-                return;
-            };
-            return;
-        }
-        if (std.mem.eql(u8, opt, "foldcolumn")) {
-            self.fold_column = parseFlag(val) orelse {
-                self.setStatus("E474: Invalid argument: foldcolumn={s}", .{val});
-                return;
-            };
-            return;
-        }
-        // The file-format options belong to this buffer's file, not the
-        // session: they live on `Buffer.format` and are not pushed to the
-        // other buffers.
-        if (std.mem.eql(u8, opt, "ff") or std.mem.eql(u8, opt, "fileformat")) {
-            const ending = fileformat.LineEnding.parse(val) orelse {
-                self.setStatus("E474: Invalid argument: ff={s}", .{val});
-                return;
-            };
-            self.buf.setLineEnding(ending);
-            self.reportFormat();
-            return;
-        }
-        if (std.mem.eql(u8, opt, "ro") or std.mem.eql(u8, opt, "readonly")) {
-            self.buf.format.read_only = parseFlag(val) orelse {
-                self.setStatus("E474: Invalid argument: readonly={s}", .{val});
-                return;
-            };
-            return;
-        }
-        // `default` hands the choice back to the language's and the
-        // global setting.
-        if (std.mem.eql(u8, opt, "trim")) {
-            self.buf.format.trim_trailing_whitespace = parseOverride(val) orelse {
-                self.setStatus("E474: Invalid argument: trim={s}", .{val});
-                return;
-            };
-            return;
-        }
-        if (std.mem.eql(u8, opt, "finalnewline") or std.mem.eql(u8, opt, "fixeol")) {
-            self.buf.format.insert_final_newline = parseOverride(val) orelse {
-                self.setStatus("E474: Invalid argument: finalnewline={s}", .{val});
-                return;
-            };
-            return;
-        }
-        self.setStatus("E518: Unknown option: {s}", .{opt});
-    }
-
-    /// `on` / `off` as a per-buffer override, `default` as none. The
-    /// outer null is a value that is none of those.
-    fn parseOverride(val: []const u8) ??bool {
-        if (std.mem.eql(u8, val, "default")) return @as(?bool, null);
-        const f = parseFlag(val) orelse return null;
-        return @as(?bool, f);
-    }
-
-    /// `fileformat=crlf` on the status line, `[RO]` after it when the
-    /// buffer is read-only.
-    fn reportFormat(self: *Editor) void {
-        self.setStatus("fileformat={s}{s}", .{
-            self.buf.format.line_ending.name(),
-            if (self.buf.format.read_only) " [RO]" else "",
-        });
+        return excommands.run(self, line);
     }
 
     /// The `:` forms that move the cursor rather than run a command:
@@ -4134,7 +3780,7 @@ pub const Editor = struct {
     /// A leading digit is what distinguishes the motion form from a
     /// command, so `:w` / `:q` / `:e` still dispatch normally. Returns
     /// true when `line` was one of these and the cursor has been moved.
-    fn commandLineJump(self: *Editor, line: []const u8) bool {
+    pub fn commandLineJump(self: *Editor, line: []const u8) bool {
         if (line.len == 0) return false;
 
         if (std.mem.eql(u8, line, "$")) {
@@ -4206,7 +3852,7 @@ pub const Editor = struct {
     /// the last line, and the last visual selection's lines for `'<` and
     /// `'>`. That selection's ends are clamped, since the text may have
     /// shrunk under them since.
-    fn rangeContext(self: *const Editor) substitute.Context {
+    pub fn rangeContext(self: *const Editor) substitute.Context {
         const visual: ?substitute.LineRange = if (self.last_visual) |v| blk: {
             const end = self.buf.len();
             break :blk .{
@@ -4226,7 +3872,7 @@ pub const Editor = struct {
     /// undo step, and the cursor ends on the last line it changed, as in
     /// vim. See `substitute.zig` for what the pattern and replacement
     /// mean.
-    fn substituteCommand(self: *Editor, range: ?substitute.LineRange, arg: []const u8) !void {
+    pub fn substituteCommand(self: *Editor, range: ?substitute.LineRange, arg: []const u8) !void {
         var cmd: substitute.Command = if (arg.len == 0) blk: {
             // A bare `:s` keeps the pattern and replacement but, as in
             // vim, not the flags.
@@ -4765,46 +4411,9 @@ pub const Editor = struct {
     }
 };
 
-/// A boolean `:set` value. vim writes these as `:set expandtab` /
-/// `:set noexpandtab`, but every option here takes `name=value`, so the
-/// spellings are the ones a config file would use. Null is "not a
-/// boolean", which the caller turns into E474.
-/// The bulk tab close a `:` command name asks for, if it is one:
-/// `:tabcloseleft` / `:tabcloseright` / `:tabonly` (vim's `:tabo` too),
-/// each forced by a trailing `!`.
-pub fn tabCloseCommand(name: []const u8) ?Outcome.TabsClose {
-    const force = std.mem.endsWith(u8, name, "!");
-    const bare = if (force) name[0 .. name.len - 1] else name;
-    const eq = std.mem.eql;
-    const which: tabs.CloseSet = if (eq(u8, bare, "tabcloseleft"))
-        .left
-    else if (eq(u8, bare, "tabcloseright"))
-        .right
-    else if (eq(u8, bare, "tabo") or eq(u8, bare, "tabonly"))
-        .others
-    else
-        return null;
-    return .{ .which = which, .force = force };
-}
-
-fn parseFlag(val: []const u8) ?bool {
-    const yes = [_][]const u8{ "on", "true", "yes", "1" };
-    const no = [_][]const u8{ "off", "false", "no", "0" };
-    for (yes) |v| if (std.ascii.eqlIgnoreCase(val, v)) return true;
-    for (no) |v| if (std.ascii.eqlIgnoreCase(val, v)) return false;
-    return null;
-}
-
 /// A space or a tab -- the whitespace `J` eats and `<<` gives back.
 fn isBlank(b: u8) bool {
     return b == ' ' or b == '\t';
-}
-
-fn allDigits(s: []const u8) bool {
-    for (s) |c| {
-        if (!std.ascii.isDigit(c)) return false;
-    }
-    return s.len > 0;
 }
 
 /// `dw`'s one special case: where a bare `w` would jump to the next line,

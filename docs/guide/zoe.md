@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.36.0. Every key is in the
+This page covers `zoe` 0.37.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -257,7 +257,7 @@ config = {
     page_lines = 35,
     shell_position = "bottom",   -- "top", "left", "right", "float"
     backups = true,
-    file_watch = "poll",         -- "inotify", "off"
+    file_watch = "auto",         -- "inotify", "poll", "off"
     theme = "tokyo-night",       -- zoe's own theme (`:theme config`); absent follows the window
     line_ending = "lf",          -- "crlf": for new files, and mixed ones on save
     trim_trailing_whitespace = true,

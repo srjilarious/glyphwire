@@ -40,7 +40,7 @@ const syntax = @import("applib").syntax;
 const themes = @import("applib").theme;
 const role = glyphwire.Color.role;
 
-const rg = @import("rg.zig");
+const rg = @import("applib").rg;
 
 const NodeInput = glyphwire.Client.OutlineNodeInput;
 const RunInput = glyphwire.Client.OutlineRunInput;

@@ -312,9 +312,11 @@ closes the list. Dotfiles are offered once the name starts with `.`.
 | `:wssave [file]` | Save the workspace to a `.zoe-workspace` (bare: the one opened from or last saved to; also done on `:q`, `:wq` and window close) |
 | `:wsopen [file]` `:wsopen! [file]` | Open a saved workspace, closing every tab (`!` discards changes; bare: pick it in the file dialog) |
 | `:noh` | Clear the search highlight |
+| `:set name` / `:set noname` / `:set name!` | Any on/off option below on, off, or flipped (`:set noexpandtab`, `:set wrap!`) |
+| `:set name?` | Show an option's value (bare `:set name` shows a non-switch one too) |
 | `:set lineno=off\|absolute\|relative` | Line numbers |
 | `:set tabwidth=N`, `expandtab=on\|off`, `whitespace=on\|off` | Indent and whitespace display |
-| `:set wrap=on\|off` (or `:set wrap` / `:set nowrap`) | Soft-wrap long lines at word breaks |
+| `:set wrap=on\|off` | Soft-wrap long lines at word breaks |
 | `:set autoindent=on\|off`, `autoclose=on\|off` | Auto-indent; closing brackets and quotes |
 | `:set foldcolumn=on\|off` | The fold markers' gutter column |
 | `:set ff=lf\|crlf` (`fileformat=`, also `unix` / `dos`) | Convert this file's line endings on the next save; bare `:set ff` shows them. This buffer only |
@@ -359,9 +361,10 @@ its mode and owner (hard-linked files, and ones in a directory you can't
 write, are written in place). A
 file deleted (or moved away) puts a red ✘ in front of its tab's name and leaves
 the buffer as it was; `:w` writes it back and clears the mark.
-`file_watch` in `zoe.conf.lua` picks what notices: `"poll"` (the default,
-a stat a second), `"inotify"` (Linux, within about 50 ms, idle otherwise)
-or `"off"`.
+`file_watch` in `zoe.conf.lua` picks what notices: `"auto"` (the
+default: inotify, but a stat a second for files on network and FUSE
+mounts), `"inotify"` (Linux, within about 50 ms, idle otherwise),
+`"poll"` (a stat a second) or `"off"`.
 
 **Unsaved changes are backed up.** About a second after an edit, a copy of
 every modified buffer is written under `$XDG_STATE_HOME/glyphwire/zoe/backups`

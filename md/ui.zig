@@ -18,7 +18,9 @@
 //! through them in reading order and Enter follows the highlighted one. What following means is `nav.zig`'s
 //! call: a `#section` scrolls, a local Markdown file replaces the page
 //! (with Backspace/Alt+Left and Alt+Right as back and forward), and
-//! everything else goes to `xdg-open`.
+//! everything else goes to `xdg-open` -- web and mail links straight
+//! away, other schemes and linked launchers or executables after a y/n
+//! in the statusline (`openLink`, `applib/openexternal.zig`).
 //!
 //! Text selects the way it does in the shell: the page layer is opted in
 //! to the host's own drag, double- and triple-click selection
@@ -49,6 +51,7 @@ const glyphwire = @import("glyphwire");
 const homepath = @import("applib").homepath;
 const StatusMessage = @import("applib").StatusMessage;
 const inotify = @import("applib").inotify;
+const openexternal = @import("applib").openexternal;
 const fullscreen = @import("applib").fullscreen;
 const lineedit = @import("applib").lineedit;
 const actions = @import("actions.zig");
@@ -208,6 +211,13 @@ pub const Ui = struct {
 
     /// A transient statusline message; cleared on the next keystroke.
     message: StatusMessage = .{},
+    /// A link target waiting on "Open ... with xdg-open? (y/n)" in the
+    /// statusline (`openLink`, `answerOpen`). Owned.
+    pending_open: ?[]u8 = null,
+    /// The key that answered `pending_open` comes again as `text`, which
+    /// must not reach the keymap (`y` is nothing, but `/` is find). Cleared
+    /// by the next key, so a key that types nothing can't eat later text.
+    swallow_text: bool = false,
     status_dirty: bool = true,
     quit: bool = false,
     /// Every key, by action: `actions.defaults` under `config.keys`.
@@ -254,9 +264,16 @@ pub const Ui = struct {
     /// which to put back.
     drawn_lit: std.AutoHashMapUnmanaged(usize, void) = .empty,
 
+    /// `config.file_watch`: how the page's file is followed (the policy
+    /// zoe and salacommander share, `applib/inotify.zig`).
+    watch_mode: inotify.Mode = .auto,
     /// The page's directory, watched so an outside write reloads it.
-    /// Null where inotify can't start; the file is polled instead.
+    /// Null under `poll` / `off`, or where inotify can't start; the file
+    /// is polled instead (except under `off`).
     watcher: ?*inotify.Watcher = null,
+    /// The page's directory is followed by polling: no watcher, a network
+    /// or FUSE mount under `auto`, or one inotify couldn't watch.
+    polled: bool = true,
     /// The page's file as last read, or null once it was reported gone
     /// (`filewatch.decide`).
     disk: ?filewatch.Stamp = null,
@@ -339,7 +356,8 @@ pub const Ui = struct {
             .max_width = max_width,
             .home = home,
             // Without it the page still follows the file, a second late.
-            .watcher = inotify.Watcher.start(alloc, listener) catch null,
+            .watch_mode = cfg.file_watch,
+            .watcher = if (inotify.wantsWatcher(cfg.file_watch)) inotify.Watcher.start(alloc, listener) catch null else null,
         };
         self.setPanelStyle(self.th.panelStyle());
         if (self.find_patch == null) try client.setLayerBackground(find_layer, role(.popup_bg));
@@ -364,6 +382,7 @@ pub const Ui = struct {
         self.line_hits.deinit(alloc);
         self.drawn_lit.deinit(alloc);
         theming.deinit(self);
+        if (self.pending_open) |t| alloc.free(t);
         if (self.watcher) |w| w.stop();
         self.client.destroyContext(self.context) catch {};
         alloc.destroy(self);
@@ -952,6 +971,13 @@ pub const Ui = struct {
     // ── Input ───────────────────────────────────────────────────────────
 
     fn handleKey(self: *Ui, k: glyphwire.KeyEvent) !void {
+        self.swallow_text = false;
+        // The question has the keyboard until it's answered. Shift on its
+        // own is not an answer.
+        if (self.pending_open != null) {
+            if (k.key.isModifier()) return;
+            return self.answerOpen(k);
+        }
         self.clearMessage();
         if (self.picker.popup.isOpen()) return theming.key(self, k);
         // The bar has the keyboard: its own keys, then its field. Nothing
@@ -964,6 +990,10 @@ pub const Ui = struct {
     /// A typed character: into the find field while the bar is up, else
     /// a typed-character binding (`/`).
     fn handleText(self: *Ui, text: []const u8) !void {
+        if (self.swallow_text) {
+            self.swallow_text = false;
+            return;
+        }
         if (self.picker.popup.isOpen()) return theming.text(self, text);
         if (self.find != null) {
             // Control characters arrive as keys; only printable text types.
@@ -1128,13 +1158,13 @@ pub const Ui = struct {
                 self.setFocus(null);
                 self.scrollTo(row);
             },
-            .external => |url| try self.openExternal(url),
+            .external => |url| try self.openLink(url, false),
             .local => |loc| {
                 defer self.alloc.free(loc.path);
                 const p = &(self.page orelse return);
                 const abs = try nav.resolve(self.alloc, p.dir(), loc.path);
                 defer self.alloc.free(abs);
-                if (!nav.isMarkdownPath(abs) and !self.isDirectory(abs)) return self.openExternal(abs);
+                if (!nav.isMarkdownPath(abs) and !self.isDirectory(abs)) return self.openLink(abs, true);
                 // Copied: `open` replaces the page, and with it the layout
                 // `loc.fragment` points into.
                 const fragment = try self.alloc.dupe(u8, loc.fragment);
@@ -1151,20 +1181,45 @@ pub const Ui = struct {
         return stat.kind == .directory;
     }
 
-    /// Hands `target` to the desktop's opener. `setsid -f` detaches it
-    /// straight away: some `xdg-open` backends block until the browser
-    /// exits, and the reader shouldn't wait for that.
-    fn openExternal(self: *Ui, target: []const u8) !void {
-        var child = std.process.spawn(self.io, .{
-            .argv = &.{ "setsid", "-f", "xdg-open", target },
-            .stdin = .ignore,
-            .stdout = .ignore,
-            .stderr = .ignore,
-        }) catch |err| {
+    /// Hands a link's target to the desktop's opener under the shared
+    /// policy (`applib/openexternal.zig`): web and mail links open, a
+    /// target that looks like an option never does, and anything else --
+    /// another scheme, or (`local`) a linked file that is a launcher or
+    /// an executable -- asks first, waiting in `pending_open`. The page
+    /// is someone else's writing; following it shouldn't start a program
+    /// the reader didn't see coming.
+    fn openLink(self: *Ui, target: []const u8, local: bool) !void {
+        var verdict = openexternal.classify(target);
+        if (verdict == .open and local and openexternal.localNeedsAsk(self.io, target)) verdict = .ask;
+        switch (verdict) {
+            .refuse => self.setMessage("not opening {s}", .{target}),
+            .open => self.spawnOpener(target),
+            .ask => {
+                const owned = try self.alloc.dupe(u8, target);
+                if (self.pending_open) |old| self.alloc.free(old);
+                self.pending_open = owned;
+                self.setMessage("Open {s} with xdg-open? (y/n)", .{target});
+            },
+        }
+    }
+
+    /// The answer to `pending_open`'s question: `y` opens it, any other
+    /// key (Escape, `n`, a stray chord) lets it go.
+    fn answerOpen(self: *Ui, k: glyphwire.KeyEvent) !void {
+        const target = self.pending_open.?;
+        self.pending_open = null;
+        defer self.alloc.free(target);
+        self.swallow_text = !k.ctrl() and !k.alt();
+        self.clearMessage();
+        const yes = !k.ctrl() and !k.alt() and k.key.letter() == 'y';
+        if (yes) self.spawnOpener(target) else self.setMessage("not opened", .{});
+    }
+
+    fn spawnOpener(self: *Ui, target: []const u8) void {
+        openexternal.spawn(self.io, target) catch |err| {
             self.setMessage("couldn't run xdg-open ({t})", .{err});
             return;
         };
-        _ = child.wait(self.io) catch {};
         self.setMessage("opening {s}", .{target});
     }
 
@@ -1522,11 +1577,12 @@ pub const Ui = struct {
         const p = &(self.page orelse return);
         self.disk = self.diskStamp(p.path);
         self.disk_due = null;
+        self.polled = self.watch_mode != .off;
         const w = self.watcher orelse return;
         w.begin();
-        // A directory that can't be watched leaves the page unfollowed
-        // until something else (`r`, a link) reads it again.
-        w.want(p.dir()) catch {};
+        // A directory inotify can't watch, or one on a network mount
+        // under `auto`, is polled.
+        self.polled = (w.follow(p.dir(), self.watch_mode) catch .poll) == .poll;
         w.sweep() catch {};
         // Whatever woke the watch before this read is already on screen.
         _ = w.takeChanged();
@@ -1538,14 +1594,16 @@ pub const Ui = struct {
     }
 
     /// Arms the look at the file: `settle_ms` after the watcher saw
-    /// something, or every `poll_ms` without a watcher. One already armed
-    /// is left alone.
+    /// something, or every `poll_ms` while the page is polled. One
+    /// already armed is left alone; `off` arms nothing.
     fn armDiskCheck(self: *Ui) void {
         if (self.disk_due != null or self.page == null) return;
-        const ms: i64 = if (self.watcher) |w| blk: {
+        if (self.watch_mode == .off) return;
+        const ms: i64 = if (self.polled) filewatch.poll_ms else blk: {
+            const w = self.watcher orelse return;
             if (!w.takeChanged()) return;
             break :blk filewatch.settle_ms;
-        } else filewatch.poll_ms;
+        };
         self.disk_due = std.Io.Clock.Timestamp.fromNow(self.io, .{ .raw = .fromMilliseconds(ms), .clock = .awake });
     }
 

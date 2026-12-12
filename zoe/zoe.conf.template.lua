@@ -248,12 +248,16 @@
 --     backups = true,
 --
 --     -- What notices an open file changing or being deleted outside
---     -- zoe (a deleted file gets a red ✘ on its tab):
---     --   "poll"     stat the open files once a second (the default)
+--     -- zoe (a deleted file gets a red ✘ on its tab). The same values
+--     -- as gwmd's file_watch and salacommander's dir_watch:
+--     --   "auto"     inotify, but "poll" for files on network and FUSE
+--     --              mounts (NFS, SMB, sshfs), where the kernel only
+--     --              hears about this machine's writes (the default)
 --     --   "inotify"  Linux only: the kernel says when, checked ~50 ms
 --     --              later, and nothing runs while nothing changes
+--     --   "poll"     stat the open files once a second
 --     --   "off"      never; :e picks up a change by hand
---     file_watch = "poll",
+--     file_watch = "auto",
 --
 --     -- Paths Ctrl+P and the tree's / search list even though a
 --     -- .gitignore excludes them, as globs from the folder's root. A

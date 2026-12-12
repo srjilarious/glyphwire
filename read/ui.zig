@@ -34,6 +34,13 @@
 //! right to left (`v`, `renderVerticalDialog`); the dialog layer's
 //! `selection_flow` then makes a drag select down the columns.
 //!
+//! **Beside this file.** The event loop, paging, the page and dialog
+//! drawing, and input routing live here; the panels and flows with state
+//! of their own have files of their own: `dictpanel.zig` (dictionary
+//! loading, lookups and the side panel), `aipanel.zig` (the AI
+//! translation, quiz and chat), `cardedit.zig` (making an Anki card: crop,
+//! preview, editor, send) and `bookmarkview.zig` (`b` / `B`).
+//!
 //! **The arrow keys do two jobs.** When the page overflows an axis they
 //! pan it; when it doesn't there's nothing to pan, so the horizontal pair
 //! turns the page instead. That's the rule every comic reader uses and it
@@ -64,6 +71,10 @@ const chat_mod = @import("gw_yomi").chat;
 const define_mod = @import("gw_yomi").define;
 const dictzip = @import("dictzip.zig");
 const bookmarks_mod = @import("bookmarks.zig");
+const aipanel = @import("aipanel.zig");
+const cardedit = @import("cardedit.zig");
+const dictpanel = @import("dictpanel.zig");
+const bookmarkview = @import("bookmarkview.zig");
 const LineEdit = @import("applib").LineEdit;
 const StatusMessage = @import("applib").StatusMessage;
 const zoom = @import("glyphwire").zoom;
@@ -83,33 +94,33 @@ const ansi = glyphwire.Color.ansi;
 const bg_page = role(.bg_dark);
 const bg_status = role(.status_bg);
 const fg_status = role(.status_fg);
-const fg_dim = role(.fg_dim);
-const fg_warn = role(.diag_warning);
+pub const fg_dim = role(.fg_dim);
+pub const fg_warn = role(.diag_warning);
 /// The OCR dialog: a solid panel so Japanese at cell size stays legible
 /// over whatever artwork it lands on.
-const bg_dialog = role(.dialog_bg);
-const fg_dialog = role(.dialog_fg);
+pub const bg_dialog = role(.dialog_bg);
+pub const fg_dialog = role(.dialog_fg);
 /// The panel's drawn border. Dimmer than its text so the frame reads as
 /// chrome rather than competing with the Japanese inside it.
-const fg_dialog_border = role(.popup_border);
+pub const fg_dialog_border = role(.popup_border);
 /// Study mode's underlines: a word the learner model has never seen you
 /// handle, and one you have needed help with. The text keeps its colour;
 /// only the line under it says which.
 const ul_unknown = role(.diag_warning);
 const ul_learning = role(.diag_info);
 /// A quiz answer, once picked: right and wrong.
-const fg_right = role(.success);
-const fg_wrong = role(.diag_error);
+pub const fg_right = role(.success);
+pub const fg_wrong = role(.diag_error);
 /// The lookup panel's term/reading line -- the same highlight as the
 /// current OCR block's outline, so the two feel like one interaction.
-const fg_lookup_term = role(.match);
+pub const fg_lookup_term = role(.match);
 /// A dictionary tag badge's text; `tagBg` gives its background.
 const fg_tag = role(.fg_strong);
 
 /// A tag badge's background by its category (`dict.Tag.category`): the
 /// dim palette row, muted enough that light text reads on all of them.
 /// Part of speech, the most common badge by far, gets blue.
-fn tagBg(category: []const u8) glyphwire.Color {
+pub fn tagBg(category: []const u8) glyphwire.Color {
     const Pair = struct { []const u8, glyphwire.Color };
     const table = [_]Pair{
         // Structured-content sense tags (Jitendex).
@@ -133,16 +144,16 @@ fn tagBg(category: []const u8) glyphwire.Color {
 const fg_hint = ansi(.bright, .cyan);
 /// The block currently in the dialog, outlined whether hints are on or
 /// not -- it is the answer to "which bubble am I reading".
-const fg_hint_current = role(.match);
+pub const fg_hint_current = role(.match);
 /// The Anki crop overlay: everything outside the box is shaded with a
 /// translucent black, so the part that goes on the card is the part
 /// still at full brightness.
-const bg_crop_shade = glyphwire.Color{ .r = 0, .g = 0, .b = 0, .a = 150 };
+pub const bg_crop_shade = glyphwire.Color{ .r = 0, .g = 0, .b = 0, .a = 150 };
 
 /// Everything the mokuro overlay needs, present only for a book that
 /// came with OCR (`archive.Archive.mokuro`) and `ocr` left on in the
 /// config.
-const Ocr = struct {
+pub const Ocr = struct {
     volume: mokuro.Volume,
     /// The current page's OCR, re-resolved on every page turn. Null for a
     /// page the sidecar has no entry for -- a common enough case (a cover
@@ -169,7 +180,7 @@ const Ocr = struct {
     in_margin: bool = false,
     /// The text the last `renderDialog` drew: the joined-and-rewrapped
     /// source and the rows it wrapped to. `rows` are slices *into*
-    /// `joined`. Kept so a stationary click on the panel (`Ui.wordLookupAt`)
+    /// `joined`. Kept so a stationary click on the panel (`dictpanel.wordLookupAt`)
     /// can turn its row/column back into source text without redoing the
     /// join/wrap `renderDialog` already did.
     ///
@@ -195,7 +206,7 @@ const Ocr = struct {
     ai_tag: ?struct { col: usize, cols: usize } = null,
 
     /// The block the dialog is showing, or null.
-    fn current(self: *const Ocr) ?*const mokuro.Block {
+    pub fn current(self: *const Ocr) ?*const mokuro.Block {
         const page = self.page orelse return null;
         const at = self.at orelse return null;
         if (at >= self.order.items.len) return null;
@@ -208,204 +219,21 @@ const Ocr = struct {
         self.text = .{};
     }
 
-    fn deinit(self: *Ocr, alloc: std.mem.Allocator) void {
+    pub fn deinit(self: *Ocr, alloc: std.mem.Allocator) void {
         self.freeText(alloc);
         self.order.deinit(alloc);
         self.volume.deinit();
     }
 };
 
-/// A dictionary lookup result shown in `Ui.dict_layer`. `match` holds
-/// every ranked hit (owned by `Ui.alloc`; `Ui.clearLookup` frees it
-/// before every replacement and on shutdown) -- not only other spellings of
-/// one word but shorter words off the same start, since
-/// `dict_mod.lookup` collects every length the way Yomitan does.
-///
-/// **`entry` indexes `match.groups`, not `match.hits`.** The panel is a
-/// list of *words*, one row per entry, with the focused one expanded in
-/// place; several spellings of one word (する and 為る) are one entry and
-/// one row. `]`/`[` move the focus (`Ui.cycleLookupHit`), which is what
-/// the dialog highlight and an Anki capture follow.
-const Lookup = struct {
-    match: dict_mod.Match,
-    entry: usize = 0,
-    /// Where the looked-up text began, as a byte offset into
-    /// `Ocr.text.joined`. Every hit's span starts here and runs its own
-    /// `source_len`, which is what the dialog's highlight follows as the
-    /// focused entry changes (`Ui.highlightLookup`).
-    source_start: usize,
+const Lookup = dictpanel.Lookup;
+const AiPanel = aipanel.AiPanel;
+const Chat = aipanel.Chat;
 
-    fn group(self: Lookup) dict_mod.Group {
-        return self.match.groups[self.entry];
-    }
+const Card = cardedit.Card;
+const CardEdit = cardedit.CardEdit;
 
-    /// The focused entry's best hit -- what the title, the highlight span
-    /// and an Anki card are all about.
-    fn current(self: Lookup) dict_mod.Hit {
-        return self.match.hits[self.group().primary];
-    }
-
-    fn count(self: Lookup) usize {
-        return self.match.groups.len;
-    }
-};
-
-/// The AI translation panel, shown in the dictionary panel's slot
-/// (`Ui.dict_layer`) -- the two replace each other, never both. Opened
-/// by `a` or a click on the dialog's ` a:AI ` tag (`Ui.startAi`).
-const AiPanel = struct {
-    phase: union(enum) {
-        /// `ai_confirm_before_send`: the first send of the session waits
-        /// here for Enter, naming where the text is about to go.
-        confirm,
-        /// A request is out. `future` runs `job.run`; `run` polls
-        /// `job.done` once a tick and `Ui.cancelAi` cancels the future.
-        sending: struct { job: *ai.Job, future: std.Io.Future(void), started: std.Io.Timestamp },
-        /// Owned, already passed through `ai.plainText`.
-        answer: []u8,
-        /// Owned: why there is no answer.
-        failure: []u8,
-        /// Study mode's question (`kind == .quiz`), parsed and shuffled.
-        /// `picked` is null until a choice is made; after that the panel
-        /// shows every choice's verdict and why.
-        quiz: struct { q: quiz_mod.Quiz, picked: ?usize = null },
-    },
-    /// A translation, or study mode's guess-first question about the
-    /// bubble (gw-yomi's `quiz`). Same request path and cache either way;
-    /// only the prompt and what is done with the answer differ.
-    kind: enum { translate, quiz } = .translate,
-    /// Owned. Kept for the send after a confirm, and for the cache write
-    /// when the answer arrives.
-    prompt: ai.Prompt,
-    key: ai_cache.Key,
-    /// What `ai_cache.Meta` records beside the answer. `highlight` is
-    /// owned (or empty).
-    page: usize,
-    block: usize,
-    highlight: []u8,
-    /// Whole seconds shown on the sending panel, so `run` only redraws it
-    /// when the count changes.
-    shown_secs: u64 = 0,
-    /// Follow-up questions about the translation (`i`, see `Chat`). Set
-    /// once a translation is showing; null for a quiz.
-    chat: ?Chat = null,
-};
-
-/// A conversation about the translation in the AI panel (gw-yomi's
-/// `chat`): questions typed under the answer, each sent with the bubble,
-/// the translation and every earlier turn. Every reply's categorized
-/// points go into the learner log as `explain` events, and the whole
-/// transcript is cached under `ai_cache.chatKey` so reopening the bubble
-/// shows it again.
-const Chat = struct {
-    /// Holds `turns` and everything they point at.
-    arena: std.heap.ArenaAllocator,
-    turns: std.ArrayList(chat_mod.Turn) = .empty,
-    key: ai_cache.Key,
-    /// The question being typed, while the field is open. It takes the
-    /// keyboard (`Ui.handleKey`, `Ui.handleText`).
-    input: ?LineEdit = null,
-    /// A question that's out. Same job and future handling as the
-    /// panel's own `.sending`; `question` is owned.
-    request: ?struct { job: *ai.Job, future: std.Io.Future(void), started: std.Io.Timestamp, question: []u8 } = null,
-    /// Owned: why the last question got no answer.
-    failure: ?[]u8 = null,
-    /// Something new is at the bottom (the field opened, a question went
-    /// out, a reply came in): the next draw scrolls down to it once, and
-    /// leaves PgUp/PgDn alone after that.
-    reveal_end: bool = false,
-};
-
-/// An Anki card being made (`c`, see anki.zig): the captured note, then
-/// three steps -- pick the image, look over the preview, send -- with
-/// `e` on the preview opening the editor (`CardEdit`) in between.
-const Card = struct {
-    note: anki.Note,
-    /// Owned: the bubble's OCR text, as the card was captured. The note's
-    /// sentence may since have been fixed in the editor; this is how the
-    /// dialog still knows the bubble is the card's (`Ui.dialogText`).
-    bubble: []u8,
-    phase: union(enum) {
-        /// Choosing the context image (`Ui.crop_rects`). `drag` is a
-        /// pointer drag in progress: where it started and the box as it
-        /// was then, so each move is applied from the start rather than
-        /// accumulated (cell-granular motion would otherwise drift).
-        crop: struct { drag: ?CropDrag = null },
-        /// The read-only field list in the side slot, waiting for Enter.
-        preview,
-        /// Changing the note's span and inputs (`e` on the preview).
-        edit: CardEdit,
-        /// `addNote` is out.
-        sending: Pending,
-        /// Owned: why the note wasn't added. Enter retries.
-        failure: []u8,
-    },
-    /// The crop box in page-image pixels. Kept when the image is skipped,
-    /// so `r` from the preview comes back to the same box.
-    box: crop.Rect,
-    /// The JapanesePod101 "is there a clip" HEAD, started with the card
-    /// so its answer is usually in by the time the preview shows.
-    probe: ?Pending = null,
-
-    const Pending = struct { job: *anki.Job, future: std.Io.Future(void) };
-    const CropDrag = struct { cell: glyphwire.CellPos, start: crop.Rect, handle: crop.Handle };
-};
-
-/// The card editor: the span of the bubble the card is about and the
-/// inputs its fields are rendered from, each a text field. A drag over the
-/// bubble's dialog, or a click on its first and then its last character,
-/// sets the span; the selection is looked up whole in the dictionary, and
-/// Ctrl+G asks the AI for a reading and meaning when the dictionary hasn't
-/// got it (a set phrase like 名の売れた, past the longest match 売れた).
-/// Enter re-creates the note from the fields; Escape leaves them.
-///
-/// The Sentence field fixes what OCR got wrong (furigana read in with the
-/// kanji, a misread character) on the card alone, not in the book's OCR.
-/// While the editor is open the dialog shows the edited text, so the span
-/// is still picked over it; an edit carries the span along
-/// (`anki.carrySpan`) or, when it crosses one of the span's ends, clears
-/// it.
-const CardEdit = struct {
-    /// Byte span in the Sentence field's text; `start == end` is a
-    /// sentence card.
-    start: usize,
-    end: usize,
-    /// A click set `start`; the next click sets the end.
-    picking_end: bool = false,
-    fields: [field_count]LineEdit,
-    /// Starts on Word, the field most edits are for.
-    focus: usize = word,
-    status: Status = .none,
-    /// Owned: why the AI gave no definition, shown with `.failed`.
-    failure: ?[]u8 = null,
-    /// The AI definition that's out.
-    request: ?struct { job: *ai.Job, future: std.Io.Future(void), key: ai_cache.Key, text: []u8 } = null,
-
-    const field_count = 5;
-    const sentence = 0;
-    const word = 1;
-    const reading = 2;
-    const meaning = 3;
-    const notes = 4;
-    const labels = [field_count][]const u8{ "Sentence", "Word", "Reading", "Meaning", "AI notes" };
-
-    fn text(self: *const CardEdit) []const u8 {
-        return self.fields[sentence].text();
-    }
-    /// How the meaning field joins and splits senses: one field, many senses.
-    const sense_sep = " / ";
-
-    const Status = enum { none, dictionary, missing, asking, ai, failed };
-};
-
-/// The bookmark list popup: the book's bookmarks and the row the cursor
-/// is on. `top` is the first row shown when there are more than fit.
-const MarkList = struct {
-    list: bookmarks_mod.List,
-    cursor: usize = 0,
-    top: usize = 0,
-};
-
+const MarkList = bookmarkview.MarkList;
 pub const Ui = struct {
     alloc: std.mem.Allocator,
     client: *glyphwire.Client,
@@ -532,7 +360,7 @@ pub const Ui = struct {
     side_reset_scroll: bool = false,
     /// The lookup panel's title size -- `conf.dictionary_title_scale` at
     /// startup, cycled 1x -> 1.5x -> 2x -> 3x -> 1x by `s` for the rest of
-    /// the session (`Ui.cycleDictTitleScale`).
+    /// the session (`dictpanel.cycleDictTitleScale`).
     dict_title_scale: glyphwire.TextScale = .x1,
     /// The OCR dialog's text size -- `conf.ocr_text_scale` at startup,
     /// cycled by `S` (`Ui.cycleOcrScale`).
@@ -719,7 +547,7 @@ pub const Ui = struct {
         // sidecar that won't parse, just leaves `ocr` null -- the reader
         // opens exactly as it did before this feature existed.
         if (conf.ocr) self.loadOcr();
-        self.loadDict();
+        dictpanel.loadDict(self);
         // Same best-effort policy: an unreadable log leaves study mode
         // without a history, not the book unopened.
         self.study = study_mod.Study.open(alloc, client.io, &self.conf, start.config_dir) catch |err| blk: {
@@ -728,94 +556,6 @@ pub const Ui = struct {
         };
 
         return self;
-    }
-
-    /// Opens `conf.dictionary`, if one is set: an unzipped directory or a
-    /// Yomitan `.zip` (installed under the config directory, `dictzip`).
-    /// Best effort, the same
-    /// policy `loadOcr` follows: a missing directory or a bank that
-    /// parses to nothing just leaves `dict` null and word lookup off,
-    /// because a book you can still read without a dictionary is not a
-    /// book that should refuse to open.
-    ///
-    /// If the directory hasn't been indexed yet, this does *not* block
-    /// on the build -- it starts `self.dict_build` and returns, so `run`
-    /// can step it one file at a time behind a progress panel instead of
-    /// freezing the reader for however long indexing a real dictionary
-    /// takes.
-    fn loadDict(self: *Ui) void {
-        if (self.conf.dictionary.len == 0) return;
-        const load = dictzip.open(self.alloc, self.client.io, self.conf.dictionary, self.config_dir) catch |err| {
-            std.log.warn("gw-read: couldn't load dictionary '{s}' ({t}); lookup off", .{ self.conf.dictionary, err });
-            return;
-        };
-        switch (load) {
-            .ready => |d| self.finishDictLoad(d),
-            .building => |b| {
-                self.dict_build = b;
-                self.dict_build_dirty = true;
-            },
-        }
-    }
-
-    /// Starts (or finishes) loading `conf.frequency_dictionary`, the same
-    /// way `loadDict` does for the term dictionary and with the same
-    /// best-effort policy: anything wrong with it leaves `freq` null and
-    /// ranking exactly as it was, because a dictionary that ranks its hits
-    /// less well is not a reason to refuse to open a book.
-    ///
-    /// Called only once the term dictionary is in hand, so that the two
-    /// builds queue through `dict_build` one after the other rather than
-    /// competing for the one progress panel.
-    fn loadFreqDict(self: *Ui) void {
-        if (self.conf.frequency_dictionary.len == 0) return;
-        const load = dictzip.open(self.alloc, self.client.io, self.conf.frequency_dictionary, self.config_dir) catch |err| {
-            std.log.warn(
-                "gw-read: couldn't load frequency dictionary '{s}' ({t}); ranking unchanged",
-                .{ self.conf.frequency_dictionary, err },
-            );
-            return;
-        };
-        switch (load) {
-            .ready => |d| self.finishFreqLoad(d),
-            .building => |b| {
-                self.dict_build = b;
-                self.dict_build_is_freq = true;
-                self.dict_build_dirty = true;
-            },
-        }
-    }
-
-    /// Tail of both `loadFreqDict` paths. A directory with no `term_meta`
-    /// rows is the interesting failure: it means the reader pointed
-    /// `frequency_dictionary` at a *term* dictionary (one with no
-    /// `term_meta_bank_*.json` in it at all), which is easy to do and
-    /// silently does nothing, so it says so.
-    fn finishFreqLoad(self: *Ui, dict_in: dict_mod.Dict) void {
-        var d = dict_in;
-        if (!dict_mod.hasFrequency(&d)) {
-            d.deinit();
-            std.log.warn(
-                "gw-read: frequency dictionary '{s}' has no term_meta_bank entries; ranking unchanged",
-                .{self.conf.frequency_dictionary},
-            );
-            return;
-        }
-        self.freq = d;
-    }
-
-    /// Common tail of `loadDict`'s fast path and `run`'s "a build just
-    /// finished" path: an empty dictionary (nothing parsed to anything)
-    /// is treated the same as no dictionary at all.
-    fn finishDictLoad(self: *Ui, dict_in: dict_mod.Dict) void {
-        var d = dict_in;
-        if (dict_mod.isEmpty(&d)) {
-            d.deinit();
-            std.log.warn("gw-read: dictionary '{s}' has no term bank entries; lookup off", .{self.conf.dictionary});
-            return;
-        }
-        self.dict = d;
-        self.loadFreqDict();
     }
 
     /// Reads and parses the book's mokuro sidecar, if it has one. Best
@@ -882,11 +622,11 @@ pub const Ui = struct {
         if (self.ocr) |*o| o.deinit(alloc);
         // The rects themselves go with the context below.
         self.hint_rects.deinit(alloc);
-        self.clearLookup();
+        dictpanel.clearLookup(self);
         // Cancels a request still in flight: the job must be finished
         // before it is freed, and nobody is left to read its answer.
-        self.clearAi();
-        self.clearCard();
+        aipanel.clearAi(self);
+        cardedit.clearCard(self);
         if (self.ai_cache) |*cch| cch.close();
         if (self.dict) |*d| d.deinit();
         if (self.freq) |*f| f.deinit();
@@ -935,7 +675,7 @@ pub const Ui = struct {
                         // to put its own builder here.
                         self.dict_build = null;
                         self.dict_build_is_freq = false;
-                        if (is_freq) self.finishFreqLoad(d) else self.finishDictLoad(d);
+                        if (is_freq) dictpanel.finishFreqLoad(self, d) else dictpanel.finishDictLoad(self, d);
                     } else |err| {
                         std.log.warn("gw-read: building dictionary '{s}' failed ({t})", .{ which, err });
                         self.dict_build = null;
@@ -948,14 +688,14 @@ pub const Ui = struct {
                     self.dict_build_is_freq = false;
                 }
             }
-            self.pollAi();
-            self.pollCard();
+            aipanel.pollAi(self);
+            cardedit.pollCard(self);
             if (self.page_dirty) try self.renderPage();
             // Both after the page: `renderPage` recomputes the layout the
             // marks and the dialog are placed against, and marks them
             // dirty when it does.
             if (self.hints_dirty) try self.renderHints();
-            if (self.crop_dirty) try self.renderCrop();
+            if (self.crop_dirty) try cardedit.renderCrop(self);
             if (self.dialog_dirty) {
                 try self.renderDialog();
                 // The side panel is placed against the dialog's rect,
@@ -965,11 +705,11 @@ pub const Ui = struct {
             // A bookmark's word, now that its bubble is the dialog's text.
             if (self.mark_lookup) |at| {
                 self.mark_lookup = null;
-                self.lookupAtByte(at);
+                dictpanel.lookupAtByte(self, at);
             }
-            if (self.marks_dirty) try self.renderMarks();
+            if (self.marks_dirty) try bookmarkview.renderMarks(self);
             if (self.side_dirty) try self.renderSide();
-            if (self.dict_build_dirty) try self.renderDictBuild();
+            if (self.dict_build_dirty) try dictpanel.renderDictBuild(self);
             if (self.status_dirty) try self.renderStatus();
             if (self.quit) break;
 
@@ -979,7 +719,7 @@ pub const Ui = struct {
             // tick the elapsed counter) need the timeout. Then everything
             // already queued is handled in arrival order before the next
             // frame.
-            const timeout: std.Io.Timeout = if (self.dict_build != null or self.aiSending() or self.cardBusy())
+            const timeout: std.Io.Timeout = if (self.dict_build != null or aipanel.aiSending(self) or cardedit.cardBusy(self))
                 .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } }
             else
                 .none;
@@ -1042,7 +782,7 @@ pub const Ui = struct {
         self.goToPage(target);
     }
 
-    fn goToPage(self: *Ui, page: usize) void {
+    pub fn goToPage(self: *Ui, page: usize) void {
         const clamped = @min(page, self.book.count() -| 1);
         if (clamped == self.page) {
             self.status_dirty = true;
@@ -1098,7 +838,7 @@ pub const Ui = struct {
     }
 
     /// Opens the dialog on position `at` in reading order, clamped.
-    fn showBlock(self: *Ui, at: usize) void {
+    pub fn showBlock(self: *Ui, at: usize) void {
         const o = &(self.ocr orelse return);
         if (o.order.items.len == 0) return;
         const next = @min(at, o.order.items.len - 1);
@@ -1115,8 +855,8 @@ pub const Ui = struct {
             // to a different one leaves it looking like the wrong word.
             // Same for an AI answer, and a request still out for the old
             // bubble is cancelled rather than left to land on the new one.
-            self.clearLookup();
-            self.clearAi();
+            dictpanel.clearLookup(self);
+            aipanel.clearAi(self);
         }
 
         o.at = next;
@@ -1161,8 +901,8 @@ pub const Ui = struct {
         self.client.clearSelection(self.dialog_layer) catch {};
         self.client.setLayerVisible(self.dialog_layer, false) catch {};
         self.client.setLayerOpacity(self.dialog_layer, 1.0) catch {};
-        self.clearLookup();
-        self.clearAi();
+        dictpanel.clearLookup(self);
+        aipanel.clearAi(self);
         self.hints_dirty = true;
         self.status_dirty = true;
     }
@@ -1269,7 +1009,7 @@ pub const Ui = struct {
         // The marks and the crop box are in the scaled page's pixels, and
         // the scale may just have changed.
         if (self.ocr != null) self.hints_dirty = true;
-        if (self.cropping()) self.crop_dirty = true;
+        if (cardedit.cropping(self)) self.crop_dirty = true;
 
         self.prefetch();
         self.status_dirty = true;
@@ -1287,7 +1027,7 @@ pub const Ui = struct {
     /// differ when a volume was re-encoded at another size after being
     /// OCR'd), then the image's to the scaled page on screen. A sidecar
     /// that never says how big it ran against is taken at face value.
-    fn ocrScale(self: *const Ui, page: *const mokuro.Page) struct { x: f32, y: f32 } {
+    pub fn ocrScale(self: *const Ui, page: *const mokuro.Page) struct { x: f32, y: f32 } {
         const sx: f32 = if (page.img_width > 0 and self.page_px.w > 0)
             @as(f32, @floatFromInt(self.page_px.w)) / @as(f32, @floatFromInt(page.img_width))
         else
@@ -1368,12 +1108,12 @@ pub const Ui = struct {
     }
 
     /// A rect in `page_layer` pixels -- the frame `create_rect` takes.
-    const PixelRect = struct { x: u32, y: u32, w: u32, h: u32 };
+    pub const PixelRect = struct { x: u32, y: u32, w: u32, h: u32 };
 
     /// The span `left..right` x `top..bottom` (in page-layer pixels, any
     /// order-preserving floats) rounded outward to whole pixels and
     /// clipped to the scaled page. Null when that leaves nothing.
-    fn pagePixelRect(self: *const Ui, left: f32, top: f32, right: f32, bottom: f32) ?PixelRect {
+    pub fn pagePixelRect(self: *const Ui, left: f32, top: f32, right: f32, bottom: f32) ?PixelRect {
         const page_w: f32 = @as(f32, @floatFromInt(self.page_px.w)) * self.layout.scale;
         const page_h: f32 = @as(f32, @floatFromInt(self.page_px.h)) * self.layout.scale;
         const l = std.math.clamp(@floor(left), 0, page_w);
@@ -1410,7 +1150,7 @@ pub const Ui = struct {
         defer slots.deinit(alloc);
         // The bubble outline would sit inside the crop box, looking like
         // part of the picture.
-        if (!self.cropping()) if (self.ocr) |*o| if (o.page) |page| {
+        if (!cardedit.cropping(self)) if (self.ocr) |*o| if (o.page) |page| {
             const current: ?usize = blk: {
                 const at = o.at orelse break :blk null;
                 if (at >= o.order.items.len) break :blk null;
@@ -1476,7 +1216,7 @@ pub const Ui = struct {
         };
         // Out of the way of the artwork being cropped; `leaveCrop` marks
         // the dialog dirty again to bring it back.
-        if (o.hidden or self.cropping()) {
+        if (o.hidden or cardedit.cropping(self)) {
             try c.setLayerVisible(self.dialog_layer, false);
             return;
         }
@@ -1524,10 +1264,10 @@ pub const Ui = struct {
         // The lookup's highlight is in panel cells, which a re-wrap, a
         // move into a margin or a new text scale (`S`) just changed. In
         // the card editor the card's span stands in for it.
-        if (self.cardEdit()) |ed| {
+        if (cardedit.cardEdit(self)) |ed| {
             self.client.clearSelection(self.dialog_layer) catch {};
-            self.highlightSpan(ed.start, ed.end);
-        } else if (self.lookup != null) self.highlightLookup();
+            dictpanel.highlightSpan(self, ed.start, ed.end);
+        } else if (self.lookup != null) dictpanel.highlightLookup(self);
     }
 
     /// The text the dialog shows for `block`, owned: its OCR lines joined,
@@ -1539,7 +1279,7 @@ pub const Ui = struct {
     fn dialogText(self: *Ui, block: *const mokuro.Block) ![]u8 {
         const joined = try mokuro.joinLines(self.alloc, block.lines);
         const cd = &(self.card orelse return joined);
-        const ed = self.cardEdit() orelse return joined;
+        const ed = cardedit.cardEdit(self) orelse return joined;
         if (!std.mem.eql(u8, joined, cd.bubble) or std.mem.eql(u8, joined, ed.text())) return joined;
         // A Sentence field emptied out still shows something to click.
         if (ed.text().len == 0) return joined;
@@ -1826,7 +1566,7 @@ pub const Ui = struct {
     /// The open bubble's words, when study mode is on and there is a
     /// dictionary to scan with; empty otherwise. Scanned once per bubble
     /// (`Study.tokens`), so redraws cost nothing.
-    fn studyTokens(self: *Ui) []const learn.Token {
+    pub fn studyTokens(self: *Ui) []const learn.Token {
         if (!self.studying) return &.{};
         const s = if (self.study) |*st| st else return &.{};
         const d = &(self.dict orelse return &.{});
@@ -1887,7 +1627,7 @@ pub const Ui = struct {
 
     /// The learner-log event for something that happened in the open
     /// bubble: `ev` with the book, page, block and bubble text filled in.
-    fn bubbleEvent(self: *const Ui, ev: learn.Event) learn.Event {
+    pub fn bubbleEvent(self: *const Ui, ev: learn.Event) learn.Event {
         var e = ev;
         e.book = ai.bookTitle(self.book.path);
         e.page = @intCast(self.page + 1);
@@ -1938,7 +1678,7 @@ pub const Ui = struct {
 
     /// A dictionary lookup just landed: the reader needed help with the
     /// best hit's word and the conjugation that reached it.
-    fn recordLookup(self: *Ui, match: *const dict_mod.Match) void {
+    pub fn recordLookup(self: *Ui, match: *const dict_mod.Match) void {
         const s = if (self.study) |*st| st else return;
         const hit = match.hits[match.groups[0].primary];
         const key = learn.vocabKey(self.alloc, hit.entry.term) catch return;
@@ -1987,7 +1727,7 @@ pub const Ui = struct {
     /// One row of a side panel before it is laid out. A `scale`d row is
     /// `scaledPitch(scale)` cells tall and each of its display columns
     /// that many cells wide (see `core.TextScale`).
-    const PanelLine = struct {
+    pub const PanelLine = struct {
         text: []const u8,
         fg: glyphwire.Color = fg_dialog,
         scale: glyphwire.TextScale = .x1,
@@ -1999,7 +1739,7 @@ pub const Ui = struct {
 
     /// One run of a badged ribbon: text, with a background when it is a
     /// tag badge.
-    const RibbonPiece = struct {
+    pub const RibbonPiece = struct {
         text: []const u8,
         bg: ?glyphwire.Color = null,
     };
@@ -2008,7 +1748,7 @@ pub const Ui = struct {
     /// spans that colour its badges. Wraps on the plain text, so a badge
     /// can only break where its label has a space -- and the labels that
     /// have one (Jitendex's "old kanji form") use no-break spaces.
-    fn ribbonLines(a: std.mem.Allocator, pieces: []const RibbonPiece, cols: usize) ![]const PanelLine {
+    pub fn ribbonLines(a: std.mem.Allocator, pieces: []const RibbonPiece, cols: usize) ![]const PanelLine {
         var text: std.ArrayList(u8) = .empty;
         const Mark = struct { start: usize, end: usize, bg: ?glyphwire.Color };
         var marks: std.ArrayList(Mark) = .empty;
@@ -2040,7 +1780,7 @@ pub const Ui = struct {
     /// focused dictionary entry, so `]`/`[` scroll the list to it instead of
     /// moving a selection out of view. In *cells*, not `PanelLine`s, since a
     /// scaled line is several cells tall.
-    const Reveal = struct {
+    pub const Reveal = struct {
         row: usize,
         rows: usize,
     };
@@ -2048,7 +1788,7 @@ pub const Ui = struct {
     /// Widest an AI answer's panel wraps to. Wider than the dictionary
     /// panel's `ocr_dialog_cols`: the answer is English prose, which reads
     /// badly in a 36-column ribbon.
-    const ai_panel_cols: usize = 64;
+    pub const ai_panel_cols: usize = 64;
 
     /// Shortest a side panel is squeezed to before it gives up on staying
     /// clear of the OCR dialog and covers it instead (`placeSide`).
@@ -2060,13 +1800,13 @@ pub const Ui = struct {
         self.side_dirty = false;
         if (self.card) |cd| {
             if (cd.phase == .crop) return self.hideSide();
-            return self.renderCard();
+            return cardedit.renderCard(self);
         }
-        if (self.ai != null) return self.renderAi();
-        return self.renderLookup();
+        if (self.ai != null) return aipanel.renderAi(self);
+        return dictpanel.renderLookup(self);
     }
 
-    fn hideSide(self: *Ui) !void {
+    pub fn hideSide(self: *Ui) !void {
         self.side_rect = .{};
         self.side_max_scroll = 0;
         try self.client.setLayerVisible(self.dict_layer, false);
@@ -2074,302 +1814,13 @@ pub const Ui = struct {
 
     /// The wrap cap for a side panel's text: `cap` display columns, but
     /// never wider than the window leaves room for.
-    fn sideInnerMax(self: *const Ui, cap: usize) usize {
+    pub fn sideInnerMax(self: *const Ui, cap: usize) usize {
         return @max(@min(cap, self.win.cols -| 4), 8);
-    }
-
-    /// Draws the dictionary lookup panel for `self.lookup`, or hides it
-    /// when there's nothing to show.
-    ///
-    /// Follows the OCR dialog's own hide state (`o.hidden`): the panel is
-    /// answering something *on* the dialog, so it has no business staying
-    /// on screen after the thing it's annotating has gone.
-    fn renderLookup(self: *Ui) !void {
-        if (self.ocr) |o| if (o.hidden) return self.hideSide();
-        const lk = self.lookup orelse return self.hideSide();
-        if (lk.current().entry.term.len == 0) return self.hideSide();
-
-        // Every wrapped row points into a buffer built here, so one arena
-        // holds the lot until the panel has been sent.
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        const inner_max = self.sideInnerMax(self.conf.ocr_dialog_cols -| 4);
-        // At scale the term is `pitch` times wider, so it is measured
-        // against the window rather than `inner_max` (the configured dialog
-        // width): the panel widens to fit it, and only a term too wide even
-        // for the window wraps onto further scaled rows. Sizing it against
-        // `inner_max` clipped a long 3x term mid-word.
-        const pitch = glyphwire.scaledPitch(self.dict_title_scale);
-        const title_cap = @max(self.sideInnerMax(std.math.maxInt(usize)) / pitch, 1);
-
-        var lines: std.ArrayList(PanelLine) = .empty;
-        var panel_cap = inner_max;
-        // The focused entry's block, as indices into `lines` -- converted to
-        // cell rows below, since a scaled line is taller than one cell.
-        var focus_from: usize = 0;
-        var focus_to: usize = 0;
-
-        for (lk.match.groups, 0..) |g, gi| {
-            const hit = lk.match.hits[g.primary];
-            const entry = hit.entry;
-            if (entry.term.len == 0) continue;
-
-            // A blank row between entries so the expanded block doesn't run
-            // into the row above it. Not before the first.
-            if (lines.items.len > 0) try lines.append(a, .{ .text = "" });
-
-            if (gi != lk.entry) {
-                // Collapsed: term, other spellings, reading and frequency on
-                // one 1x row -- enough to tell whether it is the word you
-                // meant. Otherwise an entry ranked fourth would be
-                // invisible behind `]`.
-                for (try mokuro.wrap(a, try collapsedEntryLine(a, lk, g), inner_max)) |r| {
-                    try lines.append(a, .{ .text = r });
-                }
-                continue;
-            }
-
-            focus_from = lines.items.len;
-
-            // Expanded: the treatment the one-hit-at-a-time panel always
-            // gave its single hit.
-            for (try mokuro.wrap(a, entry.term, title_cap)) |r| {
-                panel_cap = @max(panel_cap, mokuro.displayWidth(r) * pitch);
-                try lines.append(a, .{ .text = r, .fg = fg_lookup_term, .scale = self.dict_title_scale });
-            }
-            for (try mokuro.wrap(a, try subheaderFor(a, lk, g), inner_max)) |r| {
-                try lines.append(a, .{ .text = r });
-            }
-            // The headword's own tags (★, old kanji form, ...) on a row of
-            // their own, the way Yomitan puts them beside the term.
-            if (entry.tags.len > 0) {
-                var head: std.ArrayList(RibbonPiece) = .empty;
-                for (entry.tags, 0..) |t, i| {
-                    if (i > 0) try head.append(a, .{ .text = " " });
-                    try head.append(a, .{ .text = t.label, .bg = tagBg(t.category) });
-                }
-                try lines.appendSlice(a, try ribbonLines(a, head.items, inner_max));
-            }
-
-            // Body: every sense joined onto one ribbon before wrapping, not
-            // one row per sense -- a homograph can carry a dozen, and this
-            // panel is meant to answer "what does this word mean", not
-            // replace the dictionary. A sense's tags (part of speech, `uk`,
-            // field, ...) are badges just before it.
-            var body: std.ArrayList(RibbonPiece) = .empty;
-            for (entry.glossary, 0..) |gl, i| {
-                if (i > 0) try body.append(a, .{ .text = "; " });
-                if (i < entry.sense_tags.len) for (entry.sense_tags[i]) |t| {
-                    try body.append(a, .{ .text = t.label, .bg = tagBg(t.category) });
-                    try body.append(a, .{ .text = " " });
-                };
-                try body.append(a, .{ .text = gl });
-            }
-            const body_lines = try ribbonLines(a, body.items, inner_max);
-            if (body_lines.len > 0) try lines.append(a, .{ .text = "" });
-            try lines.appendSlice(a, body_lines);
-
-            focus_to = lines.items.len;
-        }
-
-        // `focus_from`/`focus_to` count lines; `drawSidePanel` scrolls in
-        // cells, and a scaled title line occupies `pitch` of them.
-        var reveal: Reveal = .{ .row = 0, .rows = 0 };
-        for (lines.items, 0..) |l, i| {
-            const p = glyphwire.scaledPitch(l.scale);
-            if (i < focus_from) reveal.row += p;
-            if (i >= focus_from and i < focus_to) reveal.rows += p;
-        }
-        // Only reachable if every group had an empty term, which `hideSide`
-        // above has already ruled out for the focused one -- but a zero-row
-        // reveal would mean "keep nothing on screen".
-        if (reveal.rows == 0) reveal.rows = 1;
-
-        try self.drawSidePanel(lines.items, panel_cap, reveal);
-    }
-
-    /// The focused entry's subheader: its reading when that differs from the
-    /// term itself (a kana-only entry has the same string in both), its
-    /// other spellings, the deinflection reason when this wasn't the
-    /// dictionary form, its frequency, and -- when the lookup found more
-    /// than one entry -- an "[n/total]" position, cycled with `]`/`[`.
-    fn subheaderFor(a: std.mem.Allocator, lk: Lookup, g: dict_mod.Group) ![]const u8 {
-        const hit = lk.match.hits[g.primary];
-        const entry = hit.entry;
-        var buf: std.ArrayList(u8) = .empty;
-
-        if (entry.reading.len > 0 and !std.mem.eql(u8, entry.reading, entry.term)) {
-            try buf.appendSlice(a, "\u{3010}");
-            try buf.appendSlice(a, entry.reading);
-            try buf.appendSlice(a, "\u{3011}");
-        }
-        try appendOtherSpellings(a, &buf, lk, g);
-        if (hit.reason) |r| {
-            if (buf.items.len > 0) try buf.append(a, ' ');
-            try buf.append(a, '(');
-            try buf.appendSlice(a, r);
-            try buf.append(a, ')');
-        }
-        try appendFrequency(a, &buf, hit, buf.items.len > 0);
-        if (lk.count() > 1) {
-            if (buf.items.len > 0) try buf.append(a, ' ');
-            try buf.print(a, "[{d}/{d}]", .{ lk.entry + 1, lk.count() });
-        }
-        return buf.items;
-    }
-
-    /// One unfocused entry's row: term, other spellings, reading and
-    /// frequency. No senses -- reading those is what focusing it is for.
-    fn collapsedEntryLine(a: std.mem.Allocator, lk: Lookup, g: dict_mod.Group) ![]const u8 {
-        const hit = lk.match.hits[g.primary];
-        const entry = hit.entry;
-        var buf: std.ArrayList(u8) = .empty;
-        try buf.appendSlice(a, entry.term);
-        try appendOtherSpellings(a, &buf, lk, g);
-        if (entry.reading.len > 0 and !std.mem.eql(u8, entry.reading, entry.term)) {
-            try buf.appendSlice(a, " \u{3010}");
-            try buf.appendSlice(a, entry.reading);
-            try buf.appendSlice(a, "\u{3011}");
-        }
-        try appendFrequency(a, &buf, hit, true);
-        return buf.items;
-    }
-
-    /// The same word's other spellings, joined the way Japanese lists
-    /// alternatives: `する・為る`. They are one entry because they share a
-    /// JMdict sequence and therefore share every sense (see `dict.Group`),
-    /// so the spelling is all there is left to show for them.
-    fn appendOtherSpellings(
-        a: std.mem.Allocator,
-        buf: *std.ArrayList(u8),
-        lk: Lookup,
-        g: dict_mod.Group,
-    ) !void {
-        for (g.others) |oi| {
-            const other = lk.match.hits[oi].entry.term;
-            if (other.len == 0) continue;
-            try buf.appendSlice(a, "\u{30FB}");
-            try buf.appendSlice(a, other);
-        }
-    }
-
-    /// The frequency list's number for `hit`, shown next to the headword the
-    /// way Yomitan does -- it is the first thing ranking goes on, so a
-    /// reader should be able to see what the order was based on. The list's
-    /// own `displayValue` wins when it supplied one, because a list that
-    /// writes "1200㋕" means the ㋕.
-    fn appendFrequency(
-        a: std.mem.Allocator,
-        buf: *std.ArrayList(u8),
-        hit: dict_mod.Hit,
-        space_before: bool,
-    ) !void {
-        const f = hit.frequency orelse return;
-        if (space_before) try buf.append(a, ' ');
-        if (hit.frequency_display.len > 0)
-            try buf.print(a, "#{s}", .{hit.frequency_display})
-        else
-            try buf.print(a, "#{d}", .{f});
-    }
-
-    /// Draws the AI panel for `self.ai` in the side slot: the first-send
-    /// confirmation, the "sending" notice, the answer, or why there isn't
-    /// one.
-    fn renderAi(self: *Ui) !void {
-        if (self.ocr) |o| if (o.hidden) return self.hideSide();
-        const panel = self.ai orelse return self.hideSide();
-
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        const inner_max = self.sideInnerMax(@max(self.conf.ocr_dialog_cols, ai_panel_cols) -| 4);
-        const provider = self.conf.ai_provider;
-        const model = self.conf.aiModel();
-        var lines: std.ArrayList(PanelLine) = .empty;
-
-        switch (panel.phase) {
-            .confirm => {
-                try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "Send this bubble to {s}?", .{provider.label()}), .fg = fg_lookup_term });
-                try lines.append(a, .{ .text = "" });
-                // Spelled out, once a session: this is the moment text
-                // leaves the machine.
-                const neighbours = self.conf.ai_include_neighbor_dialog;
-                const book_info = self.conf.ai_include_book_info;
-                // `claude_code` has no URL to name: the text goes to
-                // Anthropic through the CLI, on the user's own login.
-                const dest = if (provider == .claude_code)
-                    try std.fmt.allocPrint(a, "Anthropic through `{s} -p` on your Claude Code login", .{self.conf.aiEndpoint()})
-                else
-                    self.conf.aiEndpoint();
-                const what = try std.fmt.allocPrint(a, "This bubble's OCR text{s}{s} will be sent to {s} ({s}). No images are sent.", .{
-                    if (neighbours and book_info) ", the bubbles either side of it" else if (neighbours) " and the bubbles either side of it" else "",
-                    if (book_info) " and the book's title and page number" else "",
-                    dest,
-                    model,
-                });
-                try appendWrapped(a, &lines, what, inner_max, fg_dialog);
-                try lines.append(a, .{ .text = "" });
-                try lines.append(a, .{ .text = "Enter  send        Esc  cancel", .fg = fg_dim });
-            },
-            .sending => |s| {
-                try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "Asking {s} ({s})...", .{ model, provider.label() }), .fg = fg_lookup_term });
-                const secs = s.started.durationTo(std.Io.Clock.awake.now(self.client.io)).toSeconds();
-                try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "{d}s        Esc  cancel", .{secs}), .fg = fg_dim });
-            },
-            .answer => |text| {
-                try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "AI  {s}", .{model}), .fg = fg_lookup_term });
-                try lines.append(a, .{ .text = "" });
-                try appendWrapped(a, &lines, text, inner_max, fg_dialog);
-                if (self.ai.?.chat) |*ch| try self.appendChat(a, &lines, ch, inner_max);
-            },
-            .failure => |msg| {
-                try lines.append(a, .{ .text = "AI lookup failed", .fg = fg_warn });
-                try appendWrapped(a, &lines, msg, inner_max, fg_dialog);
-            },
-            .quiz => |qv| try appendQuiz(a, &lines, qv.q, qv.picked, inner_max),
-        }
-
-        // Scroll a new question, reply or the field into view, once.
-        var reveal: ?Reveal = null;
-        if (self.ai.?.chat) |*ch| if (ch.reveal_end and lines.items.len > 0) {
-            reveal = .{ .row = lines.items.len - 1, .rows = 1 };
-            ch.reveal_end = false;
-        };
-        try self.drawSidePanel(lines.items, inner_max, reveal);
-    }
-
-    /// The study quiz: the numbered choices, and once one is picked, a
-    /// verdict on each with the model's reason, so a wrong guess shows
-    /// what it misread as well as what was right.
-    fn appendQuiz(a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), q: quiz_mod.Quiz, picked: ?usize, width: usize) !void {
-        const title = if (picked) |p|
-            (if (q.choices[p].correct) "Right!" else "Not quite.")
-        else
-            "What does this bubble say?";
-        const title_fg = if (picked) |p| (if (q.choices[p].correct) fg_right else fg_wrong) else fg_lookup_term;
-        try lines.append(a, .{ .text = title, .fg = title_fg });
-        try lines.append(a, .{ .text = "" });
-        for (q.choices, 0..) |c, i| {
-            const mark: []const u8 = if (picked == null) "" else if (c.correct) "✓ " else if (picked.? == i) "✗ " else "  ";
-            const fg = if (picked == null) fg_dialog else if (c.correct) fg_right else if (picked.? == i) fg_wrong else fg_dim;
-            const line = try std.fmt.allocPrint(a, "{d}  {s}{s}", .{ i + 1, mark, c.text });
-            try appendWrapped(a, lines, line, width, fg);
-            if (picked != null and c.why.len > 0) {
-                const why = try std.fmt.allocPrint(a, "     {s}", .{c.why});
-                try appendWrapped(a, lines, why, width, fg_dim);
-            }
-        }
-        try lines.append(a, .{ .text = "" });
-        const keys = if (picked == null) "1-4  pick        Esc  close" else "a  full translation";
-        try lines.append(a, .{ .text = keys, .fg = fg_dim });
     }
 
     /// Wraps `text` paragraph by paragraph -- `mokuro.wrap` knows nothing
     /// of newlines -- keeping a blank line wherever the text has one.
-    fn appendWrapped(a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), text: []const u8, width: usize, fg: glyphwire.Color) !void {
+    pub fn appendWrapped(a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), text: []const u8, width: usize, fg: glyphwire.Color) !void {
         var paras = std.mem.splitScalar(u8, text, '\n');
         while (paras.next()) |para| {
             const rows = try mokuro.wrap(a, para, width);
@@ -2390,7 +1841,7 @@ pub const Ui = struct {
     ///
     /// `inner_cap` bounds the interior width; the panel is otherwise sized
     /// to its widest line.
-    fn drawSidePanel(self: *Ui, lines: []const PanelLine, inner_cap: usize, reveal: ?Reveal) !void {
+    pub fn drawSidePanel(self: *Ui, lines: []const PanelLine, inner_cap: usize, reveal: ?Reveal) !void {
         var inner: usize = 1;
         var content_rows: usize = 0;
         for (lines) |l| {
@@ -2487,75 +1938,6 @@ pub const Ui = struct {
         return place.stacked(view, anchor, o.rect.rows, rows, cols, side_min_rows);
     }
 
-    /// Draws (or hides) the "building dictionary index" panel for
-    /// `self.dict_build`. Unlike `renderDialog` / `renderLookup`, which
-    /// anchor to something already on screen, this has nothing to anchor
-    /// to -- a build can start before the reader has ever shown an OCR
-    /// dialog -- so it's centered on the window instead, the same
-    /// placement `buildHelp` uses for the same reason.
-    fn renderDictBuild(self: *Ui) !void {
-        self.dict_build_dirty = false;
-        const c = self.client;
-        const job = &(self.dict_build orelse {
-            try c.setLayerVisible(self.dict_build_layer, false);
-            return;
-        });
-        const p = job.progress();
-
-        const line1 = if (p.phase == .unpacking)
-            (if (self.dict_build_is_freq) "Unpacking frequency list..." else "Unpacking dictionary...")
-        else if (self.dict_build_is_freq)
-            "Building frequency index..."
-        else
-            "Building dictionary index...";
-        const line2 = if (p.phase == .unpacking) try std.fmt.allocPrint(
-            self.alloc,
-            "file {d} / {d}",
-            .{ p.done, p.total },
-        ) else if (self.dict_build_is_freq) try std.fmt.allocPrint(
-            self.alloc,
-            "file {d} / {d} -- {d} frequencies indexed",
-            .{ p.done, p.total, p.freqs },
-        ) else try std.fmt.allocPrint(
-            self.alloc,
-            "file {d} / {d} -- {d} terms indexed",
-            .{ p.done, p.total, p.terms },
-        );
-        defer self.alloc.free(line2);
-
-        var inner: usize = @max(mokuro.displayWidth(line1), mokuro.displayWidth(line2));
-        inner = std.math.clamp(inner, 1, config_mod.ocr_dialog_cols_max);
-        const interior = inner + 2;
-        const box_cols = interior + 2;
-        const box_rows: usize = 4; // top border, two text rows, bottom border
-
-        var batch = c.batch();
-        defer batch.deinit();
-
-        try batch.setLayerSize(self.dict_build_layer, box_cols, box_rows);
-        try batch.setLayerCellPosition(self.dict_build_layer, (self.win.rows -| box_rows) / 2, (self.win.cols -| box_cols) / 2);
-        try batch.clear(.{ .layer = self.dict_build_layer });
-
-        var h_buf: [config_mod.ocr_dialog_cols_max * box_h.len]u8 = undefined;
-        const h_line = repeatInto(&h_buf, box_h, interior);
-
-        try chromeAt(&batch, self.dict_build_layer, 0, 0, box_tl, fg_dialog_border, bg_dialog);
-        try chromeOn(&batch, self.dict_build_layer, h_line, fg_dialog_border, bg_dialog);
-        try chromeOn(&batch, self.dict_build_layer, box_tr, fg_dialog_border, bg_dialog);
-
-        try writePanelRow(&batch, self.dict_build_layer, 1, .{ .text = line1 }, inner);
-        try writePanelRow(&batch, self.dict_build_layer, 2, .{ .text = line2 }, inner);
-
-        try chromeAt(&batch, self.dict_build_layer, box_rows - 1, 0, box_bl, fg_dialog_border, bg_dialog);
-        try chromeOn(&batch, self.dict_build_layer, h_line, fg_dialog_border, bg_dialog);
-        try chromeOn(&batch, self.dict_build_layer, box_br, fg_dialog_border, bg_dialog);
-
-        try batch.setLayerVisible(self.dict_build_layer, true);
-
-        var results = try batch.send();
-        results.deinit();
-    }
-
     fn renderStatus(self: *Ui) !void {
         self.status_dirty = false;
         const c = self.client;
@@ -2592,7 +1974,7 @@ pub const Ui = struct {
                 const text = std.fmt.bufPrint(&buf, ":{s}_ ", .{prompt.items}) catch ":";
                 try c.writeText(text, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
             },
-            else => if (self.cropping()) {
+            else => if (cardedit.cropping(self)) {
                 try c.writeText(crop_hint, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
             } else if (self.message.text()) |m| {
                 try c.writeText(m, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
@@ -2687,11 +2069,11 @@ pub const Ui = struct {
         "  ? toggle this   q quit",
     };
 
-    const box_tl = "\u{250c}";
-    const box_tr = "\u{2510}";
-    const box_bl = "\u{2514}";
-    const box_br = "\u{2518}";
-    const box_h = "\u{2500}";
+    pub const box_tl = "\u{250c}";
+    pub const box_tr = "\u{2510}";
+    pub const box_bl = "\u{2514}";
+    pub const box_br = "\u{2518}";
+    pub const box_h = "\u{2500}";
     const box_v = "\u{2502}";
     /// A text row's left and right edges: the border plus its one-cell
     /// pad, written as one chrome run so the pad is unselectable too and
@@ -2702,7 +2084,7 @@ pub const Ui = struct {
     /// `s` repeated `n` times into `buf` (sized by the caller for exactly
     /// that many copies) -- used to draw a solid horizontal border run
     /// without a `zig 0.17` `**` repeat operator, which no longer exists.
-    fn repeatInto(buf: []u8, s: []const u8, n: usize) []const u8 {
+    pub fn repeatInto(buf: []u8, s: []const u8, n: usize) []const u8 {
         var i: usize = 0;
         while (i < n) : (i += 1) @memcpy(buf[i * s.len ..][0 .. s.len], s);
         return buf[0 .. n * s.len];
@@ -2710,7 +2092,7 @@ pub const Ui = struct {
 
     /// `repeatInto`, into a caller-freed allocation -- for a border whose
     /// width follows the window rather than a config cap.
-    fn repeatAlloc(alloc: std.mem.Allocator, s: []const u8, n: usize) ![]u8 {
+    pub fn repeatAlloc(alloc: std.mem.Allocator, s: []const u8, n: usize) ![]u8 {
         const buf = try alloc.alloc(u8, n * s.len);
         _ = repeatInto(buf, s, n);
         return buf;
@@ -2724,13 +2106,13 @@ pub const Ui = struct {
     /// queued on `b`. Written `selectable = false`, so a selection over
     /// the panel tints and copies only the text inside it
     /// (`core.Cell.selectable`).
-    fn chromeAt(b: *glyphwire.Client.Batch, layer: glyphwire.LayerHandle, row: usize, col: usize, text: []const u8, fg: glyphwire.Color, bg: glyphwire.Color) !void {
+    pub fn chromeAt(b: *glyphwire.Client.Batch, layer: glyphwire.LayerHandle, row: usize, col: usize, text: []const u8, fg: glyphwire.Color, bg: glyphwire.Color) !void {
         try b.writeText(text, .{ .layer = layer, .row = row, .col = col, .fg = fg, .bg = bg, .selectable = false });
     }
 
     /// `chromeAt` continuing from wherever the last write left the
     /// cursor.
-    fn chromeOn(b: *glyphwire.Client.Batch, layer: glyphwire.LayerHandle, text: []const u8, fg: glyphwire.Color, bg: glyphwire.Color) !void {
+    pub fn chromeOn(b: *glyphwire.Client.Batch, layer: glyphwire.LayerHandle, text: []const u8, fg: glyphwire.Color, bg: glyphwire.Color) !void {
         try b.writeText(text, .{ .layer = layer, .fg = fg, .bg = bg, .selectable = false });
     }
 
@@ -2743,7 +2125,7 @@ pub const Ui = struct {
     /// host advances each glyph by its scaled width and fills the cells
     /// it steps over, the rows below included (`core.TextScale`) -- the
     /// caller leaves those rows alone apart from their borders.
-    fn writePanelRow(
+    pub fn writePanelRow(
         b: *glyphwire.Client.Batch,
         layer: glyphwire.LayerHandle,
         row: usize,
@@ -2826,11 +2208,11 @@ pub const Ui = struct {
         self.pan.col = @min(self.pan.col, self.layout.max_pan_col);
     }
 
-    fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
+    pub fn setMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
         self.message.set(fmt, args);
     }
 
-    fn clearMessage(self: *Ui) void {
+    pub fn clearMessage(self: *Ui) void {
         if (self.message.clear()) self.status_dirty = true;
     }
 
@@ -2869,10 +2251,10 @@ pub const Ui = struct {
         // The follow-up question field, likewise: its editing keys, Enter
         // to ask, Escape to drop it. PgUp/PgDn still scroll the panel so
         // the answer above can be reread while typing.
-        if (self.chatInput()) |field| {
+        if (aipanel.chatInput(self)) |field| {
             switch (field.handleKey(key, k.mods)) {
-                .submit => return self.submitFollowUp(),
-                .cancel => return self.closeFollowUp(),
+                .submit => return aipanel.submitFollowUp(self),
+                .cancel => return aipanel.closeFollowUp(self),
                 .moved, .edited => self.side_dirty = true,
                 .ignored => if (key == .page_up) self.scrollSide(.up) else if (key == .page_down) self.scrollSide(.down),
             }
@@ -2880,7 +2262,7 @@ pub const Ui = struct {
         }
 
         // The card editor's fields, likewise: see `editKey`.
-        if (self.cardEdit()) |ed| return self.editKey(ed, k);
+        if (cardedit.cardEdit(self)) |ed| return cardedit.editKey(self, ed, k);
 
         // `gg` -- the second `g` arrives as its own keystroke, so the
         // first one only arms the prefix.
@@ -2944,8 +2326,8 @@ pub const Ui = struct {
             .lastPage => self.goToPage(self.book.count() -| 1),
             // While the lookup panel lists more than one entry, `]`/`[`
             // move along that list instead of jumping pages.
-            .jumpForward => if (self.lookupHits() > 1) self.cycleLookupHit(1) else self.stepPage(@intCast(self.conf.jump_pages)),
-            .jumpBack => if (self.lookupHits() > 1) self.cycleLookupHit(-1) else self.stepPage(-@as(i64, @intCast(self.conf.jump_pages))),
+            .jumpForward => if (dictpanel.lookupHits(self) > 1) dictpanel.cycleLookupHit(self, 1) else self.stepPage(@intCast(self.conf.jump_pages)),
+            .jumpBack => if (dictpanel.lookupHits(self) > 1) dictpanel.cycleLookupHit(self, -1) else self.stepPage(-@as(i64, @intCast(self.conf.jump_pages))),
             .panLeft => self.panBy(0, -step),
             .panRight => self.panBy(0, step),
             .panUp => self.panBy(-step, 0),
@@ -2967,45 +2349,39 @@ pub const Ui = struct {
             .cycleLayout => self.cycleLayout(),
             .peek => self.setPeek(true),
             .toggleDialogHidden => self.toggleDialogHidden(),
-            .cycleDictScale => self.cycleDictTitleScale(),
+            .cycleDictScale => dictpanel.cycleDictTitleScale(self),
             .cycleOcrScale => self.cycleOcrScale(),
-            .startCard => self.startCard(),
-            .startAi => self.startAi(),
-            .askFollowUp => self.startFollowUp(),
+            .startCard => cardedit.startCard(self),
+            .startAi => aipanel.startAi(self),
+            .askFollowUp => aipanel.startFollowUp(self),
             .toggleStudy => self.toggleStudy(),
             .markKnown => self.markLookup(true),
             .markUnknown => self.markLookup(false),
-            .toggleBookmark => self.toggleBookmark(),
-            .showBookmarks => self.showBookmarks(),
-            .markPrev => self.moveMarkCursor(-1),
-            .markNext => self.moveMarkCursor(1),
-            .deleteMark => self.deleteMarkAtCursor(),
+            .toggleBookmark => bookmarkview.toggleBookmark(self),
+            .showBookmarks => bookmarkview.showBookmarks(self),
+            .markPrev => bookmarkview.moveMarkCursor(self, -1),
+            .markNext => bookmarkview.moveMarkCursor(self, 1),
+            .deleteMark => bookmarkview.deleteMarkAtCursor(self),
             .choose1 => self.chooseQuiz(0),
             .choose2 => self.chooseQuiz(1),
             .choose3 => self.chooseQuiz(2),
             .choose4 => self.chooseQuiz(3),
 
             .accept, .cancel, .recrop, .editCard, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown, .cropGrow, .cropShrink, .scrollPanelDown, .scrollPanelUp => switch (scope) {
-                .card => try self.performCard(action),
-                .confirm => if (action == .accept) self.confirmAi() else if (action == .cancel) self.clearAi(),
+                .card => try cardedit.performCard(self, action),
+                .confirm => if (action == .accept) aipanel.confirmAi(self) else if (action == .cancel) aipanel.clearAi(self),
                 .busy => if (action == .cancel) {
                     // A follow-up out cancels just that question; the
                     // translation and the earlier turns stay.
-                    if (!self.cancelFollowUp()) self.clearAi();
+                    if (!aipanel.cancelFollowUp(self)) aipanel.clearAi(self);
                     self.setMessage("AI request cancelled", .{});
                     self.status_dirty = true;
                 },
-                .quiz => if (action == .cancel) self.clearAi(),
-                .marks => if (action == .accept) self.jumpToMark() else if (action == .cancel) self.closeMarks(),
+                .quiz => if (action == .cancel) aipanel.clearAi(self),
+                .marks => if (action == .accept) bookmarkview.jumpToMark(self) else if (action == .cancel) bookmarkview.closeMarks(self),
                 .page => {},
             },
         }
-    }
-
-    /// How many entries the open lookup panel lists; 0 with none open.
-    fn lookupHits(self: *const Ui) usize {
-        const lk = self.lookup orelse return 0;
-        return lk.count();
     }
 
     /// The release half of a keystroke. Only the hold-to-peek key cares:
@@ -3097,16 +2473,16 @@ pub const Ui = struct {
             return;
         }
 
-        if (self.chatInput()) |field| {
+        if (aipanel.chatInput(self)) |field| {
             if (try field.insert(self.alloc, text)) self.side_dirty = true;
             return;
         }
-        if (self.cardEdit()) |ed| {
-            const before = try self.sentenceBeforeEdit(ed);
+        if (cardedit.cardEdit(self)) |ed| {
+            const before = try cardedit.sentenceBeforeEdit(self, ed);
             defer if (before) |b| self.alloc.free(b);
             if (try ed.fields[ed.focus].insert(self.alloc, text)) {
                 self.side_dirty = true;
-                if (before) |b| self.sentenceEdited(ed, b);
+                if (before) |b| cardedit.sentenceEdited(self, ed, b);
             }
             return;
         }
@@ -3234,13 +2610,13 @@ pub const Ui = struct {
         // The bookmark list is modal: a click anywhere closes it, and
         // goes no further.
         if (self.marks != null) {
-            if (ev.pressed) self.closeMarks();
+            if (ev.pressed) bookmarkview.closeMarks(self);
             return;
         }
         // A card owns the button: the crop box takes the drag, and in the
         // preview a click on the page must not turn it or close the
         // dialog the card came from.
-        if (self.card) |cd| if (cd.phase != .edit) return self.handleCropButton(ev);
+        if (self.card) |cd| if (cd.phase != .edit) return cardedit.handleCropButton(self, ev);
 
         if (ev.pressed) {
             // A press inside the open dialog selects its text rather than
@@ -3272,25 +2648,25 @@ pub const Ui = struct {
 
         if (self.text_drag) |td| {
             self.text_drag = null;
-            if (self.cardEdit()) |ed| return self.editSpanFromDialog(ed, td.anchor, td.active, td.moved);
+            if (cardedit.cardEdit(self)) |ed| return cardedit.editSpanFromDialog(self, ed, td.anchor, td.active, td.moved);
             if (td.moved) {
                 // A real selection: look up exactly what was dragged over
                 // rather than guessing a word boundary, and leave the
                 // selection as drawn so Ctrl+Shift+C still copies it.
-                self.lookupSelection(td.anchor, td.active);
+                dictpanel.lookupSelection(self, td.anchor, td.active);
             } else if (self.onAiTag(td.anchor)) {
                 // The ` a:AI ` tag: the same as pressing `a`. The zero-
                 // width selection goes, but a highlighted lookup word
                 // stays selected -- it is part of what gets asked about.
                 if (self.lookup == null) self.client.clearSelection(self.dialog_layer) catch {};
-                self.startAi();
+                aipanel.startAi(self);
             } else {
                 // A click inside the dialog that never moved isn't a
                 // selection; drop the zero-width one so it doesn't sit
                 // there tinting a cell -- and try it as a word lookup
                 // instead.
                 self.client.clearSelection(self.dialog_layer) catch {};
-                self.wordLookupAt(td.anchor);
+                dictpanel.wordLookupAt(self, td.anchor);
             }
             return;
         }
@@ -3370,7 +2746,7 @@ pub const Ui = struct {
     /// For a vertical dialog it is the *column* (`row_idx`, first =
     /// rightmost) and the character slot down it (`col`) instead -- see
     /// `Ocr.text`.
-    fn dialogTextPos(o: *const Ocr, p: glyphwire.SelectionPoint) ?struct { row_idx: usize, col: usize } {
+    pub fn dialogTextPos(o: *const Ocr, p: glyphwire.SelectionPoint) ?struct { row_idx: usize, col: usize } {
         const panel_row = -p.above;
         if (o.text.vertical) {
             if (panel_row < 1 or p.col < o.text.text_left) return null;
@@ -3387,91 +2763,10 @@ pub const Ui = struct {
         return .{ .row_idx = row_idx, .col = (p.col - 2) / o.pitch };
     }
 
-    /// Resolves a stationary click at dialog-local point `p` (see
-    /// `dialogPoint`) to a word and looks it up, replacing -- or, on no
-    /// match, clearing -- `self.lookup`. A no-op with no dictionary
-    /// loaded; also a no-op (clearing any open lookup) when the click
-    /// landed on the border/pad rather than on text, since that's not a
-    /// word either.
-    ///
-    /// No tokenizing happens here: `dict.lookup` is handed everything
-    /// from the click point to the end of the *bubble* (`Ocr.text.joined`,
-    /// not just the wrapped row, so a word split across a wrap is still
-    /// found whole) and tries every prefix itself, the same trick Yomitan
-    /// uses since Japanese has no spaces to split words on. The span of
-    /// the hit being shown is then selected on the dialog layer
-    /// (`highlightLookup`).
-    fn wordLookupAt(self: *Ui, p: glyphwire.SelectionPoint) void {
-        if (self.dict == null) return;
-        const o = &(self.ocr orelse return);
-
-        const pos = dialogTextPos(o, p) orelse return self.clearLookup();
-        const row = o.text.rows[pos.row_idx];
-        const byte_off = textByte(o, row, pos.col);
-        if (byte_off >= row.len) return self.clearLookup();
-        self.lookupAtByte(mokuro.rowOffset(o.text.joined, row) + byte_off);
-    }
-
-    /// Looks up the dialog's text from byte `start` on, as a click there
-    /// would.
-    fn lookupAtByte(self: *Ui, start: usize) void {
-        const d = &(self.dict orelse return);
-        const o = &(self.ocr orelse return);
-        if (start >= o.text.joined.len) return;
-        const m = dict_mod.lookup(
-            self.alloc,
-            d,
-            if (self.freq) |*f| f else null,
-            self.conf.frequency_order,
-            o.text.joined[start..],
-        ) catch null;
-        self.setLookupFromMatch(m, start);
-    }
-
-    /// Resolves a completed drag inside the dialog (`a`/`b`, the anchor
-    /// and release point, in either order) to source text and looks it
-    /// up. The dragged text is the longest thing `dict.lookup` tries, so
-    /// an exact match on it ranks first; shorter prefixes of it follow
-    /// only as fallbacks, for a drag that overshot the word.
-    ///
-    /// The selection's end is inclusive -- the character under the
-    /// release cell is part of it -- so the byte range runs to the end
-    /// of that character (`mokuro.charEnd`), not to its start. (Treating
-    /// it as exclusive used to drop the last character, so dragging over
-    /// 面白い looked up 面白 and landed on 面.)
-    ///
-    /// `a` and `b` are clamped into the text region rather than rejected
-    /// outright (`clampToText`) -- a drag that overshoots the border or
-    /// pad, easy to do this close to a panel edge, still resolves to the
-    /// nearest text instead of finding nothing.
-    ///
-    /// `Ocr.text.rows` are slices *into* `Ocr.text.joined` (see
-    /// `mokuro.wrap`), so the span between two rows -- even across a
-    /// multi-row selection -- is read straight out of `joined` by byte
-    /// offset rather than reassembled row by row, which would either drop
-    /// or duplicate whatever wrap folded into the seam between them.
-    fn lookupSelection(self: *Ui, a: glyphwire.SelectionPoint, b: glyphwire.SelectionPoint) void {
-        const d = &(self.dict orelse return);
-        const o = &(self.ocr orelse return);
-        const range = selectionBytes(o, a, b) orelse return self.clearLookup();
-        const abs_start = range.start;
-        const abs_end = range.end;
-        const joined = o.text.joined;
-
-        const m = dict_mod.lookup(
-            self.alloc,
-            d,
-            if (self.freq) |*f| f else null,
-            self.conf.frequency_order,
-            joined[abs_start..abs_end],
-        ) catch null;
-        self.setLookupFromMatch(m, abs_start);
-    }
-
     /// The byte range of the bubble's joined text a drag from `a` to `b`
     /// (either order) covers, the character under the later point
     /// included; null for no text or an empty range. See `lookupSelection`.
-    fn selectionBytes(o: *const Ocr, a: glyphwire.SelectionPoint, b: glyphwire.SelectionPoint) ?struct { start: usize, end: usize } {
+    pub fn selectionBytes(o: *const Ocr, a: glyphwire.SelectionPoint, b: glyphwire.SelectionPoint) ?struct { start: usize, end: usize } {
         if (o.text.rows.len == 0) return null;
         const pa = clampToText(o, a);
         const pb = clampToText(o, b);
@@ -3489,7 +2784,7 @@ pub const Ui = struct {
 
     /// The byte range of the one character under dialog point `p`, or
     /// null off the text. See `wordLookupAt`.
-    fn charBytes(o: *const Ocr, p: glyphwire.SelectionPoint) ?struct { start: usize, end: usize } {
+    pub fn charBytes(o: *const Ocr, p: glyphwire.SelectionPoint) ?struct { start: usize, end: usize } {
         const pos = dialogTextPos(o, p) orelse return null;
         const row = o.text.rows[pos.row_idx];
         const byte_off = textByte(o, row, pos.col);
@@ -3527,102 +2822,8 @@ pub const Ui = struct {
     /// Byte offset of position `at` within `row` of the dialog's text --
     /// a display column across a horizontal row, a character slot down
     /// a vertical column (see `Ocr.text`).
-    fn textByte(o: *const Ocr, row: []const u8, at: usize) usize {
+    pub fn textByte(o: *const Ocr, row: []const u8, at: usize) usize {
         return if (o.text.vertical) mokuro.charToByte(row, at) else mokuro.columnToByte(row, at);
-    }
-
-    /// Common tail of `wordLookupAt` and `lookupSelection`: keeps every
-    /// ranked hit as `self.lookup`, shown one at a time via `hit` (`]`/`[`
-    /// cycle through them, `cycleLookupHit`), and highlights the best
-    /// one's span. `source_start` is where the looked-up text began in
-    /// `Ocr.text.joined`. Clears any open lookup on no match.
-    fn setLookupFromMatch(self: *Ui, m: ?dict_mod.Match, source_start: usize) void {
-        const match = m orelse return self.clearLookup();
-        self.clearLookup();
-        // The two share a slot: a dictionary click replaces an AI answer
-        // (and cancels a request still out).
-        self.clearAi();
-        self.lookup = .{ .match = match, .source_start = source_start };
-        self.recordLookup(&self.lookup.?.match);
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        self.highlightLookup();
-    }
-
-    /// Selects the shown hit's span on the dialog layer -- the same as
-    /// dragging it by hand -- so it's visible which word the panel is
-    /// answering for, and Ctrl+Shift+C copies exactly that. Hits cover
-    /// different lengths (食べ物, then 食べる, then 食), so this runs again
-    /// on every `]`/`[` and the highlight resizes to match.
-    fn highlightLookup(self: *Ui) void {
-        const lk = self.lookup orelse return;
-        self.highlightSpan(lk.source_start, lk.source_start + lk.current().source_len);
-    }
-
-    /// Tints bytes `[start, end)` of the dialog's text as its selection.
-    fn highlightSpan(self: *Ui, start: usize, end: usize) void {
-        const o = &(self.ocr orelse return);
-        if (end <= start or end > o.text.joined.len) return;
-        const pitch = o.pitch;
-        if (o.text.vertical) {
-            // Ends on the first and last characters' own slots; the
-            // dialog layer's `selection_flow` makes everything between
-            // them read down the columns. `row` is the column here.
-            const span = mokuro.spanChars(o.text.joined, o.text.rows, start, end) orelse return;
-            const n = o.text.rows.len;
-            const col_cells = 2 * pitch;
-            const first: glyphwire.SelectionPoint = .{ .above = -@as(i64, @intCast(span.first.col * pitch + 1)), .col = o.text.text_left + (n - 1 - span.first.row) * col_cells };
-            const last: glyphwire.SelectionPoint = .{ .above = -@as(i64, @intCast(span.last.col * pitch + 1)), .col = o.text.text_left + (n - 1 - span.last.row) * col_cells };
-            self.client.setSelection(self.dialog_layer, first, last) catch {};
-            return;
-        }
-        const span = mokuro.spanCells(o.text.joined, o.text.rows, start, end) orelse return;
-        // Text rows are 1-based on the panel (row 0 is the border) and
-        // text columns start at 2 (border, then pad) -- see
-        // `dialogTextPos`. At scale each display column is `pitch` cells,
-        // and the inclusive end runs to the last of them. Both ends sit
-        // on glyph rows; the host extends the tint down over the rows a
-        // scaled glyph draws into (`core.Cell.under_scaled`).
-        const first: glyphwire.SelectionPoint = .{ .above = -@as(i64, @intCast(span.first.row * pitch + 1)), .col = span.first.col * pitch + 2 };
-        const last: glyphwire.SelectionPoint = .{ .above = -@as(i64, @intCast(span.last.row * pitch + 1)), .col = span.last.col * pitch + pitch - 1 + 2 };
-        self.client.setSelection(self.dialog_layer, first, last) catch {};
-    }
-
-    fn clearLookup(self: *Ui) void {
-        const lk = self.lookup orelse return;
-        lk.match.deinit(self.alloc);
-        self.lookup = null;
-        self.side_dirty = true;
-    }
-
-    /// `]`/`[` while the lookup panel is showing more than one hit --
-    /// see `Ui.handleText`, which only routes here instead of its own
-    /// page-jump binding when that condition holds. Wraps at both ends.
-    fn cycleLookupHit(self: *Ui, delta: i64) void {
-        if (self.lookup == null) return;
-        const n: i64 = @intCast(self.lookup.?.count());
-        if (n <= 1) return;
-        const idx = @mod(@as(i64, @intCast(self.lookup.?.entry)) + delta, n);
-        self.lookup.?.entry = @intCast(idx);
-        self.side_dirty = true;
-        // Deliberately *not* `side_reset_scroll`: the list stays put and
-        // `renderLookup` scrolls only as far as it must to bring the newly
-        // focused entry into view, so cycling reads as moving down a list
-        // rather than as replacing the panel.
-        self.highlightLookup();
-    }
-
-    /// `s` -- cycles the lookup panel's title size for the rest of the
-    /// session (`conf.dictionary_title_scale` is only the starting
-    /// value). Redraws immediately if a lookup is already showing.
-    fn cycleDictTitleScale(self: *Ui) void {
-        self.dict_title_scale = switch (self.dict_title_scale) {
-            .x1 => .x1_5,
-            .x1_5 => .x2,
-            .x2 => .x3,
-            .x3 => .x1,
-        };
-        if (self.lookup != null) self.side_dirty = true;
     }
 
     /// `S` -- cycles the OCR dialog's text size for the rest of the
@@ -3646,7 +2847,7 @@ pub const Ui = struct {
 
     /// PgUp/PgDn over a side panel taller than its slot: a slot's worth
     /// at a time, less one row so the reader keeps their place.
-    fn scrollSide(self: *Ui, dir: enum { up, down }) void {
+    pub fn scrollSide(self: *Ui, dir: enum { up, down }) void {
         const step = @max(self.side_rect.rows -| 1, 1);
         self.side_scroll = switch (dir) {
             .up => self.side_scroll -| step,
@@ -3657,605 +2858,23 @@ pub const Ui = struct {
 
     // -- AI lookup --------------------------------------------------------
 
-    fn aiSending(self: *const Ui) bool {
-        const panel = self.ai orelse return false;
-        if (panel.chat) |ch| if (ch.request != null) return true;
-        return panel.phase == .sending;
-    }
-
-    /// `a`, or a click on the dialog's ` a:AI ` tag: ask about the open
-    /// bubble. Opens the AI panel in the side slot and, in order: answers
-    /// from the cache when it can (no confirm, nothing sent), reports a
-    /// missing API key, waits on the first-send confirmation, or sends.
-    fn startAi(self: *Ui) void {
-        if (!self.conf.ai_lookup) {
-            self.setMessage("AI lookup is off -- set ai_lookup = true in read.conf.lua", .{});
-            self.status_dirty = true;
-            return;
-        }
-        const o = &(self.ocr orelse return);
-        if (o.current() == null or o.hidden) return;
-        // One request at a time; `a` again while it's out is a no-op
-        // rather than a second bill.
-        if (self.aiSending()) return;
-        // Study mode guesses first: the question, and only once it is
-        // answered does `a` again fetch the translation.
-        const kind: @FieldType(AiPanel, "kind") = if (self.studying and !self.quizAnswered()) .quiz else .translate;
-        self.openAi(o, kind) catch |err| {
-            self.setMessage("AI lookup failed ({t})", .{err});
-            self.status_dirty = true;
-        };
-    }
-
-    /// Whether the side panel holds an answered quiz about the open bubble.
-    fn quizAnswered(self: *const Ui) bool {
-        const panel = self.ai orelse return false;
-        const o = self.ocr orelse return false;
-        const q = switch (panel.phase) {
-            .quiz => |q| q,
-            else => return false,
-        };
-        return q.picked != null and panel.page == self.page + 1 and o.at != null and panel.block == o.at.?;
-    }
-
-    fn openAi(self: *Ui, o: *Ocr, kind: @FieldType(AiPanel, "kind")) !void {
-        const alloc = self.alloc;
-        const at = o.at orelse return;
-        if (o.current() == null) return;
-
-        // The word the dictionary panel is showing, when there is one --
-        // read out before `clearLookup` below drops it.
-        const highlight = try alloc.dupe(u8, if (self.lookup) |lk| blk: {
-            const end = @min(lk.source_start + lk.current().source_len, o.text.joined.len);
-            break :blk o.text.joined[@min(lk.source_start, end)..end];
-        } else "");
-        errdefer alloc.free(highlight);
-
-        const prompt = if (kind == .quiz) try self.buildQuizPrompt(o) else try self.buildAiPrompt(o, highlight);
-        errdefer prompt.deinit(alloc);
-
-        self.clearLookup();
-        self.clearAi();
-        self.ai = .{
-            .phase = .confirm,
-            .kind = kind,
-            .prompt = prompt,
-            .key = ai_cache.key(self.conf.ai_provider, self.conf.aiModel(), prompt),
-            .page = self.page + 1,
-            .block = at,
-            .highlight = highlight,
-        };
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        const panel = &self.ai.?;
-
-        if (self.cacheGet(panel.key)) |text| {
-            if (kind == .quiz) {
-                defer alloc.free(text);
-                self.takeQuizAnswer(panel, text);
-            } else {
-                panel.phase = .{ .answer = text };
-                self.openChat(panel);
-            }
-            return;
-        }
-        if (self.conf.ai_provider.needsKey() and self.ai_api_key == null) {
-            panel.phase = .{ .failure = try std.fmt.allocPrint(
-                alloc,
-                "No API key: ${s} is not set. Export it before starting gw-read, or point ai_api_key_env at the variable that holds it.",
-                .{self.conf.aiApiKeyEnv()},
-            ) };
-            return;
-        }
-        // Stays on `.confirm` until Enter.
-        if (!self.ai_confirmed) return;
-        self.sendAi();
-    }
-
-    /// The AI request for the open bubble, asking about `highlight` when
-    /// it isn't empty. Shared by `openAi` and the card's cache check
-    /// (`cachedAiAnswer`), which has to rebuild the exact prompt to find
-    /// the answer it was cached under.
-    fn buildAiPrompt(self: *Ui, o: *Ocr, highlight: []const u8) !ai.Prompt {
-        const alloc = self.alloc;
-        const ctx = try self.bubbleContext(o);
-        defer ctx.deinit(alloc);
-
-        return ai.buildPrompt(alloc, self.conf.ai_prompt, .{
-            .dialog = ctx.dialog,
-            .highlight = if (highlight.len > 0) highlight else null,
-            .previous = ctx.previous,
-            .next = ctx.next,
-            .title = if (self.conf.ai_include_book_info) ai.bookTitle(self.book.path) else null,
-            .page = if (self.conf.ai_include_book_info) self.page + 1 else null,
-        });
-    }
-
     /// The open bubble's text, and the bubbles either side in reading
     /// order when `ai_include_neighbor_dialog` asks for them -- context
     /// for a line that only makes sense as a reply. What the translation,
     /// the quiz and a follow-up question all send. Owned.
-    const BubbleContext = struct {
+    pub const BubbleContext = struct {
         dialog: []u8,
         previous: ?[]u8 = null,
         next: ?[]u8 = null,
 
-        fn deinit(self: BubbleContext, alloc: std.mem.Allocator) void {
+        pub fn deinit(self: BubbleContext, alloc: std.mem.Allocator) void {
             alloc.free(self.dialog);
             if (self.previous) |p| alloc.free(p);
             if (self.next) |n| alloc.free(n);
         }
     };
 
-    fn bubbleContext(self: *Ui, o: *Ocr) !BubbleContext {
-        const alloc = self.alloc;
-        const page = o.page orelse return error.NoOcrPage;
-        const at = o.at orelse return error.NoOcrBlock;
-        const block = o.current() orelse return error.NoOcrBlock;
-
-        var ctx: BubbleContext = .{ .dialog = try mokuro.joinLines(alloc, block.lines) };
-        errdefer ctx.deinit(alloc);
-        if (self.conf.ai_include_neighbor_dialog) {
-            if (at > 0) ctx.previous = try mokuro.joinLines(alloc, page.blocks[o.order.items[at - 1]].lines);
-            if (at + 1 < o.order.items.len) ctx.next = try mokuro.joinLines(alloc, page.blocks[o.order.items[at + 1]].lines);
-        }
-        return ctx;
-    }
-
-    /// Study mode's question about the open bubble (gw-yomi's `quiz`):
-    /// the bubble, its neighbours when `ai_include_neighbor_dialog` asks
-    /// for them, the `learn_level`, and the words the learner model says
-    /// are new or shaky, so the wrong answers are built around those.
-    /// Never the book's name: the question doesn't need it.
-    fn buildQuizPrompt(self: *Ui, o: *Ocr) !ai.Prompt {
-        const alloc = self.alloc;
-        const ctx = try self.bubbleContext(o);
-        defer ctx.deinit(alloc);
-
-        // As written in the bubble, which is what the model can find.
-        var unfamiliar: std.ArrayList([]const u8) = .empty;
-        defer unfamiliar.deinit(alloc);
-        const toks = self.studyTokens();
-        if (self.study) |*s| for (toks) |t| {
-            if (s.status(t) == .known) continue;
-            if (t.start + t.len > o.text.joined.len) continue;
-            try unfamiliar.append(alloc, o.text.joined[t.start..][0..t.len]);
-        };
-
-        return quiz_mod.buildPrompt(alloc, .{
-            .dialog = ctx.dialog,
-            .previous = ctx.previous,
-            .next = ctx.next,
-            .level = self.conf.learn_level,
-            .unfamiliar = unfamiliar.items,
-        });
-    }
-
-    /// A quiz answer's text (fresh or cached) into the panel: parsed and
-    /// shuffled, or a failure saying the model didn't keep to the format.
-    fn takeQuizAnswer(self: *Ui, panel: *AiPanel, text: []const u8) void {
-        var q = quiz_mod.parse(self.alloc, text) catch |err| {
-            const msg = std.fmt.allocPrint(self.alloc, "couldn't read the quiz ({t}). The model said:\n\n{s}", .{ err, text[0..@min(text.len, 600)] }) catch return;
-            panel.phase = .{ .failure = msg };
-            return;
-        };
-        var seed: [8]u8 = undefined;
-        self.client.io.random(&seed);
-        q.shuffle(std.mem.readInt(u64, &seed, .little));
-        panel.phase = .{ .quiz = .{ .q = q } };
-    }
-
-    /// Enter on the confirmation: send, and don't ask again this session.
-    fn confirmAi(self: *Ui) void {
-        self.ai_confirmed = true;
-        self.sendAi();
-    }
-
-    /// Starts the request for `self.ai`'s prompt on a background task.
-    fn sendAi(self: *Ui) void {
-        const panel = &(self.ai orelse return);
-        const alloc = self.alloc;
-        const io = self.client.io;
-        const provider = self.conf.ai_provider;
-
-        const job = ai.Job.create(alloc, io, .{
-            .provider = provider,
-            .endpoint = self.conf.aiEndpoint(),
-            .model = self.conf.aiModel(),
-            .api_key = if (provider.needsKey()) self.ai_api_key else null,
-            .prompt = panel.prompt,
-        }) catch return self.failAi("out of memory building the request");
-        const future = io.concurrent(ai.Job.run, .{job}) catch |err| {
-            job.destroy();
-            const msg = std.fmt.allocPrint(alloc, "couldn't start the request ({t})", .{err}) catch return;
-            panel.phase = .{ .failure = msg };
-            self.side_dirty = true;
-            return;
-        };
-        panel.phase = .{ .sending = .{ .job = job, .future = future, .started = std.Io.Clock.awake.now(io) } };
-        panel.shown_secs = 0;
-        self.side_dirty = true;
-    }
-
-    fn failAi(self: *Ui, msg: []const u8) void {
-        const panel = &(self.ai orelse return);
-        const copy = self.alloc.dupe(u8, msg) catch return;
-        panel.phase = .{ .failure = copy };
-        self.side_dirty = true;
-    }
-
-    /// Once a tick while a request is out: collect it when it's done,
-    /// otherwise keep the elapsed counter on the panel current.
-    fn pollAi(self: *Ui) void {
-        self.pollFollowUp();
-        const panel = &(self.ai orelse return);
-        const sending = switch (panel.phase) {
-            .sending => |s| s,
-            else => return,
-        };
-        const io = self.client.io;
-        if (!sending.job.done.load(.acquire)) {
-            const secs: u64 = @intCast(@max(sending.started.durationTo(std.Io.Clock.awake.now(io)).toSeconds(), 0));
-            if (secs != panel.shown_secs) {
-                panel.shown_secs = secs;
-                self.side_dirty = true;
-            }
-            return;
-        }
-
-        var future = sending.future;
-        future.await(io);
-        const result = sending.job.takeResult();
-        sending.job.destroy();
-
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        const answer = result orelse return self.failAi("the request produced no result");
-        switch (answer) {
-            .failure => |msg| panel.phase = .{ .failure = msg },
-            .text => |raw| {
-                defer self.alloc.free(raw);
-                if (panel.kind == .quiz) {
-                    // Cached raw, and only once it parses: a reply that
-                    // broke the format should be asked for again, not
-                    // served from the cache forever.
-                    self.takeQuizAnswer(panel, raw);
-                    if (panel.phase == .quiz) self.cachePut(panel, raw);
-                    return;
-                }
-                const text = ai.plainText(self.alloc, raw) catch return self.failAi("out of memory");
-                panel.phase = .{ .answer = text };
-                self.cachePut(panel, text);
-                self.openChat(panel);
-            },
-        }
-    }
-
-    /// Drops the AI panel. A request still out is cancelled -- the
-    /// future is cancelled and awaited before its job is freed, so the
-    /// background task never touches freed memory.
-    fn clearAi(self: *Ui) void {
-        const panel = &(self.ai orelse return);
-        switch (panel.phase) {
-            .sending => |s| {
-                var future = s.future;
-                future.cancel(self.client.io);
-                s.job.destroy();
-            },
-            .answer, .failure => |text| self.alloc.free(text),
-            .quiz => |*q| q.q.deinit(),
-            .confirm => {},
-        }
-        if (panel.chat) |*ch| self.dropChat(ch);
-        panel.prompt.deinit(self.alloc);
-        self.alloc.free(panel.highlight);
-        self.ai = null;
-        self.side_dirty = true;
-    }
-
-    /// The cache, opened on first use. Null when caching is off, there's
-    /// no config directory to keep it in, or it failed to open once
-    /// already this session.
-    fn aiCache(self: *Ui) ?*ai_cache.Cache {
-        if (!self.conf.ai_cache or self.ai_cache_failed) return null;
-        if (self.ai_cache) |*cch| return cch;
-        const dir = self.config_dir orelse return null;
-        const path = std.fs.path.joinZ(self.alloc, &.{ dir, ai_cache.file_name }) catch return null;
-        defer self.alloc.free(path);
-        // SQLite does its own file I/O and won't create the directory.
-        std.Io.Dir.cwd().createDirPath(self.client.io, dir) catch {};
-        self.ai_cache = ai_cache.Cache.open(path) catch |err| {
-            std.log.warn("gw-read: couldn't open the AI cache '{s}' ({t}); answers won't be kept", .{ path, err });
-            self.ai_cache_failed = true;
-            return null;
-        };
-        return &self.ai_cache.?;
-    }
-
-    fn cacheGet(self: *Ui, key: ai_cache.Key) ?[]u8 {
-        const cch = self.aiCache() orelse return null;
-        return cch.get(self.alloc, key) catch null;
-    }
-
-    fn cachePut(self: *Ui, panel: *const AiPanel, text: []const u8) void {
-        const cch = self.aiCache() orelse return;
-        cch.put(panel.key, text, .{
-            .title = ai.bookTitle(self.book.path),
-            .page = panel.page,
-            .block = panel.block,
-            .highlight = panel.highlight,
-            .provider = self.conf.ai_provider,
-            .model = self.conf.aiModel(),
-        }) catch |err| std.log.warn("gw-read: couldn't cache the AI answer ({t})", .{err});
-    }
-
     // -- follow-up chat ----------------------------------------------------
-
-    /// Starts the panel's chat once a translation is showing, with the
-    /// transcript cached for this translation when there is one.
-    fn openChat(self: *Ui, panel: *AiPanel) void {
-        if (panel.kind != .translate or panel.chat != null) return;
-        var ch: Chat = .{
-            .arena = .init(self.alloc),
-            .key = ai_cache.chatKey(self.conf.ai_provider, self.conf.aiModel(), panel.prompt),
-        };
-        if (self.cacheGet(ch.key)) |text| {
-            defer self.alloc.free(text);
-            if (chat_mod.parseTranscript(ch.arena.allocator(), text)) |t| {
-                ch.turns.appendSlice(ch.arena.allocator(), t.turns) catch {};
-            } else |err| std.log.warn("gw-read: couldn't read a cached chat ({t}); starting it afresh", .{err});
-        }
-        panel.chat = ch;
-    }
-
-    fn dropChat(self: *Ui, ch: *Chat) void {
-        _ = self.cancelFollowUp();
-        if (ch.input) |*field| field.deinit(self.alloc);
-        if (ch.failure) |f| self.alloc.free(f);
-        ch.arena.deinit();
-    }
-
-    /// The panel's chat, when there is one.
-    fn openPanelChat(self: *Ui) ?*Chat {
-        if (self.ai) |*panel| if (panel.chat) |*ch| return ch;
-        return null;
-    }
-
-    /// The question field, while it is open.
-    fn chatInput(self: *Ui) ?*LineEdit {
-        const ch = self.openPanelChat() orelse return null;
-        if (ch.input) |*field| return field;
-        return null;
-    }
-
-    /// `i`: opens the question field under the translation.
-    fn startFollowUp(self: *Ui) void {
-        const ch = self.openPanelChat() orelse {
-            self.setMessage("a follow-up needs an AI translation showing -- press a first", .{});
-            self.status_dirty = true;
-            return;
-        };
-        if (ch.request != null or ch.input != null) return;
-        ch.input = .empty;
-        ch.reveal_end = true;
-        self.side_dirty = true;
-    }
-
-    fn closeFollowUp(self: *Ui) void {
-        const ch = self.openPanelChat() orelse return;
-        if (ch.input) |*field| field.deinit(self.alloc);
-        ch.input = null;
-        self.side_dirty = true;
-    }
-
-    /// Enter in the question field: sends the question with the bubble,
-    /// the translation and the turns so far. Typing a question and
-    /// pressing Enter is consent enough to send it, so it also counts as
-    /// the session's first-send confirmation.
-    fn submitFollowUp(self: *Ui) void {
-        const alloc = self.alloc;
-        const panel = &(self.ai orelse return);
-        const ch = &(panel.chat orelse return);
-        const field = &(ch.input orelse return);
-        const question = std.mem.trim(u8, field.text(), " \t");
-        if (question.len == 0) return self.closeFollowUp();
-        const translation = switch (panel.phase) {
-            .answer => |t| t,
-            else => return,
-        };
-
-        const failed = struct {
-            fn set(ui: *Ui, c: *Chat, comptime fmt: []const u8, args: anytype) void {
-                if (c.failure) |f| ui.alloc.free(f);
-                c.failure = std.fmt.allocPrint(ui.alloc, fmt, args) catch null;
-                c.reveal_end = true;
-                ui.side_dirty = true;
-            }
-        }.set;
-
-        // The panel follows the bubble it was opened on; a follow-up
-        // about another bubble would send the wrong text.
-        const o = &(self.ocr orelse return);
-        if (o.at == null or o.at.? != panel.block or panel.page != self.page + 1)
-            return failed(self, ch, "the panel is about another bubble -- press a on this one first", .{});
-        if (self.conf.ai_provider.needsKey() and self.ai_api_key == null)
-            return failed(self, ch, "No API key: ${s} is not set.", .{self.conf.aiApiKeyEnv()});
-
-        const ctx = self.bubbleContext(o) catch |err| return failed(self, ch, "couldn't read the bubble ({t})", .{err});
-        defer ctx.deinit(alloc);
-        const prompt = chat_mod.buildPrompt(alloc, .{
-            .dialog = ctx.dialog,
-            .previous = ctx.previous,
-            .next = ctx.next,
-            .translation = translation,
-            .history = ch.turns.items,
-            .question = question,
-            .level = self.conf.learn_level,
-        }) catch return failed(self, ch, "out of memory building the question", .{});
-        // The job keeps its own copy.
-        defer prompt.deinit(alloc);
-
-        const provider = self.conf.ai_provider;
-        const io = self.client.io;
-        const job = ai.Job.create(alloc, io, .{
-            .provider = provider,
-            .endpoint = self.conf.aiEndpoint(),
-            .model = self.conf.aiModel(),
-            .api_key = if (provider.needsKey()) self.ai_api_key else null,
-            .prompt = prompt,
-        }) catch return failed(self, ch, "out of memory building the request", .{});
-        const owned_question = alloc.dupe(u8, question) catch {
-            job.destroy();
-            return failed(self, ch, "out of memory", .{});
-        };
-        const future = io.concurrent(ai.Job.run, .{job}) catch |err| {
-            job.destroy();
-            alloc.free(owned_question);
-            return failed(self, ch, "couldn't start the request ({t})", .{err});
-        };
-        self.ai_confirmed = true;
-        if (ch.failure) |f| alloc.free(f);
-        ch.failure = null;
-        field.deinit(alloc);
-        ch.input = null;
-        ch.request = .{ .job = job, .future = future, .started = std.Io.Clock.awake.now(io), .question = owned_question };
-        panel.shown_secs = 0;
-        ch.reveal_end = true;
-        self.side_dirty = true;
-    }
-
-    /// Cancels a follow-up that's out. False when there wasn't one.
-    fn cancelFollowUp(self: *Ui) bool {
-        const ch = self.openPanelChat() orelse return false;
-        const req = ch.request orelse return false;
-        var future = req.future;
-        future.cancel(self.client.io);
-        req.job.destroy();
-        self.alloc.free(req.question);
-        ch.request = null;
-        self.side_dirty = true;
-        return true;
-    }
-
-    /// Once a tick while a follow-up is out, like `pollAi` for the
-    /// panel's own request.
-    fn pollFollowUp(self: *Ui) void {
-        const panel = &(self.ai orelse return);
-        const ch = &(panel.chat orelse return);
-        const req = ch.request orelse return;
-        const io = self.client.io;
-        if (!req.job.done.load(.acquire)) {
-            const secs: u64 = @intCast(@max(req.started.durationTo(std.Io.Clock.awake.now(io)).toSeconds(), 0));
-            if (secs != panel.shown_secs) {
-                panel.shown_secs = secs;
-                self.side_dirty = true;
-            }
-            return;
-        }
-
-        var future = req.future;
-        future.await(io);
-        const result = req.job.takeResult();
-        req.job.destroy();
-        ch.request = null;
-        defer self.alloc.free(req.question);
-        ch.reveal_end = true;
-        self.side_dirty = true;
-
-        const answer = result orelse {
-            ch.failure = self.alloc.dupe(u8, "the request produced no result") catch null;
-            return;
-        };
-        switch (answer) {
-            .failure => |msg| ch.failure = msg,
-            .text => |raw| {
-                defer self.alloc.free(raw);
-                self.takeFollowUp(panel, ch, req.question, raw) catch {
-                    ch.failure = self.alloc.dupe(u8, "out of memory reading the reply") catch null;
-                };
-            },
-        }
-    }
-
-    /// A reply into the transcript: its points logged as `explain`
-    /// events, the transcript re-cached.
-    fn takeFollowUp(self: *Ui, panel: *const AiPanel, ch: *Chat, question: []const u8, raw: []const u8) !void {
-        var reply = try chat_mod.parse(self.alloc, raw);
-        defer reply.deinit();
-
-        const a = ch.arena.allocator();
-        const points = try a.alloc(chat_mod.Point, reply.points.len);
-        for (reply.points, points) |p, *dst| dst.* = .{
-            .item = try a.dupe(u8, p.item),
-            .category = try a.dupe(u8, p.category),
-            .note = try a.dupe(u8, p.note),
-        };
-        try ch.turns.append(a, .{
-            .question = try a.dupe(u8, question),
-            .answer = try ai.plainText(a, reply.answer),
-            .points = points,
-        });
-
-        if (self.study) |*st| {
-            for (points) |p| st.record(self.bubbleEvent(chat_mod.explainEvent(p)));
-            if (points.len > 0) {
-                self.dialog_dirty = true;
-                self.setMessage("{d} study point{s} logged", .{ points.len, if (points.len == 1) "" else "s" });
-                self.status_dirty = true;
-            }
-        }
-
-        const cch = self.aiCache() orelse return;
-        const text = try chat_mod.encodeTranscript(self.alloc, ch.turns.items);
-        defer self.alloc.free(text);
-        cch.put(ch.key, text, .{
-            .title = ai.bookTitle(self.book.path),
-            .page = panel.page,
-            .block = panel.block,
-            .highlight = panel.highlight,
-            .provider = self.conf.ai_provider,
-            .model = self.conf.aiModel(),
-        }) catch |err| std.log.warn("gw-read: couldn't cache the chat ({t})", .{err});
-    }
-
-    /// The chat under the translation: each question, its answer and the
-    /// points it logged, then the field, the wait or the key hint.
-    fn appendChat(self: *Ui, a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), ch: *const Chat, width: usize) !void {
-        for (ch.turns.items) |t| {
-            try lines.append(a, .{ .text = "" });
-            try appendWrapped(a, lines, try std.fmt.allocPrint(a, "> {s}", .{t.question}), width, fg_lookup_term);
-            try appendWrapped(a, lines, t.answer, width, fg_dialog);
-            for (t.points) |p| {
-                const name = if (std.mem.indexOfScalar(u8, p.item, ':')) |i| p.item[i + 1 ..] else p.item;
-                const line = try std.fmt.allocPrint(a, "  + {s}  {s}{s}{s}", .{ p.category, name, if (p.note.len > 0) " -- " else "", p.note });
-                try appendWrapped(a, lines, line, width, fg_dim);
-            }
-        }
-        try lines.append(a, .{ .text = "" });
-        if (ch.request) |req| {
-            try appendWrapped(a, lines, try std.fmt.allocPrint(a, "> {s}", .{req.question}), width, fg_lookup_term);
-            const secs = req.started.durationTo(std.Io.Clock.awake.now(self.client.io)).toSeconds();
-            try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "Asking...  {d}s        Esc  cancel", .{secs}), .fg = fg_dim });
-            return;
-        }
-        if (ch.failure) |f| {
-            try appendWrapped(a, lines, f, width, fg_warn);
-            try lines.append(a, .{ .text = "" });
-        }
-        if (ch.input) |field| {
-            // The caret as a bar at its byte offset: the field is short
-            // and redrawn whole, so there's no grid caret to place.
-            const t = field.text();
-            try appendWrapped(a, lines, try std.fmt.allocPrint(a, "> {s}\u{258f}{s}", .{ t[0..field.caret], t[field.caret..] }), width, fg_lookup_term);
-            const hint = if (self.ai_confirmed)
-                "Enter  ask        Esc  cancel"
-            else
-                try std.fmt.allocPrint(a, "Enter  ask {s}        Esc  cancel", .{self.conf.ai_provider.label()});
-            try lines.append(a, .{ .text = hint, .fg = fg_dim });
-            return;
-        }
-        try lines.append(a, .{ .text = "i  ask a follow-up", .fg = fg_dim });
-    }
 
     // -- Anki cards -------------------------------------------------------
 
@@ -4263,1222 +2882,18 @@ pub const Ui = struct {
     /// control set, since nothing else on screen says what the box does.
     const crop_hint = "card image: drag move / edge or alt+drag resize / + - size / enter use / esc none";
 
-    fn cropping(self: *const Ui) bool {
-        const cd = self.card orelse return false;
-        return cd.phase == .crop;
-    }
-
-    /// Whether a card has a request out, so `run` keeps ticking to
-    /// notice it finish.
-    fn cardBusy(self: *const Ui) bool {
-        const cd = self.card orelse return false;
-        if (cd.phase == .edit and cd.phase.edit.request != null) return true;
-        return cd.probe != null or cd.phase == .sending;
-    }
-
-    fn cardMessage(self: *Ui, comptime fmt: []const u8, args: anytype) void {
-        self.setMessage(fmt, args);
-        self.status_dirty = true;
-    }
-
-    /// `c`: start a card from whatever the side panel is showing -- a
-    /// dictionary lookup (a word card), or an AI answer (a word card
-    /// around its highlighted word, else a sentence card). Captures the
-    /// note, starts the audio probe and puts the crop box up.
-    fn startCard(self: *Ui) void {
-        if (!self.conf.anki_cards) return self.cardMessage("Anki cards are off -- set anki_cards = true in read.conf.lua", .{});
-        const o = &(self.ocr orelse return self.cardMessage("Anki cards need a book with mokuro OCR", .{}));
-        const page = o.page orelse return;
-        const block = o.current() orelse return self.cardMessage("open a bubble and click a word first", .{});
-
-        const note = self.captureNote(o) catch |err| return self.cardMessage("couldn't start the card ({t})", .{err});
-        var captured = note orelse return self.cardMessage("click a word to look it up, or ask the AI (a), then press c", .{});
-        const bubble = self.alloc.dupe(u8, o.text.joined) catch {
-            captured.deinit(self.alloc);
-            return self.cardMessage("couldn't start the card (out of memory)", .{});
-        };
-
-        const bounds: crop.Size = .{ .w = self.page_px.w, .h = self.page_px.h };
-        self.card = .{
-            .note = captured,
-            .bubble = bubble,
-            .phase = .{ .crop = .{} },
-            .box = crop.initial(self.ocrImageRect(page, block.box), bounds),
-        };
-        self.startAudioProbe();
-        self.enterCrop();
-    }
-
-    /// The note for the open bubble, or null when neither side panel has
-    /// anything to make a card from.
-    fn captureNote(self: *Ui, o: *Ocr) !?anki.Note {
-        const alloc = self.alloc;
-        const sentence = o.text.joined;
-        const book = ai.bookTitle(self.book.path);
-        const audio = self.conf.anki_audio_url;
-
-        if (self.lookup) |lk| {
-            const hit = lk.current();
-            const start = @min(lk.source_start, sentence.len);
-            const end = @min(start + hit.source_len, sentence.len);
-            const answer = self.cachedAiAnswer(o, sentence[start..end]);
-            defer if (answer) |a| alloc.free(a);
-            return try anki.Note.create(alloc, .{
-                .term = hit.entry.term,
-                .reading = hit.entry.reading,
-                .sentence = sentence,
-                .span_start = start,
-                .span_end = end,
-                .glossary = hit.entry.glossary,
-                .ai = answer orelse "",
-                .book = book,
-                .page = self.page + 1,
-                .audio_template = audio,
-            });
-        }
-
-        const panel = self.ai orelse return null;
-        const answer = switch (panel.phase) {
-            .answer => |text| text,
-            else => return null,
-        };
-        // A word was highlighted when the AI was asked: the card is about
-        // that word, with the answer as its notes.
-        if (panel.highlight.len > 0) if (self.dict) |*d| if (std.mem.indexOf(u8, sentence, panel.highlight)) |start| {
-            const end = start + panel.highlight.len;
-            const freq: ?*dict_mod.Dict = if (self.freq) |*f| f else null;
-            if (dict_mod.lookup(alloc, d, freq, self.conf.frequency_order, sentence[start..end]) catch null) |m| {
-                defer m.deinit(alloc);
-                const hit = m.hits[0];
-                return try anki.Note.create(alloc, .{
-                    .term = hit.entry.term,
-                    .reading = hit.entry.reading,
-                    .sentence = sentence,
-                    .span_start = start,
-                    .span_end = start + hit.source_len,
-                    .glossary = hit.entry.glossary,
-                    .ai = answer,
-                    .book = book,
-                    .page = self.page + 1,
-                    .audio_template = audio,
-                });
-            }
-        };
-        // No word: a sentence card, the bubble as its term and the
-        // translation as its meaning.
-        return try anki.Note.create(alloc, .{
-            .kind = .sentence,
-            .term = sentence,
-            .sentence = sentence,
-            .ai = answer,
-            .book = book,
-            .page = self.page + 1,
-        });
-    }
-
-    /// An AI answer for the open bubble from the cache, if the bubble has
-    /// been asked about -- about `word` first, then about the bubble with
-    /// no word highlighted. Never sends anything. Owned.
-    fn cachedAiAnswer(self: *Ui, o: *Ocr, word: []const u8) ?[]u8 {
-        if (!self.conf.ai_lookup) return null;
-        for ([_][]const u8{ word, "" }) |highlight| {
-            const prompt = self.buildAiPrompt(o, highlight) catch return null;
-            defer prompt.deinit(self.alloc);
-            if (self.cacheGet(ai_cache.key(self.conf.ai_provider, self.conf.aiModel(), prompt))) |text| return text;
-        }
-        return null;
-    }
-
-    /// A mokuro box in page-image pixels -- `ocrScale` without the zoom.
-    fn ocrImageRect(self: *const Ui, page: *const mokuro.Page, box: mokuro.Box) crop.Rect {
-        const k = self.ocrScale(page);
-        const sx = k.x / self.layout.scale;
-        const sy = k.y / self.layout.scale;
-        const x: i64 = @intFromFloat(@as(f32, @floatFromInt(box.x1)) * sx);
-        const y: i64 = @intFromFloat(@as(f32, @floatFromInt(box.y1)) * sy);
-        return .{
-            .x = x,
-            .y = y,
-            .w = @as(i64, @intFromFloat(@as(f32, @floatFromInt(box.x2)) * sx)) - x,
-            .h = @as(i64, @intFromFloat(@as(f32, @floatFromInt(box.y2)) * sy)) - y,
-        };
-    }
-
-    fn startAudioProbe(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        if (cd.note.audio != .unknown or !anki.isJpodUrl(cd.note.audio_url)) return;
-        const io = self.client.io;
-        const job = anki.Job.create(self.alloc, io, .probe, cd.note.audio_url, "") catch return;
-        const future = io.concurrent(anki.Job.run, .{job}) catch {
-            job.destroy();
-            return;
-        };
-        cd.probe = .{ .job = job, .future = future };
-    }
-
-    fn enterCrop(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        cd.phase = .{ .crop = .{} };
-        self.crop_dirty = true;
-        self.dialog_dirty = true;
-        self.hints_dirty = true;
-        self.side_dirty = true;
-        self.status_dirty = true;
-    }
-
-    /// Crop done (with or without an image): on to the preview, and the
-    /// dialog and marks come back.
-    fn leaveCrop(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        cd.phase = .preview;
-        self.crop_dirty = true;
-        self.dialog_dirty = true;
-        self.hints_dirty = true;
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        self.status_dirty = true;
-    }
-
-    /// Enter on the crop: cut the box out of the page and keep it as the
-    /// card's image. A page that won't re-read or re-decode costs the
-    /// image, not the card.
-    fn acceptCrop(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        const bytes = self.book.readPage(self.alloc, self.page) catch |err| {
-            self.cardMessage("couldn't re-read the page for the image ({t}); card has no image", .{err});
-            return self.leaveCrop();
-        };
-        defer self.alloc.free(bytes);
-        const encoded = crop.encodeJpeg(self.alloc, bytes, cd.box, .{
-            .max_w = @intCast(self.conf.anki_image_max_width),
-            .max_h = @intCast(self.conf.anki_image_max_height),
-            .quality = @intCast(self.conf.anki_image_quality),
-        }) catch |err| {
-            self.cardMessage("couldn't make the image ({t}); card has no image", .{err});
-            return self.leaveCrop();
-        };
-        cd.note.setImage(self.alloc, .{ .jpeg = encoded.jpeg, .width = encoded.width, .height = encoded.height });
-        self.leaveCrop();
-    }
-
     // -- bookmarks ---------------------------------------------------------
 
-    /// The bookmark store, opened on first use. Null (and the status line
-    /// says why) with no config directory or a file that won't open.
-    fn marksStore(self: *Ui) ?*bookmarks_mod.Store {
-        if (self.marks_store) |*s| return s;
-        const dir = self.config_dir orelse {
-            self.setMessage("no config directory to keep bookmarks in", .{});
-            self.status_dirty = true;
-            return null;
-        };
-        const path = std.fs.path.join(self.alloc, &.{ dir, bookmarks_mod.file_name }) catch return null;
-        defer self.alloc.free(path);
-        self.marks_store = bookmarks_mod.Store.open(self.alloc, path) catch |err| {
-            self.setMessage("couldn't open {s} ({t})", .{ bookmarks_mod.file_name, err });
-            self.status_dirty = true;
-            return null;
-        };
-        return &self.marks_store.?;
-    }
-
-    /// `b`: bookmarks the open bubble, with the word looked up in it if
-    /// there is one, or takes the bubble's bookmark away.
-    fn toggleBookmark(self: *Ui) void {
-        self.status_dirty = true;
-        const o = &(self.ocr orelse return self.setMessage("bookmarks need a book with mokuro OCR", .{}));
-        const at = o.at orelse return self.setMessage("open a bubble to bookmark it (tab, or click it)", .{});
-        if (at >= o.order.items.len or o.text.joined.len == 0) return;
-        const block = o.order.items[at];
-        const store = self.marksStore() orelse return;
-
-        const existing = store.find(self.book.path, self.page, block) catch |err|
-            return self.setMessage("couldn't read the bookmarks ({t})", .{err});
-        if (existing) |id| {
-            store.delete(id) catch |err| return self.setMessage("couldn't remove the bookmark ({t})", .{err});
-            return self.setMessage("bookmark removed", .{});
-        }
-
-        const text = o.text.joined;
-        var word: []const u8 = "";
-        var word_start: usize = 0;
-        if (self.lookup) |lk| {
-            const start = @min(lk.source_start, text.len);
-            word = text[start..@min(start + lk.current().source_len, text.len)];
-            word_start = bookmarks_mod.codepointsBefore(text, start);
-        }
-        _ = store.save(.{
-            .book = self.book.path,
-            .page = self.page,
-            .block = block,
-            .text = text,
-            .word = word,
-            .word_start = word_start,
-        }) catch |err| return self.setMessage("couldn't save the bookmark ({t})", .{err});
-        if (word.len > 0) self.setMessage("bookmarked, with {s}", .{word}) else self.setMessage("bookmarked", .{});
-    }
-
-    /// `B`: the book's bookmarks in a popup.
-    fn showBookmarks(self: *Ui) void {
-        self.status_dirty = true;
-        const store = self.marksStore() orelse return;
-        var list = store.list(self.alloc, self.book.path) catch |err|
-            return self.setMessage("couldn't read the bookmarks ({t})", .{err});
-        if (list.marks.len == 0) {
-            list.deinit();
-            return self.setMessage("no bookmarks in this book: b on an open bubble adds one", .{});
-        }
-        if (self.marks) |*m| m.list.deinit();
-        // The cursor starts on the first bookmark at or after this page.
-        var cursor: usize = list.marks.len - 1;
-        for (list.marks, 0..) |m, i| if (m.page >= self.page) {
-            cursor = i;
-            break;
-        };
-        self.marks = .{ .list = list, .cursor = cursor };
-        self.marks_dirty = true;
-    }
-
-    fn closeMarks(self: *Ui) void {
-        const m = &(self.marks orelse return);
-        m.list.deinit();
-        self.marks = null;
-        self.marks_dirty = true;
-    }
-
-    fn moveMarkCursor(self: *Ui, delta: i64) void {
-        const m = &(self.marks orelse return);
-        const last = m.list.marks.len - 1;
-        m.cursor = if (delta < 0) m.cursor -| 1 else @min(m.cursor + 1, last);
-        self.marks_dirty = true;
-    }
-
-    /// `d` in the list: deletes the bookmark under the cursor, closing
-    /// the list when it was the last.
-    fn deleteMarkAtCursor(self: *Ui) void {
-        const m = &(self.marks orelse return);
-        const store = self.marksStore() orelse return;
-        store.delete(m.list.marks[m.cursor].id) catch |err| {
-            self.setMessage("couldn't delete the bookmark ({t})", .{err});
-            self.status_dirty = true;
-            return;
-        };
-        const cursor = m.cursor;
-        // Re-listed rather than spliced: the list is a few dozen rows.
-        self.closeMarks();
-        self.showBookmarks();
-        if (self.marks) |*again| again.cursor = @min(cursor, again.list.marks.len - 1);
-        self.clearMessage();
-        self.setMessage("bookmark deleted", .{});
-    }
-
-    /// Enter in the list: to the bookmark's page, its bubble open and its
-    /// word looked up again. The bubble is found by its text when the
-    /// `.mokuro` was regenerated and the stored index no longer holds it.
-    fn jumpToMark(self: *Ui) void {
-        const m = &(self.marks orelse return);
-        const mark = m.list.marks[m.cursor];
-        // Copied out before the list (which owns it) is freed.
-        const word_start = mark.word_start;
-        const has_word = mark.word.len > 0;
-        const block = self.findMarkBlock(mark);
-        self.closeMarks();
-
-        if (mark.page >= self.book.count()) return self.setMessage("the book has no page {d} now", .{mark.page + 1});
-        self.goToPage(mark.page);
-        const b = block orelse return self.setMessage("the bubble's text has changed; opened its page", .{});
-        const o = &(self.ocr orelse return);
-        const at = std.mem.indexOfScalar(usize, o.order.items, b) orelse return;
-        self.showBlock(at);
-        if (!has_word) return;
-        const page = o.page orelse return;
-        const joined = mokuro.joinLines(self.alloc, page.blocks[b].lines) catch return;
-        defer self.alloc.free(joined);
-        self.mark_lookup = bookmarks_mod.byteOfCodepoint(joined, word_start);
-    }
-
-    /// The block on the mark's page holding the mark's text: its stored
-    /// index when that still matches, else the first block that does.
-    fn findMarkBlock(self: *Ui, mark: bookmarks_mod.Mark) ?usize {
-        const o = &(self.ocr orelse return null);
-        const name = self.book.pages.items[@min(mark.page, self.book.count() -| 1)].name;
-        const page = o.volume.pageFor(name) orelse return null;
-        if (mark.block < page.blocks.len and self.blockHasText(&page.blocks[mark.block], mark.text)) return mark.block;
-        for (page.blocks, 0..) |*blk, i| if (self.blockHasText(blk, mark.text)) return i;
-        return null;
-    }
-
-    fn blockHasText(self: *Ui, block: *const mokuro.Block, text: []const u8) bool {
-        const joined = mokuro.joinLines(self.alloc, block.lines) catch return false;
-        defer self.alloc.free(joined);
-        return std.mem.eql(u8, joined, text);
-    }
-
     /// Widest the list's rows run before the host clips them.
-    const marks_cols_max: usize = 72;
-
-    /// Draws the bookmark list centred over the page, or hides it.
-    fn renderMarks(self: *Ui) !void {
-        self.marks_dirty = false;
-        const c = self.client;
-        const m = &(self.marks orelse {
-            try c.setLayerVisible(self.marks_layer, false);
-            return;
-        });
-
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        const inner = std.math.clamp(self.win.cols -| 8, 20, marks_cols_max);
-        // Border, title, blank, rows, blank, keys, border.
-        const room = @max(self.win.rows -| 10, 3);
-        const shown = @min(m.list.marks.len, room);
-        if (m.cursor < m.top) m.top = m.cursor;
-        if (m.cursor >= m.top + shown) m.top = m.cursor + 1 - shown;
-        const box_rows = shown + 6;
-        const box_cols = inner + 4;
-
-        var b = c.batch();
-        defer b.deinit();
-        try b.setLayerSize(self.marks_layer, box_cols, box_rows);
-        try b.setLayerCellPosition(self.marks_layer, (self.win.rows -| box_rows) / 2, (self.win.cols -| box_cols) / 2);
-        try b.clear(.{ .layer = self.marks_layer });
-
-        const h_line = try repeatAlloc(a, box_h, inner + 2);
-        try chromeAt(&b, self.marks_layer, 0, 0, box_tl, fg_dialog_border, bg_dialog);
-        try chromeOn(&b, self.marks_layer, h_line, fg_dialog_border, bg_dialog);
-        try chromeOn(&b, self.marks_layer, box_tr, fg_dialog_border, bg_dialog);
-
-        const title = try std.fmt.allocPrint(a, "Bookmarks: {s} ({d})", .{ bookmarks_mod.bookKey(self.book.path), m.list.marks.len });
-        try writePanelRow(&b, self.marks_layer, 1, .{ .text = title, .fg = fg_lookup_term }, inner);
-        try writePanelRow(&b, self.marks_layer, 2, .{ .text = "" }, inner);
-        for (m.list.marks[m.top .. m.top + shown], m.top..) |mark, i| {
-            const here = i == m.cursor;
-            const line = try std.fmt.allocPrint(a, "{s}p.{d:<4} {s}  {s}", .{
-                if (here) "> " else "  ",
-                mark.page + 1,
-                if (mark.word.len > 0) mark.word else "-",
-                mark.text,
-            });
-            try writePanelRow(&b, self.marks_layer, 3 + i - m.top, .{ .text = line, .fg = if (here) fg_lookup_term else fg_dialog }, inner);
-        }
-        try writePanelRow(&b, self.marks_layer, 3 + shown, .{ .text = "" }, inner);
-        try writePanelRow(&b, self.marks_layer, 4 + shown, .{ .text = "enter  jump   d  delete   esc  close", .fg = fg_dim }, inner);
-
-        try chromeAt(&b, self.marks_layer, box_rows - 1, 0, box_bl, fg_dialog_border, bg_dialog);
-        try chromeOn(&b, self.marks_layer, h_line, fg_dialog_border, bg_dialog);
-        try chromeOn(&b, self.marks_layer, box_br, fg_dialog_border, bg_dialog);
-        try b.setLayerVisible(self.marks_layer, true);
-
-        var results = try b.send();
-        results.deinit();
-    }
+    pub const marks_cols_max: usize = 72;
 
     // -- card editor -------------------------------------------------------
 
-    /// The editor, while the card is in it.
-    fn cardEdit(self: *Ui) ?*CardEdit {
-        if (self.card) |*cd| switch (cd.phase) {
-            .edit => |*ed| return ed,
-            else => {},
-        };
-        return null;
-    }
-
-    /// `e` on the preview: the editor, its fields filled from the note.
-    fn startEdit(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        const alloc = self.alloc;
-        const n = &cd.note;
-        const meaning = std.mem.join(alloc, CardEdit.sense_sep, n.glossary) catch return;
-        defer alloc.free(meaning);
-
-        var fields: [CardEdit.field_count]LineEdit = .{ .empty, .empty, .empty, .empty, .empty };
-        const values = [CardEdit.field_count][]const u8{ n.sentence, if (n.kind == .word) n.term else "", n.reading, meaning, n.ai };
-        for (&fields, values) |*f, v| f.setText(alloc, v) catch {};
-        const start = n.cloze_before.len;
-        cd.phase = .{ .edit = .{ .start = start, .end = start + n.cloze_inside.len, .fields = fields } };
-        self.cardMessage("editing the card: drag over the bubble, or click its first and last character, to set what it's about", .{});
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        // The dialog shows the card's sentence (fixed, if it was) and span.
-        self.dialog_dirty = true;
-    }
-
-    /// The Sentence field changed from `old`: the span carried along, or
-    /// cleared when the edit crossed one of its ends, and the dialog
-    /// redrawn with the new text.
-    fn sentenceEdited(self: *Ui, ed: *CardEdit, old: []const u8) void {
-        self.dialog_dirty = true;
-        self.side_dirty = true;
-        ed.picking_end = false;
-        if (ed.end <= ed.start) return;
-        if (anki.carrySpan(old, ed.text(), ed.start, ed.end)) |s| {
-            ed.start = s.start;
-            ed.end = s.end;
-            return;
-        }
-        ed.start = 0;
-        ed.end = 0;
-        ed.status = .none;
-        self.cardMessage("the edit crossed the span: pick it again, or leave none for a sentence card", .{});
-    }
-
-    /// A copy of the Sentence field's text when it has the focus (and so
-    /// may be about to change), for `sentenceEdited`. Owned.
-    fn sentenceBeforeEdit(self: *Ui, ed: *const CardEdit) !?[]u8 {
-        if (ed.focus != CardEdit.sentence) return null;
-        return try self.alloc.dupe(u8, ed.text());
-    }
-
-    /// Frees the editor, cancelling an AI definition that's out.
-    fn dropEdit(self: *Ui, ed: *CardEdit) void {
-        if (ed.request) |req| {
-            var future = req.future;
-            future.cancel(self.client.io);
-            req.job.destroy();
-            self.alloc.free(req.text);
-            ed.request = null;
-        }
-        if (ed.failure) |f| self.alloc.free(f);
-        ed.failure = null;
-        for (&ed.fields) |*f| f.deinit(self.alloc);
-    }
-
-    /// Escape: cancels the AI definition if one is out, else leaves the
-    /// editor with the note as it was.
-    fn leaveEdit(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        const ed = &cd.phase.edit;
-        if (ed.request) |req| {
-            var future = req.future;
-            future.cancel(self.client.io);
-            req.job.destroy();
-            self.alloc.free(req.text);
-            ed.request = null;
-            ed.status = .missing;
-            self.side_dirty = true;
-            return;
-        }
-        self.dropEdit(ed);
-        cd.phase = .preview;
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        self.dialog_dirty = true;
-        self.cardMessage("edit discarded", .{});
-    }
-
-    /// A key while editing. The focused field takes its editing keys;
-    /// around them: Tab / Shift+Tab / Up / Down move between fields,
-    /// Enter applies, Escape leaves, Ctrl+G asks the AI to define the
-    /// selection, Ctrl+X drops the span (a sentence card). PgUp/PgDn
-    /// still scroll the panel through the card's bindings.
-    fn editKey(self: *Ui, ed: *CardEdit, k: glyphwire.KeyEvent) !void {
-        const key = k.key;
-        if (k.mods.ctrl and key == .g) return self.askDefine(ed);
-        if (k.mods.ctrl and key == .x) return self.setEditSpan(ed, 0, 0);
-        if (key == .tab or key == .up or key == .down) {
-            const back = key == .up or (key == .tab and k.mods.shift);
-            const n = CardEdit.field_count;
-            ed.focus = if (back) (ed.focus + n - 1) % n else (ed.focus + 1) % n;
-            self.side_dirty = true;
-            return;
-        }
-        const before = try self.sentenceBeforeEdit(ed);
-        defer if (before) |b| self.alloc.free(b);
-        switch (ed.fields[ed.focus].handleKey(key, k.mods)) {
-            .submit => return self.applyEdit(),
-            .cancel => return self.leaveEdit(),
-            .moved => self.side_dirty = true,
-            .edited => {
-                self.side_dirty = true;
-                if (before) |b| self.sentenceEdited(ed, b);
-            },
-            .ignored => {
-                const action = self.keymaps.lookup(.card, key, k.mods) orelse return;
-                return self.performCard(action);
-            },
-        }
-    }
-
-    /// A finished press in the dialog while editing: a drag sets the span
-    /// to what it covered; a click sets its first character, and the next
-    /// click its last (either order).
-    fn editSpanFromDialog(self: *Ui, ed: *CardEdit, anchor: glyphwire.SelectionPoint, active: glyphwire.SelectionPoint, moved: bool) void {
-        const o = &(self.ocr orelse return);
-        // `dialogText` shows the Sentence field over the card's bubble, so
-        // anything else is another bubble (or an emptied field).
-        if (!std.mem.eql(u8, o.text.joined, ed.text())) {
-            return self.cardMessage("the dialog shows another bubble than the card's", .{});
-        }
-        if (moved) {
-            const r = selectionBytes(o, anchor, active) orelse return;
-            return self.setEditSpan(ed, r.start, r.end);
-        }
-        self.client.clearSelection(self.dialog_layer) catch {};
-        const at = charBytes(o, anchor) orelse return;
-        if (!ed.picking_end) {
-            ed.picking_end = true;
-            ed.start = at.start;
-            ed.end = at.end;
-            ed.status = .none;
-            self.side_dirty = true;
-            return self.cardMessage("now click the last character", .{});
-        }
-        self.setEditSpan(ed, @min(ed.start, at.start), @max(ed.end, at.end));
-    }
-
-    /// Sets the span and looks the selection up whole in the dictionary:
-    /// a match fills the word, reading and meaning; none leaves the word
-    /// as the selection and the rest as it was, for Ctrl+G or typing.
-    fn setEditSpan(self: *Ui, ed: *CardEdit, start: usize, end: usize) void {
-        const alloc = self.alloc;
-        ed.start = start;
-        ed.end = end;
-        ed.picking_end = false;
-        self.side_dirty = true;
-        // Redrawn so the dialog's tint is the span (`renderDialog`).
-        self.dialog_dirty = true;
-        if (end <= start) {
-            ed.status = .none;
-            return self.cardMessage("no span: this will be a sentence card", .{});
-        }
-        const text = ed.text()[start..end];
-        if (self.dict) |*d| {
-            const freq: ?*dict_mod.Dict = if (self.freq) |*f| f else null;
-            if (dict_mod.lookup(alloc, d, freq, self.conf.frequency_order, text) catch null) |m| {
-                defer m.deinit(alloc);
-                // Only a match of the whole selection: anything shorter
-                // is what the reader is reaching past.
-                for (m.hits) |hit| if (hit.source_len == text.len) {
-                    const meaning = std.mem.join(alloc, CardEdit.sense_sep, hit.entry.glossary) catch return;
-                    defer alloc.free(meaning);
-                    ed.fields[CardEdit.word].setText(alloc, hit.entry.term) catch {};
-                    ed.fields[CardEdit.reading].setText(alloc, hit.entry.reading) catch {};
-                    ed.fields[CardEdit.meaning].setText(alloc, meaning) catch {};
-                    ed.status = .dictionary;
-                    return;
-                };
-            }
-        }
-        ed.fields[CardEdit.word].setText(alloc, text) catch {};
-        ed.status = .missing;
-        self.cardMessage("not in the dictionary -- ctrl+g asks the AI", .{});
-    }
-
-    /// Ctrl+G: asks the AI for the selection's reading and meaning in its
-    /// bubble (gw-yomi's `define`), from the AI cache when it has been
-    /// asked before.
-    fn askDefine(self: *Ui, ed: *CardEdit) void {
-        const alloc = self.alloc;
-        if (ed.request != null) return;
-        if (ed.end <= ed.start) return self.cardMessage("select what the card is about first", .{});
-        if (!self.conf.ai_lookup) return self.cardMessage("AI lookup is off -- set ai_lookup = true in read.conf.lua", .{});
-        const provider = self.conf.ai_provider;
-        if (provider.needsKey() and self.ai_api_key == null) return self.cardMessage("no API key: ${s} is not set", .{self.conf.aiApiKeyEnv()});
-
-        const text = ed.text()[ed.start..ed.end];
-        const prompt = define_mod.buildPrompt(alloc, .{ .text = text, .sentence = ed.text(), .level = self.conf.learn_level }) catch return;
-        defer prompt.deinit(alloc);
-        const key = ai_cache.key(provider, self.conf.aiModel(), prompt);
-        if (self.cacheGet(key)) |cached| {
-            defer alloc.free(cached);
-            _ = self.takeDefinition(ed, text, cached);
-            return;
-        }
-
-        const io = self.client.io;
-        const job = ai.Job.create(alloc, io, .{
-            .provider = provider,
-            .endpoint = self.conf.aiEndpoint(),
-            .model = self.conf.aiModel(),
-            .api_key = if (provider.needsKey()) self.ai_api_key else null,
-            .prompt = prompt,
-        }) catch return self.cardMessage("out of memory building the request", .{});
-        const owned = alloc.dupe(u8, text) catch {
-            job.destroy();
-            return;
-        };
-        const future = io.concurrent(ai.Job.run, .{job}) catch |err| {
-            job.destroy();
-            alloc.free(owned);
-            return self.cardMessage("couldn't start the request ({t})", .{err});
-        };
-        ed.request = .{ .job = job, .future = future, .key = key, .text = owned };
-        ed.status = .asking;
-        self.side_dirty = true;
-    }
-
-    /// Once a tick while editing: collects the AI definition.
-    fn pollDefine(self: *Ui, ed: *CardEdit) void {
-        const req = ed.request orelse return;
-        if (!req.job.done.load(.acquire)) return;
-        const io = self.client.io;
-        var future = req.future;
-        future.await(io);
-        const result = req.job.takeResult();
-        req.job.destroy();
-        ed.request = null;
-        defer self.alloc.free(req.text);
-        self.side_dirty = true;
-
-        const answer = result orelse {
-            ed.status = .failed;
-            ed.failure = self.alloc.dupe(u8, "the request produced no result") catch null;
-            return;
-        };
-        switch (answer) {
-            .failure => |msg| {
-                ed.status = .failed;
-                if (ed.failure) |f| self.alloc.free(f);
-                ed.failure = msg;
-            },
-            .text => |raw| {
-                defer self.alloc.free(raw);
-                if (self.takeDefinition(ed, req.text, raw)) {
-                    if (self.aiCache()) |cch| cch.put(req.key, raw, .{
-                        .title = ai.bookTitle(self.book.path),
-                        .page = self.page + 1,
-                        .block = 0,
-                        .highlight = req.text,
-                        .provider = self.conf.ai_provider,
-                        .model = self.conf.aiModel(),
-                    }) catch |err| std.log.warn("gw-read: couldn't cache the definition ({t})", .{err});
-                }
-            },
-        }
-    }
-
-    /// An AI definition into the fields. False (and the editor says why)
-    /// when it doesn't parse.
-    fn takeDefinition(self: *Ui, ed: *CardEdit, text: []const u8, raw: []const u8) bool {
-        const alloc = self.alloc;
-        var d = define_mod.parse(alloc, raw) catch {
-            ed.status = .failed;
-            if (ed.failure) |f| alloc.free(f);
-            ed.failure = std.fmt.allocPrint(alloc, "couldn't read the AI's definition: {s}", .{raw[0..@min(raw.len, 200)]}) catch null;
-            self.side_dirty = true;
-            return false;
-        };
-        defer d.deinit();
-        ed.fields[CardEdit.word].setText(alloc, if (d.form.len > 0) d.form else text) catch {};
-        ed.fields[CardEdit.reading].setText(alloc, d.reading) catch {};
-        ed.fields[CardEdit.meaning].setText(alloc, d.meaning) catch {};
-        ed.status = .ai;
-        self.side_dirty = true;
-        return true;
-    }
-
-    /// Enter: the note made again from the fields, keeping its image, and
-    /// back to the preview. The audio probe restarts for the new word.
-    fn applyEdit(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        const ed = &cd.phase.edit;
-        const alloc = self.alloc;
-        const old = &cd.note;
-        const sentence = ed.text();
-        if (std.mem.trim(u8, sentence, " \t").len == 0) return self.cardMessage("the sentence is empty", .{});
-        const spanned = ed.end > ed.start and ed.end <= sentence.len;
-
-        var senses: std.ArrayList([]const u8) = .empty;
-        defer senses.deinit(alloc);
-        var it = std.mem.splitSequence(u8, ed.fields[CardEdit.meaning].text(), CardEdit.sense_sep);
-        while (it.next()) |part| {
-            const t = std.mem.trim(u8, part, " \t");
-            if (t.len > 0) senses.append(alloc, t) catch return;
-        }
-        const word = std.mem.trim(u8, ed.fields[CardEdit.word].text(), " \t");
-        var note = anki.Note.create(alloc, .{
-            .kind = if (spanned) .word else .sentence,
-            .term = if (!spanned) sentence else if (word.len > 0) word else sentence[ed.start..ed.end],
-            .reading = if (spanned) std.mem.trim(u8, ed.fields[CardEdit.reading].text(), " \t") else "",
-            .sentence = sentence,
-            .span_start = if (spanned) ed.start else 0,
-            .span_end = if (spanned) ed.end else 0,
-            .glossary = senses.items,
-            .ai = ed.fields[CardEdit.notes].text(),
-            .book = old.book,
-            .page = old.page,
-            .audio_template = if (spanned) self.conf.anki_audio_url else "",
-        }) catch return self.cardMessage("couldn't apply the edit (out of memory)", .{});
-        note.image = old.image;
-        old.image = null;
-
-        if (cd.probe) |p| {
-            var future = p.future;
-            future.cancel(self.client.io);
-            p.job.destroy();
-            cd.probe = null;
-        }
-        self.dropEdit(ed);
-        old.deinit(alloc);
-        cd.note = note;
-        cd.phase = .preview;
-        self.startAudioProbe();
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        // Back to the bubble's own OCR; the fix lives on the card alone.
-        self.dialog_dirty = true;
-        self.cardMessage("card updated", .{});
-    }
-
-    /// The editor in the side panel: the bubble with the span in brackets,
-    /// what the lookup found, the fields with the focused one's caret, and
-    /// the keys.
-    fn appendEdit(self: *Ui, a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), ed: *const CardEdit, width: usize) !void {
-        _ = self;
-        const sentence = ed.text();
-        const marked = if (ed.end > ed.start)
-            try std.fmt.allocPrint(a, "{s}\u{3010}{s}\u{3011}{s}", .{ sentence[0..ed.start], sentence[ed.start..ed.end], sentence[ed.end..] })
-        else
-            sentence;
-        try appendWrapped(a, lines, marked, width, fg_dialog);
-        const status: []const u8 = switch (ed.status) {
-            .none => if (ed.picking_end) "Now click the last character." else if (ed.end > ed.start) "" else "No span: a sentence card.",
-            .dictionary => "From the dictionary.",
-            .missing => "Not in the dictionary -- ctrl+g asks the AI.",
-            .asking => "Asking the AI...        Esc  cancel",
-            .ai => "From the AI. Check it before adding.",
-            .failed => ed.failure orelse "The AI gave no definition.",
-        };
-        if (status.len > 0) try appendWrapped(a, lines, status, width, if (ed.status == .failed) fg_warn else fg_dim);
-        try lines.append(a, .{ .text = "" });
-
-        for (ed.fields, CardEdit.labels, 0..) |field, label, i| {
-            const t = field.text();
-            const focused = i == ed.focus;
-            const line = if (focused)
-                try std.fmt.allocPrint(a, "> {s}: {s}\u{258f}{s}", .{ label, t[0..field.caret], t[field.caret..] })
-            else
-                try std.fmt.allocPrint(a, "  {s}: {s}", .{ label, if (t.len > 0) t else "-" });
-            try appendWrapped(a, lines, line, width, if (focused) fg_lookup_term else fg_dialog);
-        }
-        try lines.append(a, .{ .text = "" });
-        try appendWrapped(a, lines, "drag over the bubble, or click its first and last character, to set the span; fix OCR mistakes in Sentence (the card only); senses are split by \" / \"", width, fg_dim);
-        try lines.append(a, .{ .text = "tab  field   enter  apply   esc  back", .fg = fg_dim });
-        try lines.append(a, .{ .text = "ctrl+g  ask AI   ctrl+x  no span", .fg = fg_dim });
-    }
-
-    fn skipImage(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        cd.note.setImage(self.alloc, null);
-        self.leaveCrop();
-    }
-
-    /// Drops the card, cancelling anything it has out -- each future is
-    /// cancelled and awaited before its job is freed.
-    fn clearCard(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        const io = self.client.io;
-        if (cd.probe) |p| {
-            var future = p.future;
-            future.cancel(io);
-            p.job.destroy();
-        }
-        switch (cd.phase) {
-            .sending => |p| {
-                var future = p.future;
-                future.cancel(io);
-                p.job.destroy();
-            },
-            .failure => |msg| self.alloc.free(msg),
-            .edit => |*ed| self.dropEdit(ed),
-            .crop, .preview => {},
-        }
-        cd.note.deinit(self.alloc);
-        self.alloc.free(cd.bubble);
-        self.card = null;
-        self.crop_dirty = true;
-        self.dialog_dirty = true;
-        self.hints_dirty = true;
-        self.side_dirty = true;
-        self.side_reset_scroll = true;
-        self.status_dirty = true;
-    }
-
-    /// A `card`-scope action, which means something different in each
-    /// phase of the card (and nothing in some).
-    fn performCard(self: *Ui, action: actions.Action) !void {
-        const cd = &self.card.?;
-        switch (cd.phase) {
-            .crop => {
-                // Nudge one cell's worth, for the last bit of framing.
-                const step_x: i64 = @max(@as(i64, @intFromFloat(@as(f32, @floatFromInt(self.cell.w)) / self.layout.scale)), 1);
-                const step_y: i64 = @max(@as(i64, @intFromFloat(@as(f32, @floatFromInt(self.cell.h)) / self.layout.scale)), 1);
-                switch (action) {
-                    .accept => return self.acceptCrop(),
-                    .cancel => return self.skipImage(),
-                    .nudgeLeft => self.nudgeCrop(-step_x, 0),
-                    .nudgeRight => self.nudgeCrop(step_x, 0),
-                    .nudgeUp => self.nudgeCrop(0, -step_y),
-                    .nudgeDown => self.nudgeCrop(0, step_y),
-                    .cropGrow => self.scaleCrop(1.15),
-                    .cropShrink => self.scaleCrop(1.0 / 1.15),
-                    else => {},
-                }
-            },
-            .preview => switch (action) {
-                .accept => return self.sendCard(),
-                .cancel => {
-                    self.clearCard();
-                    return self.cardMessage("card discarded", .{});
-                },
-                .recrop => return self.enterCrop(),
-                .editCard => return self.startEdit(),
-                .scrollPanelDown => self.scrollSide(.down),
-                .scrollPanelUp => self.scrollSide(.up),
-                else => {},
-            },
-            // The editor's keys go to its fields first (`handleKey`); what
-            // reaches here is only what they don't claim.
-            .edit => switch (action) {
-                .scrollPanelDown => self.scrollSide(.down),
-                .scrollPanelUp => self.scrollSide(.up),
-                else => {},
-            },
-            .sending => |p| if (action == .cancel) {
-                var future = p.future;
-                future.cancel(self.client.io);
-                p.job.destroy();
-                cd.phase = .preview;
-                self.side_dirty = true;
-                return self.cardMessage("send cancelled -- the card may still have reached Anki", .{});
-            },
-            .failure => |msg| switch (action) {
-                .accept => {
-                    self.alloc.free(msg);
-                    cd.phase = .preview;
-                    return self.sendCard();
-                },
-                .cancel => return self.clearCard(),
-                .recrop => {
-                    self.alloc.free(msg);
-                    return self.enterCrop();
-                },
-                .editCard => {
-                    self.alloc.free(msg);
-                    cd.phase = .preview;
-                    return self.startEdit();
-                },
-                else => {},
-            },
-        }
-    }
-
-    fn nudgeCrop(self: *Ui, dx: i64, dy: i64) void {
-        const cd = &(self.card orelse return);
-        cd.box = crop.dragged(cd.box, .move, dx, dy, .{ .w = self.page_px.w, .h = self.page_px.h });
-        self.crop_dirty = true;
-    }
-
-    fn scaleCrop(self: *Ui, factor: f32) void {
-        const cd = &(self.card orelse return);
-        cd.box = crop.scaled(cd.box, factor, .{ .w = self.page_px.w, .h = self.page_px.h });
-        self.crop_dirty = true;
-    }
-
-    /// The page-image pixel under the centre of window cell `cell`. Not
-    /// clipped to the page: a press beside it still names a point the
-    /// box's nearest corner can be pulled towards.
-    fn cellImagePx(self: *const Ui, cell: glyphwire.CellPos) struct { x: i64, y: i64 } {
-        const layer_col = @as(f32, @floatFromInt(@as(i64, @intCast(cell.col)) + @as(i64, @intCast(self.pan.col)) - @as(i64, @intCast(self.layout.col))));
-        const layer_row = @as(f32, @floatFromInt(@as(i64, @intCast(cell.row)) + @as(i64, @intCast(self.pan.row)) - @as(i64, @intCast(self.layout.row))));
-        const k = @max(self.layout.scale, 0.0001);
-        return .{
-            .x = @intFromFloat((layer_col + 0.5) * @as(f32, @floatFromInt(self.cell.w)) / k),
-            .y = @intFromFloat((layer_row + 0.5) * @as(f32, @floatFromInt(self.cell.h)) / k),
-        };
-    }
-
-    /// Image pixels per cell step, per axis -- how far one cell of pointer
-    /// motion moves the box, and the edge-grab tolerance.
-    fn cellImageStep(self: *const Ui) struct { x: i64, y: i64 } {
-        const k = @max(self.layout.scale, 0.0001);
-        return .{
-            .x = @max(@as(i64, @intFromFloat(@as(f32, @floatFromInt(self.cell.w)) / k)), 1),
-            .y = @max(@as(i64, @intFromFloat(@as(f32, @floatFromInt(self.cell.h)) / k)), 1),
-        };
-    }
-
-    /// The left button while a card is up. In the crop step: a press
-    /// picks a handle (`crop.handleAt`, or with Alt held the nearest
-    /// corner, from anywhere) and a press outside the box pulls that
-    /// corner straight to the pointer. Otherwise a press is swallowed so
-    /// the page underneath stays put.
-    fn handleCropButton(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
-        const cd = &self.card.?;
-        const st = switch (cd.phase) {
-            .crop => |*c| c,
-            else => return,
-        };
-        if (!ev.pressed) {
-            st.drag = null;
-            return;
-        }
-        const bounds: crop.Size = .{ .w = self.page_px.w, .h = self.page_px.h };
-        const p = self.cellImagePx(ev.cell);
-        const step = self.cellImageStep();
-        const handle = if (ev.mods.alt)
-            crop.nearestCorner(cd.box, p.x, p.y)
-        else
-            crop.handleAt(cd.box, p.x, p.y, step.x, step.y);
-
-        if (!ev.mods.alt and handle != .move and !cd.box.contains(p.x, p.y)) {
-            const corner_x = if (handle == .nw or handle == .sw) cd.box.x else cd.box.right();
-            const corner_y = if (handle == .nw or handle == .ne) cd.box.y else cd.box.bottom();
-            cd.box = crop.dragged(cd.box, handle, p.x - corner_x, p.y - corner_y, bounds);
-            self.crop_dirty = true;
-        }
-        st.drag = .{ .cell = ev.cell, .start = cd.box, .handle = handle };
-    }
-
-    fn handleCropMove(self: *Ui, ev: glyphwire.MouseMoveEvent) !void {
-        const cd = &self.card.?;
-        const st = switch (cd.phase) {
-            .crop => |*c| c,
-            else => return,
-        };
-        const drag = st.drag orelse return;
-        const step = self.cellImageStep();
-        const dx = (@as(i64, @intCast(ev.cell.col)) - @as(i64, @intCast(drag.cell.col))) * step.x;
-        const dy = (@as(i64, @intCast(ev.cell.row)) - @as(i64, @intCast(drag.cell.row))) * step.y;
-        const next = crop.dragged(drag.start, drag.handle, dx, dy, .{ .w = self.page_px.w, .h = self.page_px.h });
-        if (std.meta.eql(next, cd.box)) return;
-        cd.box = next;
-        self.crop_dirty = true;
-    }
-
     /// Outline width of the crop box, in pixels.
-    const crop_line_width: u32 = 2;
-
-    /// Draws the crop box as rects on `page_layer` -- four filled,
-    /// translucent shades covering the page around the box, and the box's
-    /// outline -- or removes them when no card is cropping. In the scaled
-    /// page's own pixels, so the box sits exactly on the pixels that will
-    /// be cut and pans with the page by itself.
-    ///
-    /// The rects are created once on entering the crop step (one round
-    /// trip) and only `update_rect`-ed after that: a drag redraws on every
-    /// cell of pointer motion, which is then one small notification batch.
-    fn renderCrop(self: *Ui) !void {
-        self.crop_dirty = false;
-        const layer = self.page_layer;
-        var b = self.client.batch();
-        defer b.deinit();
-
-        const cd = self.card orelse return self.destroyCropRects(&b);
-        if (cd.phase != .crop) return self.destroyCropRects(&b);
-
-        const k = self.layout.scale;
-        const page_w: f32 = @as(f32, @floatFromInt(self.page_px.w)) * k;
-        const page_h: f32 = @as(f32, @floatFromInt(self.page_px.h)) * k;
-        const left: f32 = @as(f32, @floatFromInt(cd.box.x)) * k;
-        const top: f32 = @as(f32, @floatFromInt(cd.box.y)) * k;
-        const right: f32 = @as(f32, @floatFromInt(cd.box.right())) * k;
-        const bottom: f32 = @as(f32, @floatFromInt(cd.box.bottom())) * k;
-
-        // Above, below, left of and right of the box; an empty band (the
-        // box touching that page edge) is a zero-size rect, which paints
-        // nothing but keeps its handle for the next move.
-        const empty: PixelRect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
-        const shapes = [5]struct { r: PixelRect, filled: bool, color: glyphwire.Color }{
-            .{ .r = self.pagePixelRect(0, 0, page_w, top) orelse empty, .filled = true, .color = bg_crop_shade },
-            .{ .r = self.pagePixelRect(0, bottom, page_w, page_h) orelse empty, .filled = true, .color = bg_crop_shade },
-            .{ .r = self.pagePixelRect(0, top, left, bottom) orelse empty, .filled = true, .color = bg_crop_shade },
-            .{ .r = self.pagePixelRect(right, top, page_w, bottom) orelse empty, .filled = true, .color = bg_crop_shade },
-            .{ .r = self.pagePixelRect(left, top, right, bottom) orelse empty, .filled = false, .color = fg_hint_current },
-        };
-
-        if (self.crop_rects) |handles| {
-            for (shapes, handles) |s, h| {
-                try b.updateRect(h, .{ .x = s.r.x, .y = s.r.y, .w = s.r.w, .h = s.r.h });
-            }
-            var results = try b.send();
-            results.deinit();
-            return;
-        }
-
-        var slots: [5]glyphwire.Client.Batch.Slot = undefined;
-        for (shapes, &slots) |s, *slot| {
-            slot.* = try b.createRect(layer, .{
-                .x = s.r.x,
-                .y = s.r.y,
-                .w = s.r.w,
-                .h = s.r.h,
-                .color = s.color,
-                .filled = s.filled,
-                .line_width = crop_line_width,
-            });
-        }
-        var results = try b.send();
-        defer results.deinit();
-        var handles: [5]glyphwire.RectHandle = undefined;
-        for (slots, &handles) |slot, *h| h.* = try results.rectHandle(slot);
-        self.crop_rects = handles;
-    }
-
-    fn destroyCropRects(self: *Ui, b: *glyphwire.Client.Batch) !void {
-        const handles = self.crop_rects orelse return;
-        self.crop_rects = null;
-        for (handles) |h| try b.destroyRect(h);
-        var results = try b.send();
-        results.deinit();
-    }
-
-    /// Enter on the preview: post the note to AnkiConnect in the
-    /// background.
-    fn sendCard(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        const alloc = self.alloc;
-        const io = self.client.io;
-
-        // Media file names must be unique in Anki's flat media folder.
-        var stamp_buf: [32]u8 = undefined;
-        const now_ms = @divTrunc(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_ms);
-        const stamp = std.fmt.bufPrint(&stamp_buf, "{d}", .{now_ms}) catch "0";
-
-        const body = anki.buildAddNote(alloc, &cd.note, .{
-            .deck = self.conf.anki_deck,
-            .model = self.conf.anki_model,
-            .fields = self.conf.anki_fields,
-            .tags = self.conf.anki_tags,
-            .allow_duplicates = self.conf.anki_allow_duplicates,
-            .stamp = stamp,
-        }) catch return self.failCard("out of memory building the request");
-        defer alloc.free(body);
-        const job = anki.Job.create(alloc, io, .{ .add = .{ .sync = self.conf.anki_sync_after_add } }, self.conf.anki_url, body) catch
-            return self.failCard("out of memory building the request");
-        const future = io.concurrent(anki.Job.run, .{job}) catch {
-            job.destroy();
-            return self.failCard("couldn't start the request");
-        };
-        cd.phase = .{ .sending = .{ .job = job, .future = future } };
-        self.side_dirty = true;
-    }
-
-    fn failCard(self: *Ui, msg: []const u8) void {
-        const cd = &(self.card orelse return);
-        cd.phase = .{ .failure = self.alloc.dupe(u8, msg) catch return };
-        self.side_dirty = true;
-    }
-
-    /// Once a tick: collect the audio probe and the send when they finish.
-    fn pollCard(self: *Ui) void {
-        const cd = &(self.card orelse return);
-        const io = self.client.io;
-        if (cd.phase == .edit) self.pollDefine(&cd.phase.edit);
-
-        if (cd.probe) |p| if (p.job.done.load(.acquire)) {
-            var future = p.future;
-            future.await(io);
-            if (p.job.takeResult()) |r| switch (r) {
-                .audio => |state| cd.note.audio = state,
-                else => r.deinit(self.alloc),
-            };
-            p.job.destroy();
-            cd.probe = null;
-            self.side_dirty = true;
-        };
-
-        const sending = switch (cd.phase) {
-            .sending => |p| p,
-            else => return,
-        };
-        if (!sending.job.done.load(.acquire)) return;
-        var future = sending.future;
-        future.await(io);
-        const result = sending.job.takeResult();
-        sending.job.destroy();
-        // Off `.sending` before anything else looks at the phase: the job
-        // is gone, and `clearCard` on the success path below would
-        // otherwise cancel and free it a second time (the crash on every
-        // successfully added card).
-        cd.phase = .preview;
-
-        const r = result orelse return self.failCard("the request produced no result");
-        switch (r) {
-            .added => |added| {
-                defer if (added.sync_failure) |f| self.alloc.free(f);
-                const deck = self.conf.anki_deck;
-                // The learner log's marker that this word is in Anki now
-                // -- it sits alongside the deck, it doesn't replace it.
-                if (self.study) |*s| if (cd.note.kind == .word) {
-                    if (learn.vocabKey(self.alloc, cd.note.term)) |key| {
-                        defer self.alloc.free(key);
-                        s.record(self.bubbleEvent(.{ .id = "", .ts = 0, .device = "", .kind = .card, .item = key }));
-                    } else |_| {}
-                };
-                self.clearCard();
-                if (added.sync_failure) |f| {
-                    self.cardMessage("added to {s}, but the AnkiWeb sync failed: {s}", .{ deck, f });
-                } else if (self.conf.anki_sync_after_add) {
-                    self.cardMessage("added to {s} and synced", .{deck});
-                } else {
-                    self.cardMessage("added to {s}", .{deck});
-                }
-            },
-            .failure => |msg| cd.phase = .{ .failure = msg },
-            .audio => self.failCard("unexpected reply"),
-        }
-        self.side_dirty = true;
-    }
-
-    /// The card preview in the side slot: where it is going, every mapped
-    /// field with what will fill it, and the keys.
-    fn renderCard(self: *Ui) !void {
-        const cd = self.card orelse return self.hideSide();
-
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer arena.deinit();
-        const a = arena.allocator();
-
-        const inner_max = self.sideInnerMax(ai_panel_cols -| 4);
-        var lines: std.ArrayList(PanelLine) = .empty;
-
-        const title = try std.fmt.allocPrint(a, "Anki card -> {s}", .{self.conf.anki_deck});
-        try lines.append(a, .{ .text = title, .fg = fg_lookup_term });
-        try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{
-            self.conf.anki_model,
-            if (cd.note.kind == .sentence) "  (sentence card)" else "",
-        }), .fg = fg_dim });
-        try lines.append(a, .{ .text = "" });
-
-        if (cd.phase == .edit) {
-            try self.appendEdit(a, &lines, &cd.phase.edit, inner_max);
-            return self.drawSidePanel(lines.items, inner_max, null);
-        }
-
-        var label_w: usize = 0;
-        for (self.conf.anki_fields) |f| label_w = @max(label_w, mokuro.displayWidth(f.field));
-        for (self.conf.anki_fields) |f| {
-            const value = try anki.previewValue(a, &cd.note, f.source);
-            var row: std.ArrayList(u8) = .empty;
-            try row.appendSlice(a, f.field);
-            for (mokuro.displayWidth(f.field)..label_w + 2) |_| try row.append(a, ' ');
-            try row.appendSlice(a, if (value.len > 0) value else "-");
-            try lines.append(a, .{ .text = row.items, .fg = if (value.len > 0) fg_dialog else fg_dim });
-        }
-        try lines.append(a, .{ .text = "" });
-
-        switch (cd.phase) {
-            .crop => {},
-            .preview => try lines.append(a, .{ .text = "Enter  add     e  edit     r  re-crop     Esc  discard", .fg = fg_dim }),
-            .edit => {},
-            .sending => try lines.append(a, .{ .text = "Sending to Anki...        Esc  stop waiting", .fg = fg_lookup_term }),
-            .failure => |msg| {
-                try lines.append(a, .{ .text = "Couldn't add the card", .fg = fg_warn });
-                try appendWrapped(a, &lines, msg, inner_max, fg_dialog);
-                try lines.append(a, .{ .text = "" });
-                try lines.append(a, .{ .text = "Enter  retry     e  edit     r  re-crop     Esc  discard", .fg = fg_dim });
-            },
-        }
-
-        try self.drawSidePanel(lines.items, inner_max, null);
-    }
+    pub const crop_line_width: u32 = 2;
 
     fn handleMouseMove(self: *Ui, ev: glyphwire.MouseMoveEvent) !void {
-        if (self.card) |cd| if (cd.phase != .edit) return self.handleCropMove(ev);
+        if (self.card) |cd| if (cd.phase != .edit) return cardedit.handleCropMove(self, ev);
         if (self.text_drag) |*td| {
             // Clamped to the panel: dragging off its edge extends the
             // selection to the nearest cell inside rather than stopping.

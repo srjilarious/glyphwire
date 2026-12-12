@@ -75,10 +75,10 @@ fn trace(comptime fmt: []const u8, args: anytype) void {
 ///
 /// A function pointer rather than the listener itself because a language
 /// server connection has no business knowing what a display server is -- and
-/// because `tests/zoe_tests.zig` can then drive the whole transport, the
-/// handshake and the message parsing with no process and no window, which is
-/// the point: the transport is tested against bytes, not against an
-/// installed zls.
+/// because `tests/lsp_transport_tests.zig` can then drive the whole
+/// transport, the handshake and the message parsing with no process and no
+/// window, which is the point: the transport is tested against bytes, not
+/// against an installed zls.
 pub const Waker = struct {
     ctx: ?*anyopaque = null,
     func: ?*const fn (?*anyopaque) void = null,

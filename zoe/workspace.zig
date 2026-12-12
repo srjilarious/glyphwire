@@ -37,7 +37,7 @@
 //! afterwards is what puts them in a file.
 //!
 //! Pure apart from `load`'s one read and `save`'s one write, which is
-//! what `tests/zoe_tests.zig` leans on.
+//! what `tests/zoe_files_tests.zig` leans on.
 
 const std = @import("std");
 

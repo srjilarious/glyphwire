@@ -18,7 +18,7 @@
 //! the mix so the normalisation isn't silent. `:set ff=lf|crlf`
 //! converts a file deliberately.
 //!
-//! Pure: bytes in, bytes out, no IO, so `tests/zoe_tests.zig` drives it
+//! Pure: bytes in, bytes out, no IO, so `tests/zoe_files_tests.zig` drives it
 //! directly.
 
 const std = @import("std");

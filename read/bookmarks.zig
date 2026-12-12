@@ -20,7 +20,7 @@
 //!
 //! A bookmark keeps the bubble's text as well as its index, so the list
 //! can show it and the reader can still find the bubble if the book's
-//! `.mokuro` is regenerated and the indices shift (`Ui.jumpToMark`).
+//! `.mokuro` is regenerated and the indices shift (`bookmarkview.jumpToMark`).
 
 const std = @import("std");
 const sqlite = @import("gw_yomi").sqlite;

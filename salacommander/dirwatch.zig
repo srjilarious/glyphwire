@@ -10,7 +10,8 @@
 //!
 //! How a directory is followed is its `Source`, picked per directory
 //! from the `dir_watch` setting (`Mode`) and the filesystem it's on
-//! (`sourceFor`):
+//! (`inotify_mod.sourceFor`, the policy zoe's and gwmd's `file_watch`
+//! share):
 //!
 //!  - `.inotify`: the kernel says when the directory or anything in it
 //!    changed (`applib/inotify.zig`), so a file growing under a download
@@ -20,37 +21,22 @@
 //!  - `.poll`: the directory itself is stat'ed every `poll_ms` and
 //!    re-read when its mtime or inode moved. That catches entries coming,
 //!    going and being renamed, not a file changing in place. It's what
-//!    `.auto` uses on a network or FUSE mount (`isRemoteFs`), where
+//!    `.auto` uses on a network or FUSE mount (`isRemote`), where
 //!    inotify only sees what this machine did.
 //!  - `.off`: never re-read on its own.
 //!
 //! A future backend that isn't a local path at all (an sftp pane) would
-//! be another `Source`, with `sourceFor` the place that picks it.
+//! be another `Source`, with `Watch.sync` the place that picks it.
 //!
 //! The re-read itself, and what happens when the directory is gone, are
 //! the caller's (`Ui.followDirs`): this only says *when*.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const glyphwire = @import("glyphwire");
 const inotify_mod = @import("applib").inotify;
-const linux = std.os.linux;
 
-/// `dir_watch` in salacommander.conf.lua.
-pub const Mode = enum {
-    /// inotify, but polling on network and FUSE mounts. The default.
-    auto,
-    /// inotify everywhere, network mounts included.
-    inotify,
-    /// Polling everywhere.
-    poll,
-    /// Never: the listing changes only on Ctrl+R or salacommander's own
-    /// operations.
-    off,
-};
-
-/// How one directory is followed. See the module doc.
-pub const Source = enum { inotify, poll, off };
+const Mode = inotify_mod.Mode;
+const Source = inotify_mod.Source;
 
 /// How often a `.poll` directory is stat'ed.
 pub const poll_ms = 1000;
@@ -65,62 +51,6 @@ pub const settle_ms = 50;
 pub const min_gap_ms = 500;
 
 const ns_per_ms = std.time.ns_per_ms;
-
-/// The source for a directory. `remote` is `isRemoteFs` of it, and
-/// `have_inotify` whether the watcher is running (it may have failed to
-/// start, in which case inotify modes fall back to polling).
-pub fn sourceFor(mode: Mode, remote: bool, have_inotify: bool) Source {
-    return switch (mode) {
-        .off => .off,
-        .poll => .poll,
-        .inotify => if (have_inotify) .inotify else .poll,
-        .auto => if (have_inotify and !remote) .inotify else .poll,
-    };
-}
-
-/// Whether a `statfs` `f_type` is a filesystem whose files can change
-/// from another machine: there inotify sees only local writes, so `.auto`
-/// polls. FUSE is in the list as a whole -- sshfs, rclone and virtiofs
-/// all report it, and a local FUSE filesystem only pays a stat a second.
-pub fn isRemoteFs(magic: u64) bool {
-    return switch (magic) {
-        0x6969, // NFS
-        0x517B, // SMB
-        0xFF534D42, // CIFS
-        0xFE534D42, // SMB2
-        0x65735546, // FUSE (sshfs, rclone, virtiofs, ...)
-        0x01021997, // 9p
-        0x00C36400, // Ceph
-        0x5346414F, // AFS
-        0x6B414653, // kAFS
-        0x73757245, // Coda
-        0x0000564C, // NCP
-        0x01161970, // GFS2
-        0x7461636F, // OCFS2
-        => true,
-        else => false,
-    };
-}
-
-/// `path`'s filesystem type (`statfs`'s `f_type`), or null when it can't
-/// be asked: not Linux, an architecture whose `struct statfs` doesn't
-/// lead with a 64-bit `f_type`, or the call failing. Null reads as local.
-pub fn fsMagic(path: []const u8) ?u64 {
-    if (builtin.os.tag != .linux) return null;
-    switch (builtin.cpu.arch) {
-        .x86_64, .aarch64, .riscv64 => {},
-        else => return null,
-    }
-    var z: [std.fs.max_path_bytes + 1]u8 = undefined;
-    if (path.len >= z.len) return null;
-    @memcpy(z[0..path.len], path);
-    z[path.len] = 0;
-    // `struct statfs` is 120 bytes on these architectures; room to spare.
-    var buf: [32]u64 = undefined;
-    const rc = linux.syscall2(.statfs, @intFromPtr(&z), @intFromPtr(&buf));
-    if (linux.errno(rc) != .SUCCESS) return null;
-    return buf[0];
-}
 
 /// What polling compares: the directory's mtime moves when an entry is
 /// added, removed or renamed, and its inode when the directory itself
@@ -180,7 +110,7 @@ pub const Watch = struct {
     /// set and everything polling instead (`sourceFor`).
     pub fn init(alloc: std.mem.Allocator, io: std.Io, mode: Mode, listener: ?*glyphwire.InputListener) Watch {
         var self: Watch = .{ .alloc = alloc, .io = io, .mode = mode };
-        if (mode == .auto or mode == .inotify) {
+        if (inotify_mod.wantsWatcher(mode)) {
             self.inotify = inotify_mod.Watcher.start(alloc, listener) catch |err| blk: {
                 self.start_error = err;
                 break :blk null;
@@ -205,8 +135,7 @@ pub const Watch = struct {
             const copy = try self.alloc.dupe(u8, path);
             self.alloc.free(s.path);
             s.path = copy;
-            const remote = if (fsMagic(path)) |m| isRemoteFs(m) else false;
-            s.source = sourceFor(self.mode, remote, self.inotify != null);
+            s.source = inotify_mod.sourceFor(self.mode, inotify_mod.isRemote(path), self.inotify != null);
             s.stamp = if (s.source == .poll) self.stampOf(path) else null;
             s.pending_ns = null;
         }

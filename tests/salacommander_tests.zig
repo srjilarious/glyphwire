@@ -3137,23 +3137,6 @@ pub fn configReadsAltDoubleClickTest(_: std.Io, alloc: std.mem.Allocator) !void 
     try testz.expectEqual(bad.config.alt_double_click, .openSystem);
 }
 
-/// "auto" polls network mounts and uses inotify elsewhere; every inotify
-/// mode polls when the watcher couldn't start.
-pub fn dirWatchPicksASourcePerDirectoryTest(_: std.Io, _: std.mem.Allocator) !void {
-    try testz.expectEqual(dirwatch.sourceFor(.auto, false, true), .inotify);
-    try testz.expectEqual(dirwatch.sourceFor(.auto, true, true), .poll);
-    try testz.expectEqual(dirwatch.sourceFor(.auto, false, false), .poll);
-    try testz.expectEqual(dirwatch.sourceFor(.inotify, true, true), .inotify);
-    try testz.expectEqual(dirwatch.sourceFor(.inotify, false, false), .poll);
-    try testz.expectEqual(dirwatch.sourceFor(.poll, false, true), .poll);
-    try testz.expectEqual(dirwatch.sourceFor(.off, true, true), .off);
-
-    try testz.expectTrue(dirwatch.isRemoteFs(0x6969)); // NFS
-    try testz.expectTrue(dirwatch.isRemoteFs(0x65735546)); // FUSE
-    try testz.expectTrue(!dirwatch.isRemoteFs(0xEF53)); // ext4
-    try testz.expectTrue(!dirwatch.isRemoteFs(0x01021994)); // tmpfs
-}
-
 /// A re-read waits `settle_ms` after the change, and keeps `min_gap_ms`
 /// from the last one while changes keep coming.
 pub fn dirWatchThrottlesRereadsTest(_: std.Io, _: std.mem.Allocator) !void {

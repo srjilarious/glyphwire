@@ -3,6 +3,6 @@
 
 //! `grep_support`: rg parser, nodes, highlighting. See CONTRIBUTING.md.
 
-pub const rg = @import("rg.zig");
+pub const rg = @import("applib").rg;
 pub const nodes = @import("nodes.zig");
 pub const highlight = @import("highlight.zig");

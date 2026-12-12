@@ -29,7 +29,7 @@
 //! parsing git config. Everything a repository commits is covered.
 //!
 //! Pure apart from `Stack.pushDir` and `linkedWorktrees`, the only parts
-//! that read files, so `tests/zoe_tests.zig` exercises the matcher by
+//! that read files, so `tests/zoe_files_tests.zig` exercises the matcher by
 //! building patterns directly.
 
 const std = @import("std");

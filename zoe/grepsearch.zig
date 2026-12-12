@@ -8,7 +8,8 @@
 //! (after `debounce_ms`), and starting one kills the one before: its
 //! results are for a pattern nobody is looking at any more. A `Run` is
 //! ripgrep's process, owned by the UI thread, and one reader thread that
-//! feeds its `--json` output through gw-grep's parser (`grep/rg.zig`).
+//! feeds its `--json` output through the parser gw-grep uses too
+//! (`applib/rg.zig`).
 //! The reader publishes each file's hits as ripgrep finishes the file and
 //! wakes the run loop (`InputListener.wake`), so results stream in while
 //! a big tree is still being searched -- the same arrangement
@@ -16,12 +17,12 @@
 //! child, `kill` closes its stdout to unblock the reader, then `join`.
 //!
 //! The list itself (`Results`) and the argument building are plain data
-//! with no process in them, so `tests/zoe_tests.zig` covers them
+//! with no process in them, so `tests/zoe_files_tests.zig` covers them
 //! directly.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
-pub const rg = @import("grep_support").rg;
+pub const rg = @import("applib").rg;
 
 /// How long the pattern has to sit still before ripgrep runs. Short
 /// enough to feel live, long enough that typing a word doesn't start and

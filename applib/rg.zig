@@ -1,11 +1,13 @@
 // Copyright (c) 2026 Jeff DeWall
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 
-//! Parsing `rg --json` into the outline `gw-grep` draws.
+//! Parsing `rg --json` into per-file hits: the outline `gw-grep` draws
+//! and zoe's find in files (`zoe/grepsearch.zig`). Moved here from
+//! `grep/` and relicensed MPL-2.0 so zoe needn't import gw-grep.
 //!
 //! Deliberately pure -- it takes bytes and returns a node list, with no
 //! socket and no subprocess anywhere in it -- so `tests/grep_tests.zig`
-//! can drive it against captured ripgrep output. `main.zig` owns the
+//! can drive it against captured ripgrep output. The callers own the
 //! spawning and the drawing.
 //!
 //! ripgrep emits one JSON object per line: `begin` (a file opens),

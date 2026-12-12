@@ -225,3 +225,20 @@ pub fn placeRectTopAnchorsBelowTheEdgeTest(_: std.Io, _: std.mem.Allocator) !voi
     try testz.expectEqual(tight.rows, 4);
     try testz.expectEqual(tight.row, 2);
 }
+
+pub fn styleFromThemeTakesThePanelAndKeepsTheShapeTest(_: std.Io, _: std.mem.Allocator) !void {
+    var t = applib.theme.initDefault();
+    t.panel_style = "rounded";
+    const th = applib.theme.Stored.init(t);
+    const s = palette.styleFromTheme(&th, .{});
+    try testz.expectEqualStr(s.frame_style, "rounded");
+    // The frame borrows the theme's own buffer, not the source string.
+    try testz.expectTrue(s.frame_style.ptr == th.panelStyle().ptr);
+    try testz.expectEqualStr(s.empty_text, palette.default_style.empty_text);
+    try testz.expectEqual(s.anchor, palette.default_style.anchor);
+    try testz.expectEqual(s.max_cols, palette.default_style.max_cols);
+    try testz.expectTrue(std.meta.eql(s.selected_bg, palette.default_style.selected_bg));
+
+    const named = palette.styleFromTheme(&th, .{ .empty_text = "No matching themes" });
+    try testz.expectEqualStr(named.empty_text, "No matching themes");
+}

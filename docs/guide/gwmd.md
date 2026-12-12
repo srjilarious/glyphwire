@@ -7,7 +7,7 @@ re-rasterized fonts, GFM tables as real tables, images inline, code
 blocks on their own background, and links you can follow. It is meant
 for reading READMEs and notes without leaving the window.
 
-This page covers `gwmd` 0.15.0.
+This page covers `gwmd` 0.16.0.
 
 ![gwmd reading docs/protocol.md](../images/gwmd.png)
 
@@ -102,7 +102,7 @@ absolute path.
 
 **md.conf.lua** ([template](../../md/md.conf.template.lua)) sets the
 text column's width (`--max-width` still overrides it), how the find bar
-starts out, a theme of gwmd's own, and rebinds keys by action name:
+starts out, how the open file is followed on disk, a theme of gwmd's own, and rebinds keys by action name:
 `keys` for reading, `find_keys` for the find bar. `false` takes a key
 away.
 
@@ -111,6 +111,7 @@ config = {
     max_width = 100,
     search_case = "smart",   -- or "sensitive", "insensitive"
     search_fuzzy = false,
+    file_watch = "auto",     -- or "inotify", "poll", "off"
     theme = "github-light",  -- absent follows the window's
     keys = { ["ctrl+s"] = "find", ["/"] = false },
     find_keys = { ["ctrl+g"] = "findNext" },

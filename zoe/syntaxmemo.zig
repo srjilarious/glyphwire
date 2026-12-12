@@ -22,7 +22,7 @@
 //! can stand to lose.
 //!
 //! Pure apart from `filePath` -- `Ui` does the reading and writing, so
-//! `tests/zoe_tests.zig` covers the format without a filesystem.
+//! `tests/zoe_commands_tests.zig` covers the format without a filesystem.
 
 const std = @import("std");
 

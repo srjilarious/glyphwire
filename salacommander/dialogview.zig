@@ -5,9 +5,9 @@
 //! row of buttons), F1's menu and its chmod/chown forms. One layer for
 //! all of them, centred over the window, only ever one up at a time.
 //!
-//! `ui.zig` runs the nested event loops that wait on them
-//! (`Ui.runDialog`, `Ui.runModal`) and feeds their answers back; this
-//! only draws, and turns a click back into the button or the cell it
+//! `modal.zig` runs the nested event loops that wait on them
+//! (`runDialog`, `runModal`) and feeds their answers back; this only
+//! draws, and turns a click back into the button or the cell it
 //! landed on.
 
 const std = @import("std");

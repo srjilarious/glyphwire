@@ -85,7 +85,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-shell",
-        .version = "0.18.1",
+        .version = "0.18.2",
         .root = "shell/main.zig",
         .imports = &.{ "glyphwire", "shell_support", "applib", "ziglua", "themeconf" },
         .lua = true,
@@ -134,7 +134,7 @@ const apps = [_]App{
     // `dlopen` of each grammar both need libc.
     .{
         .name = "gw-grep",
-        .version = "0.10.0",
+        .version = "0.10.1",
         .root = "grep/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "applib" },
         .libc = true,
@@ -145,7 +145,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-read",
-        .version = "0.15.0",
+        .version = "0.15.1",
         .root = "read/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "zargunaught", "read_support", "applib" },
         .lua = true,
@@ -166,7 +166,7 @@ const apps = [_]App{
     },
     .{
         .name = "gwmd",
-        .version = "0.15.0",
+        .version = "0.16.0",
         .root = "md/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "md_support", "applib" },
         // md.conf.lua.
@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.36.0",
+        .version = "0.37.0",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,
@@ -199,7 +199,7 @@ const apps = [_]App{
     },
     .{
         .name = "gmux",
-        .version = "0.15.0",
+        .version = "0.15.1",
         .root = "gmux/main.zig",
         .imports = &.{ "glyphwire", "applib", "gmux_support" },
         .lua = true,
@@ -211,7 +211,7 @@ const apps = [_]App{
     // with `lua` (salacommander.conf.lua).
     .{
         .name = "salacommander",
-        .version = "0.21.0",
+        .version = "0.21.1",
         .root = "salacommander/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "dividerconf", "applib", "zargunaught", "salacommander_support" },
         .lua = true,
@@ -397,8 +397,6 @@ pub fn build(b: *std.Build) void {
     zoe_support_mod.addImport("applib", applib_mod);
     zoe_support_mod.addImport("themeconf", themeconf_mod);
     zoe_support_mod.addImport("dividerconf", dividerconf_mod);
-    // gw-grep's `rg --json` parser, for find in files (`zoe/grepsearch.zig`).
-    zoe_support_mod.addImport("grep_support", grep_support_mod);
 
     const gmux_support_mod = b.addModule("gmux_support", .{
         .root_source_file = b.path("gmux/support.zig"),

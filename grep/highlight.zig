@@ -22,7 +22,7 @@
 const std = @import("std");
 const syntax = @import("applib").syntax;
 
-const rg = @import("rg.zig");
+const rg = @import("applib").rg;
 
 /// Past this a file is left plain. Reading and parsing a file that size
 /// for a handful of lines out of it is slower than the grep was, and it

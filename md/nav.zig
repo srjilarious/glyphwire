@@ -12,6 +12,7 @@
 //! - A path to anything else -- an image, a PDF -- goes to the opener.
 
 const std = @import("std");
+const openexternal = @import("applib").openexternal;
 
 pub const Target = union(enum) {
     /// A slug in the current page.
@@ -38,18 +39,11 @@ pub fn classify(alloc: std.mem.Allocator, href: []const u8) !Target {
     return .{ .local = .{ .path = try percentDecode(alloc, path_part), .fragment = fragment } };
 }
 
-/// `scheme:` per RFC 3986 -- a letter, then letters, digits, `+`, `-`,
-/// `.`, then a colon. A Windows drive letter (`C:`) would match; this is
-/// a Linux tool, so it doesn't come up.
+/// Whether `href` starts with a URL scheme (`https:`, `mailto:`), by the
+/// rule the opener's policy uses (`openexternal.scheme`). A Windows drive
+/// letter (`C:`) would match; this is a Linux tool, so it doesn't come up.
 pub fn hasScheme(href: []const u8) bool {
-    const colon = std.mem.indexOfScalar(u8, href, ':') orelse return false;
-    if (colon == 0 or !std.ascii.isAlphabetic(href[0])) return false;
-    for (href[0..colon]) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or c == '+' or c == '-' or c == '.')) return false;
-    }
-    // A slash before the colon means it's a path that happens to contain
-    // one (`docs/a:b.md`), which the loop above already rules out.
-    return true;
+    return openexternal.scheme(href) != null;
 }
 
 /// True for the extensions gwmd renders itself.

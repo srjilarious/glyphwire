@@ -24,7 +24,7 @@
 //! folder. A listed directory carries a trailing `/`, which is what tells
 //! the two apart in the popup and in `selected`.
 //!
-//! Everything here is pure apart from `scan`, so `tests/zoe_tests.zig`
+//! Everything here is pure apart from `scan`, so `tests/zoe_files_tests.zig`
 //! can build a finder out of `addPath` calls and exercise the ranking and
 //! the cursor without touching a filesystem.
 

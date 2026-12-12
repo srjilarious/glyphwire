@@ -46,7 +46,7 @@ const remote = zoe.remote;
 //     \\its / search and Ctrl+P it reveals dotfiles only, so .zig-cache and
 //     \\.venv stay out. Git worktrees inside the folder are searched anyway,
 //     \\as are zoe.conf.lua's unignore globs. A tab shows a red ✘ when its file
-//     \\is deleted on disk; file_watch = "poll" | "inotify" | "off" in
+//     \\is deleted on disk; file_watch = "auto" | "inotify" | "poll" | "off" in
 //     \\zoe.conf.lua picks how zoe notices.
 //     \\
 //     \\In the file tree, j/k/arrows and Page Up/Page Down move and Enter or
@@ -108,7 +108,7 @@ pub fn main(init: std.process.Init) !void {
         \\its / search and Ctrl+P it reveals dotfiles only, so .zig-cache and
         \\.venv stay out. Git worktrees inside the folder are searched anyway,
         \\as are zoe.conf.lua's unignore globs. A tab shows a red ✘ when its file
-        \\is deleted on disk; file_watch = "poll" | "inotify" | "off" in
+        \\is deleted on disk; file_watch = "auto" | "inotify" | "poll" | "off" in
         \\zoe.conf.lua picks how zoe notices.
         \\
         \\Ctrl+F opens a VS Code style find box over the buffer and Ctrl+H the

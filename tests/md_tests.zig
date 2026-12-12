@@ -910,6 +910,7 @@ pub fn mdConfigDefaultsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(cfg.max_width, 100);
     try testz.expectEqual(cfg.search_case, .smart);
     try testz.expectFalse(cfg.search_fuzzy);
+    try testz.expectEqual(cfg.file_watch, .auto);
     try testz.expectEqual(cfg.keys.len, 0);
     try testz.expectEqual(cfg.find_keys.len, 0);
 }
@@ -922,6 +923,7 @@ pub fn mdConfigReadsOptionsAndKeysTest(_: std.Io, alloc: std.mem.Allocator) !voi
         \\  max_width = 5000,
         \\  search_case = "insensitive",
         \\  search_fuzzy = true,
+        \\  file_watch = "poll",
         \\  keys = { ["ctrl+s"] = "find", ["/"] = false },
         \\  find_keys = { ["ctrl+g"] = "findNext" },
         \\}
@@ -931,6 +933,7 @@ pub fn mdConfigReadsOptionsAndKeysTest(_: std.Io, alloc: std.mem.Allocator) !voi
     try testz.expectEqual(cfg.max_width, md.config.max_width_max);
     try testz.expectEqual(cfg.search_case, .insensitive);
     try testz.expectTrue(cfg.search_fuzzy);
+    try testz.expectEqual(cfg.file_watch, .poll);
 
     var km = try md.actions.Keymap.initDefaults(alloc, &md.actions.defaults);
     defer km.deinit(alloc);

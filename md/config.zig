@@ -20,6 +20,7 @@ const themeconf = @import("themeconf");
 const themes = @import("glyphwire").theme;
 const actions = @import("actions.zig");
 const search = @import("search.zig");
+const inotify = @import("applib").inotify;
 
 const Lua = luaconf.Lua;
 
@@ -39,6 +40,10 @@ pub const Config = struct {
     search_case: search.CaseMode = .smart,
     /// Whether the find bar starts in fuzzy mode.
     search_fuzzy: bool = false,
+    /// How the open file is followed on disk: `auto` (inotify, polling on
+    /// network and FUSE mounts), `inotify`, `poll` or `off`. The same
+    /// values as zoe's `file_watch` (`applib/inotify.zig`).
+    file_watch: inotify.Mode = .auto,
     /// `config.keys` and `config.find_keys`, validated, in the arena.
     keys: []const actions.Override = &.{},
     find_keys: []const actions.FindOverride = &.{},
@@ -89,6 +94,7 @@ fn apply(cfg: *Config, lua: *Lua) void {
     if (conf.uint(lua, usize, "max_width", .{ .min = max_width_min, .max = max_width_max })) |v| cfg.max_width = v;
     if (conf.enumValue(lua, search.CaseMode, "search_case")) |v| cfg.search_case = v;
     if (conf.boolean(lua, "search_fuzzy")) |v| cfg.search_fuzzy = v;
+    if (conf.enumValue(lua, inotify.Mode, "file_watch")) |v| cfg.file_watch = v;
     cfg.keys = conf.keys(lua, cfg.arena.allocator(), actions.Action);
     cfg.find_keys = conf.keysNamed(lua, cfg.arena.allocator(), "find_keys", actions.FindAction);
     cfg.themes = themeconf.read(lua, cfg.arena.allocator(), conf_name);

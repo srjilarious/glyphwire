@@ -2,8 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! "Something changed in these directories": an inotify instance whose
-//! thread wakes a program's run loop (zoe's `file_watch = "inotify"`,
-//! see `zoe/diskwatch.zig`; gwmd's reload of the open file).
+//! thread wakes a program's run loop (zoe's `file_watch`, see
+//! `zoe/diskglue.zig`; gwmd's reload of the open file; salacommander's
+//! `dir_watch`, see `salacommander/dirwatch.zig`).
+//!
+//! It also holds the one policy all three configs share (`Mode`): inotify
+//! where it sees every change, polling where it can't. On a network or
+//! FUSE mount (`isRemoteFs`) the kernel only reports what this machine
+//! did, so `.auto` polls there. `follow` applies the policy per directory
+//! and remembers the answer, so a caller syncing every loop turn asks the
+//! filesystem once per directory, not once per turn.
 //!
 //! It only says *that* something changed, never what. A thread blocks on
 //! the inotify fd, and any event at all sets `changed` and wakes the run
@@ -39,6 +47,90 @@ const linux = std.os.linux;
 /// entries created, deleted or renamed, and the directory itself going.
 /// Opens and reads are left out, which matters: the caller stats and reads
 /// these directories itself, and must not wake itself doing so.
+/// How a program follows its directories: `file_watch` in zoe.conf.lua
+/// and md.conf.lua, `dir_watch` in salacommander.conf.lua.
+pub const Mode = enum {
+    /// inotify, but polling on network and FUSE mounts. The default.
+    auto,
+    /// inotify everywhere, network mounts included.
+    inotify,
+    /// Polling everywhere.
+    poll,
+    /// Never: outside changes go unnoticed until the program re-reads on
+    /// its own (a key, its own write).
+    off,
+};
+
+/// How one directory is followed.
+pub const Source = enum { inotify, poll, off };
+
+/// The source for a directory. `remote` is `isRemote` of it, and
+/// `have_inotify` whether the watcher is running (it may have failed to
+/// start, in which case inotify modes fall back to polling).
+pub fn sourceFor(mode: Mode, remote: bool, have_inotify: bool) Source {
+    return switch (mode) {
+        .off => .off,
+        .poll => .poll,
+        .inotify => if (have_inotify) .inotify else .poll,
+        .auto => if (have_inotify and !remote) .inotify else .poll,
+    };
+}
+
+/// Whether `mode` wants a watcher started at all.
+pub fn wantsWatcher(mode: Mode) bool {
+    return mode == .auto or mode == .inotify;
+}
+
+/// Whether a `statfs` `f_type` is a filesystem whose files can change
+/// from another machine: there inotify sees only local writes, so `.auto`
+/// polls. FUSE is in the list as a whole -- sshfs, rclone and virtiofs
+/// all report it, and a local FUSE filesystem only pays a stat a second.
+pub fn isRemoteFs(magic: u64) bool {
+    return switch (magic) {
+        0x6969, // NFS
+        0x517B, // SMB
+        0xFF534D42, // CIFS
+        0xFE534D42, // SMB2
+        0x65735546, // FUSE (sshfs, rclone, virtiofs, ...)
+        0x01021997, // 9p
+        0x00C36400, // Ceph
+        0x5346414F, // AFS
+        0x6B414653, // kAFS
+        0x73757245, // Coda
+        0x0000564C, // NCP
+        0x01161970, // GFS2
+        0x7461636F, // OCFS2
+        => true,
+        else => false,
+    };
+}
+
+/// `path`'s filesystem type (`statfs`'s `f_type`), or null when it can't
+/// be asked: not Linux, an architecture whose `struct statfs` doesn't
+/// lead with a 64-bit `f_type`, or the call failing. Null reads as local.
+pub fn fsMagic(path: []const u8) ?u64 {
+    if (builtin.os.tag != .linux) return null;
+    switch (builtin.cpu.arch) {
+        .x86_64, .aarch64, .riscv64 => {},
+        else => return null,
+    }
+    var z: [std.fs.max_path_bytes + 1]u8 = undefined;
+    if (path.len >= z.len) return null;
+    @memcpy(z[0..path.len], path);
+    z[path.len] = 0;
+    // `struct statfs` is 120 bytes on these architectures; room to spare.
+    var buf: [32]u64 = undefined;
+    const rc = linux.syscall2(.statfs, @intFromPtr(&z), @intFromPtr(&buf));
+    if (linux.errno(rc) != .SUCCESS) return null;
+    return buf[0];
+}
+
+/// Whether `path` is on a network or FUSE mount (`isRemoteFs`). One
+/// `statfs`; a path that can't be asked reads as local.
+pub fn isRemote(path: []const u8) bool {
+    return if (fsMagic(path)) |m| isRemoteFs(m) else false;
+}
+
 const mask: u32 = linux.IN.MODIFY | linux.IN.ATTRIB | linux.IN.CLOSE_WRITE |
     linux.IN.MOVED_FROM | linux.IN.MOVED_TO | linux.IN.CREATE | linux.IN.DELETE |
     linux.IN.DELETE_SELF | linux.IN.MOVE_SELF | linux.IN.ONLYDIR;
@@ -64,8 +156,11 @@ pub const Watcher = struct {
     dirs: std.StringHashMapUnmanaged(Watch) = .empty,
 
     const Watch = struct {
+        /// The inotify watch, or -1 for a directory `follow` decided to
+        /// poll: kept in the map so the next sync remembers that without
+        /// asking the filesystem again.
         wd: i32,
-        /// Wanted this sync (`want` since the last `begin`).
+        /// Wanted this sync (`want` or `follow` since the last `begin`).
         seen: bool,
     };
 
@@ -133,6 +228,7 @@ pub const Watcher = struct {
     /// covered.
     pub fn firedIn(self: *const Watcher, fired: u64, dir: []const u8) bool {
         const w = self.dirs.get(dir) orelse return false;
+        if (w.wd < 0) return false;
         return fired & firedBit(w.wd) != 0;
     }
 
@@ -163,6 +259,32 @@ pub const Watcher = struct {
         try self.dirs.put(self.alloc, key, .{ .wd = wd, .seen = true });
     }
 
+    /// Wants `dir` followed the way `mode` says, and returns how: `.auto`
+    /// polls a directory on a network or FUSE mount (`isRemote`, asked
+    /// once, when `dir` first comes up) and watches the rest; `.inotify`
+    /// watches everything; `.poll` and `.off` watch nothing and say so. A
+    /// directory inotify can't watch (gone, unreadable) comes back
+    /// `.poll`, so the caller still looks at it on its beat.
+    pub fn follow(self: *Watcher, dir: []const u8, mode: Mode) !Source {
+        switch (mode) {
+            .off => return .off,
+            .poll => return .poll,
+            .inotify, .auto => {},
+        }
+        if (self.dirs.getPtr(dir)) |w| {
+            w.seen = true;
+            return if (w.wd < 0) .poll else .inotify;
+        }
+        if (mode == .auto and isRemote(dir)) {
+            const key = try self.alloc.dupeSentinel(u8, dir, 0);
+            errdefer self.alloc.free(key);
+            try self.dirs.put(self.alloc, key, .{ .wd = -1, .seen = true });
+            return .poll;
+        }
+        try self.want(dir);
+        return if (self.dirs.contains(dir)) .inotify else .poll;
+    }
+
     /// Ends a sync: drops every watch `want` didn't ask for since `begin`.
     pub fn sweep(self: *Watcher) !void {
         var drop: std.ArrayList([]const u8) = .empty;
@@ -175,7 +297,7 @@ pub const Watcher = struct {
             const w = self.dirs.fetchRemove(key).?;
             // Two spellings of one directory (a symlink) share a watch
             // descriptor: keep it while another key still uses it.
-            if (!self.wdInUse(w.value.wd)) _ = linux.inotify_rm_watch(self.fd, w.value.wd);
+            if (w.value.wd >= 0 and !self.wdInUse(w.value.wd)) _ = linux.inotify_rm_watch(self.fd, w.value.wd);
             self.freeKey(w.key);
         }
     }

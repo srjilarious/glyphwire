@@ -190,6 +190,9 @@ pub const Ui = struct {
     win: struct { cols: usize = 0, rows: usize = 0 } = .{},
     /// Ctrl+B P. Its layers are on the overlay.
     palette: palette.Popup = undefined,
+    /// The theme the palette's frame was last styled from. Kept, not a
+    /// local, because the style borrows its panel name (`styleFromTheme`).
+    palette_theme: glyphwire.theme.Stored = undefined,
     /// Layout mode's one-line note (`layout_hint`), on the overlay.
     hint_layer: glyphwire.LayerHandle = glyphwire.root_layer_handle,
     /// Layout mode's darkening over the pane being dragged (`showShade`),
@@ -1061,10 +1064,8 @@ pub const Ui = struct {
     }
 
     fn paletteStyle(self: *Ui) !palette.Style {
-        const th = try self.client.getTheme();
-        var style = palette.default_style;
-        style.frame_style = th.panelStyle();
-        return style;
+        self.palette_theme = try self.client.getTheme();
+        return palette.styleFromTheme(&self.palette_theme, .{});
     }
 
     /// A keystroke while the overlay has the keyboard.

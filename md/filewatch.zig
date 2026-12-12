@@ -9,7 +9,8 @@
 //! is re-read in place, keeping the scroll (the `r` key's reload). A file
 //! that is gone leaves the page up, since it is still worth reading, and
 //! says so once; one that comes back is read again. Where inotify can't
-//! start, the same check runs every `poll_ms` instead.
+//! start, or `file_watch` says to poll (`poll`, or `auto` on a network
+//! or FUSE mount), the same check runs every `poll_ms` instead.
 //!
 //! Pure: the stat is the caller's, so the decision is testable with
 //! plain values.

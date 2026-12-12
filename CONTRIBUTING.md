@@ -96,6 +96,14 @@ testz.Group{ .name = "Core Tests", .tag = "core", .mod = @import("./core_tests.z
 A test is a `pub fn somethingTest() !void`. Adding a new group means a new
 file plus one row in that table.
 
+A large area is split by module into several groups whose tags share a
+prefix: `core` with `core-vt`, `core-selection` and `core-session`;
+`dispatch` with `dispatch-layer`, `dispatch-context` and
+`dispatch-remote`; `zoe` with `zoe-commands`, `zoe-files`, `zoe-syntax`
+and `zoe-lsp` (like the `shell-*` groups). Helpers more than one of those
+files use live in a `<area>_helpers.zig` beside them, which is not a
+group. Put a new test in the file for the module it covers.
+
 CI runs `zig build package -Doptimize=ReleaseSafe` on every push and pull
 request via [`.github/workflows/linux-package.yml`](.github/workflows/linux-package.yml).
 

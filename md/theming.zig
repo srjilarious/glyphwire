@@ -61,15 +61,7 @@ pub fn resolve(cfg: *config_mod.Config, name: ?[]const u8) ?Choice {
 /// The picker's look: the command palette's shape in the theme's popup
 /// colours and frame.
 pub fn paletteStyle(th: *const themes.Stored) palette.Style {
-    var s = palette.default_style;
-    s.frame_style = th.panelStyle();
-    s.bg = role(.popup_bg);
-    s.selected_bg = role(.finder_selected_bg);
-    s.selected_fg = role(.finder_selected_fg);
-    s.text_fg = role(.fg);
-    s.dim_fg = role(.fg_dim);
-    s.empty_text = "No matching themes";
-    return s;
+    return palette.styleFromTheme(th, .{ .empty_text = "No matching themes" });
 }
 
 /// The picker popup and what it needs to put things back.

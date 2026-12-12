@@ -290,7 +290,7 @@ pub fn scrollTreeToRow(self: *Ui, row: usize, len: usize) void {
 
 /// Where the tree's viewport has to sit for a cursor at `cursor`,
 /// given the current offset `top`, a `rows`-tall pane and a `len`
-/// entry listing. Pure, so `tests/zoe_tests.zig` can pin the margin
+/// entry listing. Pure, so `tests/zoe_files_tests.zig` can pin the margin
 /// arithmetic -- which is all off-by-ones, and the cost of getting
 /// one wrong is an entry highlighted underneath the scrollbar.
 pub fn treeScrollTop(cursor: usize, top: usize, rows: usize, len: usize) usize {

@@ -43,7 +43,7 @@
 //! same file leaves a live one's backup alone (`ownerAlive`).
 //!
 //! Everything but the `*File` / `dirPath` / `list` / `ownerAlive` IO
-//! wrappers is pure, which `tests/zoe_tests.zig` leans on.
+//! wrappers is pure, which `tests/zoe_files_tests.zig` leans on.
 
 const std = @import("std");
 const diskwatch = @import("diskwatch.zig");

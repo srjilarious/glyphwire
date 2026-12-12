@@ -30,9 +30,13 @@ const max_file_bytes = ui.max_file_bytes;
 /// How the disk is being followed.
 pub const Watch = struct {
     /// `config.file_watch`, after any fallback (`startFileWatch`).
-    mode: diskwatch.Mode = .poll,
-    /// The inotify watcher, under `file_watch = .inotify` only.
+    mode: inotify_mod.Mode = .auto,
+    /// The inotify watcher, under `file_watch = .auto` or `.inotify`.
     inotify: ?*inotify_mod.Watcher = null,
+    /// Under `.auto`: some directory the check looks at is on a network
+    /// or FUSE mount, so the check also runs on the poller's beat
+    /// (`syncWatches`).
+    some_polled: bool = false,
     /// The last check had to skip the tree (`checkTreeDisk`), so under
     /// inotify the next one is armed without waiting for an event.
     check_retry: bool = false,
@@ -92,7 +96,7 @@ pub fn diskStamp(self: *Ui, path: []const u8) ?diskwatch.Stamp {
 /// that can't start (not Linux, out of instances) falls back to
 /// polling and says so, rather than leaving zoe blind to the disk.
 pub fn startFileWatch(self: *Ui) void {
-    if (self.disk.mode != .inotify) return;
+    if (!inotify_mod.wantsWatcher(self.disk.mode)) return;
     self.disk.inotify = inotify_mod.Watcher.start(self.alloc, self.listener) catch |err| {
         self.disk.mode = .poll;
         self.buf.ed.setStatus("file_watch: inotify unavailable ({s}), polling", .{@errorName(err)});
@@ -110,15 +114,16 @@ pub fn armDiskCheck(self: *Ui) void {
     const ms: i64 = switch (self.disk.mode) {
         .off => return,
         .poll => diskwatch.poll_ms,
-        .inotify => blk: {
+        .inotify, .auto => blk: {
             const w = self.disk.inotify orelse return;
             syncWatches(self, w);
+            if (w.takeChanged()) break :blk diskwatch.settle_ms;
             // A tree re-read skipped for an open search or name field
             // retries on the poller's beat: no event may come to
-            // prompt it otherwise.
-            if (self.disk.check_retry) break :blk diskwatch.poll_ms;
-            if (!w.takeChanged()) return;
-            break :blk diskwatch.settle_ms;
+            // prompt it otherwise. So does a directory on a network
+            // mount, which no event will ever come for.
+            if (self.disk.check_retry or self.disk.some_polled) break :blk diskwatch.poll_ms;
+            return;
         },
     };
     self.timers.armIn(self.io, .disk_check, ms);
@@ -128,22 +133,27 @@ pub fn armDiskCheck(self: *Ui) void {
 /// stats: every open buffer's, and the tree's roots and expanded
 /// folders. Run every loop turn, which costs a map lookup per
 /// directory -- cheaper than hooking every place a buffer opens,
-/// closes or is renamed. A watch that can't be added is skipped (see
-/// `applib/inotify.zig`).
+/// closes or is renamed. `Watcher.follow` decides each directory by
+/// `file_watch`; one it polls (a network mount under `.auto`, or one
+/// inotify can't watch) sets `some_polled`, which keeps the check on
+/// the poller's beat as well.
 pub fn syncWatches(self: *Ui, w: *inotify_mod.Watcher) void {
+    const mode = self.disk.mode;
+    var polled = false;
     w.begin();
     for (self.group_list.items) |g| {
         for (g.buffers.items) |slot| {
             const abs = lspglue.slotAbs(self, slot) orelse continue;
             const dir = std.fs.path.dirname(abs) orelse continue;
-            w.want(dir) catch {};
+            polled = (w.follow(dir, mode) catch .poll) == .poll or polled;
         }
     }
-    for (self.tree.roots.items) |r| w.want(r.path) catch {};
+    for (self.tree.roots.items) |r| polled = (w.follow(r.path, mode) catch .poll) == .poll or polled;
     for (self.tree.entries.items) |e| {
-        if (e.is_dir and e.expanded) w.want(e.path) catch {};
+        if (e.is_dir and e.expanded) polled = (w.follow(e.path, mode) catch .poll) == .poll or polled;
     }
     w.sweep() catch {};
+    self.disk.some_polled = polled;
 }
 
 /// Stats every open buffer's file and follows the ones that changed

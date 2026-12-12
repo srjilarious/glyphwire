@@ -10,30 +10,21 @@
 //! disk. A file that is gone marks its tab (`gone`) and leaves the
 //! buffer alone.
 //!
-//! *When* it stats is the `file_watch` setting (`Mode`), and only that:
-//! the stat and these rules are the same whichever wakes them. Polling
-//! is the default -- a stat per open file per second costs nothing,
-//! works the same everywhere, and sees an editor's save-by-rename without
-//! watching directories. inotify (`applib/inotify.zig`) answers within
-//! `settle_ms` instead of up to a second, and does nothing at all while
-//! nothing changes.
+//! *When* it stats is the `file_watch` setting (`applib/inotify.zig`'s
+//! `Mode`, the policy gwmd and salacommander share), and only that: the
+//! stat and these rules are the same whichever wakes them. The default,
+//! `auto`, is inotify for directories on local disks -- an answer within
+//! `settle_ms`, and nothing at all while nothing changes -- and a stat a
+//! second (`poll_ms`) for any on a network or FUSE mount, where inotify
+//! only hears about this machine's own writes. A stat per open file per
+//! second costs nothing and sees an editor's save-by-rename without
+//! watching directories, which is why polling is the fallback for all of
+//! it.
 //!
 //! Pure: the stat itself is the caller's, so the decision is testable
 //! with plain values.
 
 const std = @import("std");
-
-/// What wakes the disk check: `config.file_watch`.
-pub const Mode = enum {
-    /// Every `poll_ms`.
-    poll,
-    /// When the kernel reports a change in a directory holding an open
-    /// file or an expanded tree folder, `settle_ms` after it. Linux only;
-    /// elsewhere, or when inotify can't start, zoe falls back to `poll`.
-    inotify,
-    /// Never: outside changes go unnoticed until `:e`.
-    off,
-};
 
 /// What zoe knows about a file's on-disk version: enough to tell that it
 /// changed, not what changed.

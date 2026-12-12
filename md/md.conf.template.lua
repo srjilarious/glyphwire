@@ -26,6 +26,16 @@ config = {
 --     -- anything between them, and each matched character is lit.
 --     search_fuzzy = false,
 --
+--     -- What notices the open file changing on disk, so the page reloads
+--     -- where it was scrolled to. The same values as zoe's file_watch:
+--     --   "auto"     inotify, but "poll" on network and FUSE mounts
+--     --              (NFS, SMB, sshfs), where the kernel only hears
+--     --              about this machine's writes (the default)
+--     --   "inotify"  Linux only: the kernel says when
+--     --   "poll"     stat the file once a second
+--     --   "off"      never; r reloads by hand
+--     file_watch = "auto",
+--
 --     -- gwmd's own theme, instead of the window's: a built-in name
 --     -- ("nord", "github-light", ...), a name from `themes` below or from
 --     -- theme.lua's, or a theme table ({ base = "nord", ... }). Absent

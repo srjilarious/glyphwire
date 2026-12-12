@@ -10,7 +10,7 @@ const syntax = @import("applib").syntax;
 const homepath = @import("applib").homepath;
 const cli = @import("applib").cli;
 
-const rg = @import("rg.zig");
+const rg = @import("applib").rg;
 const nodes_mod = @import("nodes.zig");
 const highlight = @import("highlight.zig");
 

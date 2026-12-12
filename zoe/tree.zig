@@ -14,7 +14,7 @@
 //!
 //! Directory reads happen here, so this is the one part of zoe's core
 //! that touches the filesystem. Everything the *rendering* needs
-//! (`row`, `widestCols`) is pure, which is what `tests/zoe_tests.zig`
+//! (`row`, `widestCols`) is pure, which is what `tests/zoe_files_tests.zig`
 //! exercises.
 //!
 //! The pane's two searches are both served from here. `f` walks the

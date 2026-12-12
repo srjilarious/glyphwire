@@ -86,8 +86,13 @@
 //!   `icons`      file name -> icon name (gw-ls, salacommander, zoe)
 //!   `inotify`    waking a run loop when watched directories change
 //!                (zoe's `file_watch`, gwmd's reload)
+//!   `openexternal` handing a link or path to `xdg-open`, behind one
+//!                scheme policy (gwmd's links, salacommander's
+//!                Alt+double-click)
 //!   `interrupt`  keeping Ctrl+C from killing an interactive program
 //!                (zoe, gw-hist, salacommander, gmux)
+//!   `rg`         parsing `rg --json` output into per-file hits
+//!                (gw-grep, zoe's find in files)
 //!   `syntax`     tree-sitter highlighting: grammar registry, theme,
 //!                per-line colour spans (zoe, gw-grep)
 //!   `theme`      the built-in colour themes and resolving a config's
@@ -101,6 +106,7 @@
 
 pub const lineedit = @import("lineedit.zig");
 pub const interrupt = @import("interrupt.zig");
+pub const openexternal = @import("openexternal.zig");
 pub const inotify = @import("inotify.zig");
 pub const keybind = @import("keybind");
 pub const shellpanel = @import("shellpanel.zig");
@@ -135,6 +141,7 @@ pub const pathcomplete = @import("pathcomplete.zig");
 pub const tabstrip = @import("tabstrip.zig");
 pub const statusmessage = @import("statusmessage.zig");
 pub const StatusMessage = statusmessage.StatusMessage;
+pub const rg = @import("rg.zig");
 pub const syntax = @import("syntax.zig");
 pub const theme = @import("glyphwire").theme;
 

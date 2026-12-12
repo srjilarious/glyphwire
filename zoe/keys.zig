@@ -5,8 +5,8 @@
 //! the same two streams glyphwire would deliver.
 //!
 //! This exists so the editor can be driven without a window. It is what
-//! `tests/zoe_tests.zig` writes its cases in and what `zoe --keys` runs,
-//! which means the tests exercise the real `feedText`/`feedKey` split
+//! `tests/zoe_*_tests.zig` write their cases in and what `zoe --keys`
+//! runs, which means the tests exercise the real `feedText`/`feedKey` split
 //! rather than reaching past it into the edit functions.
 //!
 //! Everything outside `<...>` is committed text; a `<name>` is a named

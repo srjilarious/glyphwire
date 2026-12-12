@@ -60,6 +60,27 @@ pub const default_style: Style = .{
     .min_rows = 2,
 };
 
+/// What a program may vary in `styleFromTheme`'s palette.
+pub const ThemeOptions = struct {
+    /// The note shown when nothing matches; null keeps `default_style`'s.
+    empty_text: ?[]const u8 = null,
+};
+
+/// The palette as every program draws it from a theme: `default_style`'s
+/// shape and role colours (the popup background, the finder's selection,
+/// the theme's text and dim text) inside the theme's own panel nine-patch.
+/// One builder so zoe's, gwmd's and gmux's palettes look alike.
+///
+/// `frame_style` borrows `th`'s buffer, so `th` must outlive the style
+/// (the popup keeps it): pass a theme the program holds, not a copy on
+/// the stack.
+pub fn styleFromTheme(th: *const glyphwire.theme.Stored, opts: ThemeOptions) Style {
+    var s = default_style;
+    s.frame_style = th.panelStyle();
+    if (opts.empty_text) |t| s.empty_text = t;
+    return s;
+}
+
 /// The longest label `labelFromName` writes.
 pub const max_label_len = 64;
 
