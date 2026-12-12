@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Pane scopes (2026-11-14)
 
 A `cargo build` under yay ran the machine out of memory. The kernel

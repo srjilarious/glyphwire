@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Review cleanup: K3, K4, A4, protocol.md (2026-11-21)
 
 The small items from the 2026-11-11 review, in one branch.

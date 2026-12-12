@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # One method table and one split family (2026-11-11)
 
 Review items P1 and P3 from the 2026-11-11 review. The dispatcher's

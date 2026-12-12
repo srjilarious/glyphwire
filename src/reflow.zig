@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Jeff DeWall
+// SPDX-License-Identifier: MPL-2.0
+
 //! Rewrapping a layer's text on a width change: `Layer.resize`'s path for
 //! a layer with `reflow` on (`core.PropertyName.reflow`).
 //!

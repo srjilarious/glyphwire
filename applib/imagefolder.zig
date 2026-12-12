@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Jeff DeWall
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 
 //! The images next to the one being viewed, in the order a person
 //! expects to flip through them: `gw-view --interactive`'s

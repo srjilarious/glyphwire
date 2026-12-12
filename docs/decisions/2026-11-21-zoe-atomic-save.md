@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # zoe atomic save (2026-11-21)
 
 Review G5. zoe wrote files in place with `Dir.writeFile` and never

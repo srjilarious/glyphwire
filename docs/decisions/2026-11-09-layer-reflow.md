@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Layer reflow on resize (2026-11-09)
 
 Resizing a shell narrower used to clip every row, losing whatever was past

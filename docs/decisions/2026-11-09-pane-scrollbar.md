@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Scrollbars for gmux panes (2026-11-09)
 
 gw-shell in a gmux pane had no scrollbar, and the rightmost pane stopped

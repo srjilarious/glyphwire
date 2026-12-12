@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Multi-window panes (2026-11-22)
 
 A pane can leave its window for a window of its own and come back, all in

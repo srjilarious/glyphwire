@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Remote connection privileges (2026-11-14)
 
 Review S1. Connections that came over a gw-agent trunk went through the
