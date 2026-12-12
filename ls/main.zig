@@ -142,7 +142,15 @@ pub fn main(init: std.process.Init) !void {
         break :cfg lsconfig.loadFromDir(alloc, io, dir);
     };
 
-    const listings = try classifyAndList(io, alloc, operands, show_hidden, long_list);
+    // Operands that couldn't be read. Reported only after connecting:
+    // gw-shell runs a job on a pty, which merges stderr into stdout, so
+    // a message written before `connectFromEnv` sends the handshake
+    // marker would make the shell take gw-ls for a plain program and
+    // mirror the marker onto the grid as text.
+    var problems: Problems = .{};
+    defer problems.deinit(alloc);
+
+    const listings = try classifyAndList(io, alloc, operands, show_hidden, long_list, &problems);
     defer freeListings(alloc, listings);
     if (git_flag orelse cfg.git) try addGitStates(io, alloc, listings, cfg.git_timeout_ms, show_hidden);
 
@@ -165,6 +173,15 @@ pub fn main(init: std.process.Init) !void {
             .raw_bytes = raw_bytes,
             .git = git_flag,
         }, &args_buf);
+        // After the handshake, stderr goes to the shell's own stdout
+        // rather than the grid, so the messages are drawn instead.
+        for (problems.lines.items) |line| {
+            const c = try client.getCursor(.{});
+            try client.setCursor(c.row, 0, .{});
+            try client.writeText(line, .{ .fg = error_color });
+            const c2 = try client.getCursor(.{});
+            try client.setCursor(c2.row + 1, 0, .{});
+        }
         for (listings, 0..) |listing, i| {
             // A blank separator row between blocks (only when there's more
             // than one).
@@ -186,8 +203,48 @@ pub fn main(init: std.process.Init) !void {
             }
         }
     } else |_| {
+        problems.printToStderr(io);
         try writePlain(io, listings, long_list, raw_bytes);
     }
+    // Like coreutils `ls`: an operand that couldn't be listed is exit 2.
+    if (problems.lines.items.len > 0) std.process.exit(2);
+}
+
+/// The "cannot access/open" messages for operands gw-ls couldn't read,
+/// collected while listing and reported once the output path is known
+/// (see where `main` declares it).
+const Problems = struct {
+    lines: std.ArrayList([]u8) = .empty,
+
+    fn add(self: *Problems, alloc: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
+        const line = try std.fmt.allocPrint(alloc, fmt, args);
+        errdefer alloc.free(line);
+        try self.lines.append(alloc, line);
+    }
+
+    fn printToStderr(self: *const Problems, io: std.Io) void {
+        var buf: [1024]u8 = undefined;
+        var w = std.Io.File.stderr().writer(io, &buf);
+        for (self.lines.items) |line| w.interface.print("{s}\n", .{line}) catch return;
+        w.interface.flush() catch {};
+    }
+
+    fn deinit(self: *Problems, alloc: std.mem.Allocator) void {
+        for (self.lines.items) |line| alloc.free(line);
+        self.lines.deinit(alloc);
+    }
+};
+
+/// Words for the errors an operand commonly fails with; anything else
+/// keeps its error name.
+fn describeError(err: anyerror) []const u8 {
+    return switch (err) {
+        error.CurrentDirUnlinked => "the current directory has been deleted",
+        error.FileNotFound => "no such file or directory",
+        error.AccessDenied, error.PermissionDenied => "permission denied",
+        error.NotDir => "not a directory",
+        else => @errorName(err),
+    };
 }
 
 /// One rendered block: a group of entries under an optional header. A
@@ -214,11 +271,11 @@ const Listing = struct {
 /// `name -> target`, same "don't follow" choice `listDir` makes for a
 /// directory's contents -- so a symlink that happens to point at a
 /// directory is listed as the link itself, not expanded. Returns null
-/// (after logging) if the path can't be stat'd. Caller owns every slice
+/// (after noting it in `problems`) if the path can't be stat'd. Caller owns every slice
 /// in the result, same as `listDir`'s entries.
-fn statOperand(io: std.Io, alloc: std.mem.Allocator, path: []const u8, long_list: bool) !?FileEntry {
+fn statOperand(io: std.Io, alloc: std.mem.Allocator, path: []const u8, long_list: bool, problems: *Problems) !?FileEntry {
     const st = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| {
-        std.log.err("glyphwire-ls: cannot access {s}: {t}", .{ path, err });
+        try problems.add(alloc, "gw-ls: cannot access {s}: {s}", .{ path, describeError(err) });
         return null;
     };
 
@@ -269,7 +326,7 @@ fn statOperand(io: std.Io, alloc: std.mem.Allocator, path: []const u8, long_list
 /// (`"<operand>:"`) are attached only when there's more than one block to
 /// draw -- a lone directory (the common `ls` / `ls somedir` case) stays
 /// unlabeled. Directory operands are listed in the order given.
-fn classifyAndList(io: std.Io, alloc: std.mem.Allocator, operands: []const []const u8, show_hidden: bool, long_list: bool) ![]Listing {
+fn classifyAndList(io: std.Io, alloc: std.mem.Allocator, operands: []const []const u8, show_hidden: bool, long_list: bool, problems: *Problems) ![]Listing {
     var listings: std.ArrayList(Listing) = .empty;
     errdefer {
         for (listings.items) |l| {
@@ -291,7 +348,7 @@ fn classifyAndList(io: std.Io, alloc: std.mem.Allocator, operands: []const []con
         };
         if (is_dir) {
             try dir_ops.append(alloc, op);
-        } else if (try statOperand(io, alloc, op, long_list)) |entry| {
+        } else if (try statOperand(io, alloc, op, long_list, problems)) |entry| {
             try loose.append(alloc, entry);
         }
     }
@@ -311,9 +368,11 @@ fn classifyAndList(io: std.Io, alloc: std.mem.Allocator, operands: []const []con
     }
 
     for (dir_ops.items) |dir_op| {
-        const entries = lsentries.listDir(io, alloc, dir_op, .{ .show_hidden = show_hidden, .stat = long_list }) catch |err| blk: {
-            std.log.err("glyphwire-ls: cannot open {s}: {t}", .{ dir_op, err });
-            break :blk try alloc.alloc(FileEntry, 0);
+        // A directory that can't be read gets no block at all, not an
+        // empty one (which `-l` would draw as a bare table header).
+        const entries = lsentries.listDir(io, alloc, dir_op, .{ .show_hidden = show_hidden, .stat = long_list }) catch |err| {
+            try problems.add(alloc, "gw-ls: cannot open {s}: {s}", .{ dir_op, describeError(err) });
+            continue;
         };
         const header: ?[]const u8 = if (need_headers)
             std.fmt.allocPrint(alloc, "{s}:", .{dir_op}) catch |err| {
@@ -484,6 +543,8 @@ const detail_color = role(.fg_dim);
 /// The `<operand>:` header printed above each block in a multi-operand
 /// listing, and the `total ...` summary line (`-l`).
 const header_color = role(.fg_strong);
+/// A "cannot access/open" line for an operand that couldn't be read.
+const error_color = role(.message_error);
 
 // ── `-l` table cell colors (lsd-inspired) ────────────────────────────────
 //
