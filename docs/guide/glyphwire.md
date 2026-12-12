@@ -138,8 +138,10 @@ clipboard (OSC 52 from ordinary terminal programs works too).
   pixels; **Ctrl+0** goes back to `font_size`. The window keeps its size,
   and the grid gains or loses cells to match.
 - The wheel scrolls whatever is under the pointer, a shell's scrollback or
-  a program's own list. Alt+wheel takes a long step (a page by default)
-  and Shift+wheel scrolls sideways.
+  a program's own list. Alt+wheel takes a long step (0.8 of a page by default)
+  and Shift+wheel scrolls sideways. Over a program that handles the wheel
+  itself, such as Claude Code, vim with `mouse=a` or htop, Alt+wheel
+  scrolls 5 times as fast instead (`terminal_alt_wheel_multiplier`).
 - Colour emoji are drawn from a colour emoji font; CJK and other scripts
   come from the fallback fonts.
 
@@ -240,7 +242,8 @@ Every option, grouped:
 | `drop_target_opacity` | `0.25` | How strongly a drag's drop target is washed |
 | `grid_cols`, `grid_rows` | `120`, `50` | Starting size in cells |
 | `scrollback_rows` | `2000` | The shell's scrollback depth |
-| `wheel_lines`, `alt_wheel_lines` | `3`, `"page"` | One wheel tick, and one with Alt held: lines, or `"page"` / `"0.5 page"` |
+| `wheel_lines`, `alt_wheel_lines` | `3`, `"0.8 page"` | One wheel tick, and one with Alt held: lines, or `"page"` / `"0.5 page"` |
+| `terminal_alt_wheel_multiplier` | `5` | Alt+wheel over a terminal program that takes the wheel itself (Claude Code, vim with `mouse=a`, htop) sends this many plain wheel notches per notch, so it scrolls that much faster. `1` turns it off and passes Alt+wheel through unchanged. 1 to 20 |
 | `default_program` | `"gmux"` | What a new window runs; `false` for the bare shell. See [above](#starting-in-gmux-or-anything-else) |
 | `window_close` | `"ask"` | What a window's close button does when it has panes, the same for every window: `"ask"` offers to move them to another window or close them, `"confirm"` asks y/n only when something more than an idle shell is running, `"close"` closes at once. See [Closing windows](#closing-windows) |
 | `pane_scopes` | `true` | Run each pane's program in its own systemd user scope; see [above](#panes-memory-and-closing) |

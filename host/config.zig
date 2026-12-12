@@ -345,8 +345,21 @@ pub const HostConfig = struct {
 /// a pane's scrollback, or the arrow keys a full-screen program gets.
 pub const WheelConfig = struct {
     plain: WheelStep = .{ .lines = 3 },
-    alt: WheelStep = .{ .pages = 1 },
+    /// 0.8 of a page: a long jump that still leaves the last few rows
+    /// of the old screen in view, so the eye can find its place.
+    alt: WheelStep = .{ .pages = 0.8 },
+    /// `terminal_alt_wheel_multiplier`: how many wheel reports one
+    /// Alt+wheel notch sends to a terminal program that takes the wheel
+    /// itself (mouse reporting: Claude Code, vim, htop). Such a program
+    /// scrolls by its own step per report, so `alt` (a distance the host
+    /// scrolls) can't reach it, and the two are kept apart. Sent without
+    /// Alt, as plain notches. 1 turns it off and passes Alt+wheel through
+    /// as it is.
+    terminal_alt_multiplier: u32 = terminal_alt_wheel_multiplier_default,
 };
+
+pub const terminal_alt_wheel_multiplier_default: u32 = 5;
+pub const terminal_alt_wheel_multiplier_max: u32 = 20;
 
 /// One wheel tick's distance: a number of lines, or a fraction or
 /// multiple of the pane under the pointer, so `"page"` is one screenful

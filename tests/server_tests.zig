@@ -1451,6 +1451,43 @@ pub fn aWheelTapReachesOnlyTheNamedContextTest(io: std.Io, alloc: std.mem.Alloca
     try testz.expectTrue(std.mem.indexOf(u8, a_got, "\"button\":\"left\"") != null);
 }
 
+/// The host's fast Alt+wheel reports its notches without Alt, while a
+/// plain tap carries the modifiers as they are held.
+pub fn aWheelTapCanDropAltTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-wheel-alt-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+
+    const other = try splitIntoTwoPanes(&srv);
+    var b_dec: wire.FrameDecoder = .{};
+    defer b_dec.deinit(alloc);
+    var b = try connectToPane(io, alloc, &srv, socket_path, other, "[\"mouse_button\"]", &b_dec);
+    defer b.thread.join();
+    defer b.stream.close(io);
+
+    srv.session.mods.alt = true;
+    const target = srv.session.panePtr(other).?.top();
+
+    try srv.reportWheelTapInOpts(alloc, target, .wheel_up, .{ .x = 0, .y = 0 }, .{ .row = 1, .col = 1 }, .{ .drop_alt = true });
+    const dropped = try readOneFrame(io, alloc, &b.stream, &b_dec);
+    defer alloc.free(dropped);
+    try testz.expectTrue(std.mem.indexOf(u8, dropped, "\"alt\":false") != null);
+    // The release that pairs with it.
+    const dropped_up = try readOneFrame(io, alloc, &b.stream, &b_dec);
+    defer alloc.free(dropped_up);
+
+    try srv.reportWheelTapIn(alloc, target, .wheel_up, .{ .x = 0, .y = 0 }, .{ .row = 1, .col = 1 });
+    const kept = try readOneFrame(io, alloc, &b.stream, &b_dec);
+    defer alloc.free(kept);
+    try testz.expectTrue(std.mem.indexOf(u8, kept, "\"alt\":true") != null);
+}
+
 /// A paste goes to the focused pane's program only. Fanned out, a path
 /// pasted into a shell pane was also inserted into the zoe beside it.
 /// Ordering trick: the unfocused client's first read must be the key

@@ -1098,6 +1098,7 @@ pub const Server = struct {
     pub const reportKey = host_api.reportKey;
     pub const reportKeyTapIn = host_api.reportKeyTapIn;
     pub const reportWheelTapIn = host_api.reportWheelTapIn;
+    pub const reportWheelTapInOpts = host_api.reportWheelTapInOpts;
     pub const reportKeyRepeat = host_api.reportKeyRepeat;
     pub const reportText = host_api.reportText;
     pub const reportMouseButton = host_api.reportMouseButton;

@@ -593,10 +593,34 @@ pub fn reportWheelTapIn(
     px: core.PxPos,
     cell: core.CellPos,
 ) !void {
+    return reportWheelTapInOpts(self, alloc, context, button, px, cell, .{});
+}
+
+pub const WheelTapOpts = struct {
+    /// Report the notch as if Alt were up. For glyphwire-host's fast
+    /// Alt+wheel (`terminal_alt_wheel_multiplier`), where Alt has already done its
+    /// job by multiplying the notches: a program sent Alt+wheel might
+    /// ignore it (vim has no default mapping for it), which would make
+    /// the fast scroll no scroll at all.
+    drop_alt: bool = false,
+};
+
+/// `reportWheelTapIn` with `opts`.
+pub fn reportWheelTapInOpts(
+    self: *Server,
+    alloc: std.mem.Allocator,
+    context: core.ContextHandle,
+    button: core.MouseButton,
+    px: core.PxPos,
+    cell: core.CellPos,
+    opts: WheelTapOpts,
+) !void {
     const mods = blk: {
         const session_lock = self.lockSession();
         defer session_lock.unlock();
-        break :blk self.session.mods;
+        var m = self.session.mods;
+        if (opts.drop_alt) m.alt = false;
+        break :blk m;
     };
     const down = try rpc.mouseButtonNotification(alloc, button, true, px, cell, 0, mods, 1);
     defer alloc.free(down);

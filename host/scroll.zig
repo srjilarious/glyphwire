@@ -361,8 +361,8 @@ pub const Scroll = struct {
         // In a divider band between panes there is nothing to scroll.
         const hit_target = target orelse return;
 
-        // Alt+wheel takes the long step (`alt_wheel_lines`), a page by
-        // default; a step in pages is measured on the pane under the
+        // Alt+wheel takes the long step (`alt_wheel_lines`), 0.8 of a
+        // page by default; a step in pages is measured on the pane under the
         // pointer, down for the wheel and across for Shift+wheel.
         const step = if (eng.inputs.keyboard.alt()) self.wheel.alt else self.wheel.plain;
         const delta: i64 = @intFromFloat(@round(wheel_y * step.cells(hit_target.extent.rows)));
@@ -376,7 +376,7 @@ pub const Scroll = struct {
         // broadcast to the focused one like a click. Shift+wheel is left
         // to the host, the same override Shift gives a drag.
         if (hit_target.report and wheel_y != 0) {
-            self.reportWheel(eng, hit_target.context, hit_target.local, wheel_y);
+            self.reportWheel(eng, hit_target.context, hit_target.local, wheel_y, eng.inputs.keyboard.alt());
             return;
         }
 
@@ -439,13 +439,20 @@ pub const Scroll = struct {
     /// xterm wheel reports (buttons 64/65) and drops the releases, which
     /// xterm never sends for a wheel; they are here only so
     /// `Session.input` never sees a wheel "button" stuck down.
-    fn reportWheel(self: *Scroll, eng: *Engine, context: glyphwire.ContextHandle, cell: glyphwire.CellPos, wheel_y: f32) void {
+    ///
+    /// With Alt held (`alt`), each notch goes out `terminal_alt_wheel_multiplier`
+    /// times and without Alt: such a program scrolls its own step per
+    /// report, so sending more reports is the only way to make it go
+    /// faster. A multiplier of 1 sends Alt+wheel through unchanged.
+    fn reportWheel(self: *Scroll, eng: *Engine, context: glyphwire.ContextHandle, cell: glyphwire.CellPos, wheel_y: f32, alt: bool) void {
         const server = self.app.server;
         const pos = eng.inputs.mouse.pos();
         const button: glyphwire.MouseButton = if (wheel_y > 0) .wheel_up else .wheel_down;
         const notches: usize = @max(1, @as(usize, @intFromFloat(@round(@abs(wheel_y)))));
-        for (0..notches) |_| {
-            server.reportWheelTapIn(self.app.alloc, context, button, .{ .x = pos.x, .y = pos.y }, cell) catch return;
+        const fast = alt and self.wheel.terminal_alt_multiplier > 1;
+        const reports = if (fast) notches * self.wheel.terminal_alt_multiplier else notches;
+        for (0..reports) |_| {
+            server.reportWheelTapInOpts(self.app.alloc, context, button, .{ .x = pos.x, .y = pos.y }, cell, .{ .drop_alt = fast }) catch return;
         }
     }
 

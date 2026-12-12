@@ -511,7 +511,7 @@ folder.
 Click to place the cursor and focus a group; drag to select (enters
 visual mode); double-click selects a word (vim's `iw` run: identifier,
 punctuation or blanks) and triple-click a line (`V`), and dragging on
-from either grows the selection a word or line at a time; wheel and scrollbar thumb scroll any group (Alt+wheel by a page, or the host's `alt_wheel_lines`); the wheel
+from either grows the selection a word or line at a time; wheel and scrollbar thumb scroll any group (Alt+wheel by 0.8 of a page, or the host's `alt_wheel_lines`); the wheel
 (plain or Shift) over a tab strip scrolls it sideways, and a strip too wide for its group shows a `‹` / `›` at
 each end that scrolls it one tab per click; click a tab to switch, its `×` (or a middle click anywhere on it) to close, a right click to copy its file's absolute path (a click on the statusline's filename copies the shown one's); drag a tab
 onto another group's strip (dropped in front of the tab under the pointer)

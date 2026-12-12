@@ -264,7 +264,15 @@
 --     -- with Alt held, for a long jump. Shift+wheel scrolls sideways by
 --     -- the same step, a page there being the pane's width.
 --     wheel_lines = 3,
---     alt_wheel_lines = "page",
+--     alt_wheel_lines = "0.8 page",
+--
+--     -- A terminal program that takes the wheel itself (mouse reporting:
+--     -- Claude Code, vim with mouse=a, htop) scrolls by its own step per
+--     -- wheel report, so the steps above can't reach it, and this is
+--     -- kept apart from them. Alt+wheel over one sends this many plain
+--     -- wheel reports per notch, without Alt. 1 turns this off and passes
+--     -- Alt+wheel through unchanged. A whole number, clamped to 1..20.
+--     terminal_alt_wheel_multiplier = 5,
 --
 --     ---- Startup ----------------------------------------------------
 --

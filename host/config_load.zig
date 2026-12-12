@@ -236,6 +236,7 @@ const Apply = struct {
 
         readWheelStep(lua, "wheel_lines", &cfg.wheel.plain);
         readWheelStep(lua, "alt_wheel_lines", &cfg.wheel.alt);
+        if (conf.uint(lua, u32, "terminal_alt_wheel_multiplier", .{ .min = 1, .max = config.terminal_alt_wheel_multiplier_max })) |v| cfg.wheel.terminal_alt_multiplier = v;
     }
 };
 

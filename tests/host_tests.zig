@@ -1465,7 +1465,7 @@ pub fn wheelStepCellsTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectEqual(half.cells(1), 1);
 }
 
-/// `wheel_lines` / `alt_wheel_lines` default to 3 lines and a page; a
+/// `wheel_lines` / `alt_wheel_lines` default to 3 lines and 0.8 page; a
 /// number is lines, a string can be pages, and a bad value keeps the
 /// default.
 pub fn wheelConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
@@ -1476,7 +1476,7 @@ pub fn wheelConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
 
     const none = parse(arena, alloc, "config = {}").wheel;
     try testz.expectEqual(none.plain.lines, 3);
-    try testz.expectEqual(none.alt.pages, 1);
+    try testz.expectEqual(none.alt.pages, 0.8);
 
     const set = parse(arena, alloc, "config = { wheel_lines = 5, alt_wheel_lines = \"2 pages\" }").wheel;
     try testz.expectEqual(set.plain.lines, 5);
@@ -1487,7 +1487,26 @@ pub fn wheelConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
 
     const bad = parse(arena, alloc, "config = { wheel_lines = -1, alt_wheel_lines = \"heaps\" }").wheel;
     try testz.expectEqual(bad.plain.lines, 3);
-    try testz.expectEqual(bad.alt.pages, 1);
+    try testz.expectEqual(bad.alt.pages, 0.8);
+}
+
+/// `terminal_alt_wheel_multiplier` defaults to 5, takes a whole number,
+/// and is clamped to 1..20; 1 is the off switch. It leaves
+/// `alt_wheel_lines` alone.
+pub fn terminalAltWheelMultiplierConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parse = hs.config_load.parseSource;
+
+    const none = parse(arena, alloc, "config = {}").wheel;
+    try testz.expectEqual(none.terminal_alt_multiplier, 5);
+    try testz.expectEqual(none.alt.pages, 0.8);
+    try testz.expectEqual(parse(arena, alloc, "config = { terminal_alt_wheel_multiplier = 8 }").wheel.terminal_alt_multiplier, 8);
+    try testz.expectEqual(parse(arena, alloc, "config = { terminal_alt_wheel_multiplier = 1 }").wheel.terminal_alt_multiplier, 1);
+    try testz.expectEqual(parse(arena, alloc, "config = { terminal_alt_wheel_multiplier = 0 }").wheel.terminal_alt_multiplier, 1);
+    try testz.expectEqual(parse(arena, alloc, "config = { terminal_alt_wheel_multiplier = 100 }").wheel.terminal_alt_multiplier, 20);
+    try testz.expectEqual(parse(arena, alloc, "config = { terminal_alt_wheel_multiplier = 2.5 }").wheel.terminal_alt_multiplier, 5);
 }
 
 // ─── pane_lines ───────────────────────────────────────────────────────
