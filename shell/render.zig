@@ -165,6 +165,7 @@ pub fn buildPromptData(self: *Prompt, b: *PromptDataBufs, p: *const config.Promp
         .cwd_full = cwd_full,
         .user = self.environ_map.get("USER") orelse "",
         .host = self.host,
+        .distro_icon = self.distro_icon,
         .remote = self.remoteDest(),
         .time = self.formatTime(&b.time, p.time_format orelse "%H:%M"),
         .environ = &self.env,

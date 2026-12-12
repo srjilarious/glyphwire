@@ -765,13 +765,13 @@ pub fn derive(p: Palette, dark: bool) Theme {
     // The accent: a drop target is the one thing on screen asking for
     // attention, and a translucent wash of it reads on any background.
     set(&t, .drop_target, R.r(.accent));
-    // The accent lifted away from `bg` (toward white on a dark theme,
-    // black on a light one), pulsing back down to the accent itself, so
-    // even the dim end is the accent and never the divider's grey. Not
-    // the bright blue slot: a muted palette (gruvbox) makes that the same
-    // colour as the accent, and the highlight barely showed.
-    set(&t, .pane_focus, R.c(mix(blue, if (dark) white else black, 0.4)));
-    set(&t, .pane_focus_pulse, R.r(.accent));
+    // A fixed dark green pulsing to a lighter one, the same in every
+    // theme: green is the colour of "this one is live" across terminal
+    // tools, and it never matches the accent a theme already spends on
+    // links and selections, so the focused pane can't be mistaken for a
+    // selected item. A theme that wants its own sets these two roles.
+    set(&t, .pane_focus, R.c(rgb(0x006600)));
+    set(&t, .pane_focus_pulse, R.c(rgb(0x228822)));
     set(&t, .cursor_bg, R.h(p.cursor));
     set(&t, .cursor_fg, R.r(.bg));
 

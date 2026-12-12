@@ -77,7 +77,7 @@ several first.
 
 There is no `&`. Instead, a program that opens a screen of its own
 (zoe, gwmd, salacommander) can be switched away from with the context
-switcher (Super+F12) and keeps running. `jobs` lists those programs and
+switcher (Super+Tab) and keeps running. `jobs` lists those programs and
 `fg [n]` brings one back. `exit` leaves them running.
 
 ## Jumping between directories: zj
@@ -117,6 +117,18 @@ Unlike the other programs' configs this one is a script that calls
 functions, and it runs in the shell's own long-lived Lua state. The
 `reload` builtin re-runs it in place, so an edit needs no restart.
 
+**Built-in defaults.** Without any config the shell already has a
+two-line powerline prompt: your distro's logo, user, the host when
+remote, the directory and the git branch on the left; a failed command's
+exit code, a slow command's duration and the time on the right; `❯ ` on
+the input row. It also has `ls`, `la` and `ll` aliases for `gw-ls -S`,
+`-aS` and `-lS`, and opens comic book archives in `gw-read` and markdown
+in `gwmd`. These live in
+[`shell/defaults.lua`](../../shell/defaults.lua). Your own alias or open
+action of the same name wins. Your own `prompt{}` replaces the default
+prompt as soon as it says anything about how the prompt looks; keys like
+`autosuggest` or `time_format` alone keep it.
+
 **Aliases**
 
 ```lua
@@ -126,6 +138,7 @@ alias("gs", "git status")
 
 **The prompt.** A plain template, or powerline segments. Tokens include
 `{cwd}`, `{user}`, `{host}`, `{time}`, `{env:NAME}`, `{icon:NAME}`,
+`{icon:distro}` (this machine's distro logo, from `/etc/os-release`),
 `{exit}` (shown only after a failure) and `{dur}` (only after a slow
 command), plus your own command variables:
 

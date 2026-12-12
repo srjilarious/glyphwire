@@ -245,6 +245,24 @@ pub const ScriptEngine = struct {
             self.conf_err = try self.alloc.dupe(u8, msg);
         };
         self.lua.setTop(0);
+        self.cfg.applyDefaultLook();
+    }
+
+    /// Runs the bundled `defaults.lua` (`config.defaults_source`) into
+    /// `self.cfg`, then sets its prompt look aside for `runConf` to fall
+    /// back on. Call before `runConf`, and again after every
+    /// `cfg.reset()`. A failure here is a bug in the bundled file, so it
+    /// is logged rather than shown at the prompt.
+    pub fn runDefaults(self: *ScriptEngine) void {
+        const prev = config.beginCollecting(&self.cfg);
+        defer config.endCollecting(prev);
+
+        self.lua.doString(config.defaults_source) catch {
+            const msg = self.lua.toString(-1) catch "unknown Lua error";
+            std.log.err("gw-shell defaults.lua: {s}", .{msg});
+        };
+        self.lua.setTop(0);
+        self.cfg.stashDefaultLook();
     }
 
     /// Fills in `sh.user` / `sh.host` / `sh.remote` -- who and where this

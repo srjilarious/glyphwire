@@ -273,6 +273,10 @@ pub const ShellConfig = struct {
     /// its context. Empty (`name == null`) follows the window. Strings
     /// live in `prompt_arena`.
     themes: themeconf.Parsed = .{ .source = "shell.conf.lua" },
+    /// The prompt look `defaults.lua` declared, set aside by
+    /// `stashDefaultLook` so the user's conf runs against an empty
+    /// `prompt`. Strings live in `prompt_arena`.
+    default_look: PromptConfig = .{},
 
     pub fn deinit(self: *ShellConfig) void {
         self.freeAliases();
@@ -305,7 +309,31 @@ pub const ShellConfig = struct {
         // what frees it.
         self.open_actions = .empty;
         self.themes = .{ .source = "shell.conf.lua" };
+        self.default_look = .{};
         _ = self.prompt_arena.reset(.free_all);
+    }
+
+    /// Called right after `defaults.lua` ran: moves the prompt it
+    /// declared into `default_look` and leaves `prompt` empty for the
+    /// user's conf. Only the look moves; `defaults.lua` sets no
+    /// behaviour keys.
+    pub fn stashDefaultLook(self: *ShellConfig) void {
+        self.default_look = self.prompt;
+        self.prompt = .{};
+    }
+
+    /// Called once the user's conf has run (or there was none): when it
+    /// set nothing about how the prompt looks, the default look goes in.
+    /// All or nothing rather than key by key, because the default's
+    /// segments would otherwise win over a user's plain `left`, and its
+    /// `lines = 2` would split a prompt the user wrote for one row.
+    /// Behaviour and tuning keys (`autosuggest`, `scrolloff`,
+    /// `time_format`, `dur_min_ms`, ...) don't count as look, so setting
+    /// one keeps the default look.
+    pub fn applyDefaultLook(self: *ShellConfig) void {
+        if (hasLook(self.prompt)) return;
+        const d = self.default_look;
+        inline for (look_fields) |name| @field(self.prompt, name) = @field(d, name);
     }
 
     fn freeAliases(self: *ShellConfig) void {
@@ -315,6 +343,40 @@ pub const ShellConfig = struct {
         }
     }
 };
+
+/// The `PromptConfig` keys that decide what the prompt looks like, as
+/// opposed to how it behaves. See `ShellConfig.applyDefaultLook`.
+const look_fields = .{
+    "left",
+    "right",
+    "exit",
+    "dur",
+    "remote",
+    "left_segments",
+    "right_segments",
+    "command_vars",
+    "sep",
+    "sep_right",
+    "head",
+    "tail",
+    "right_head",
+    "lines",
+    "input",
+};
+
+/// Whether `p` has any look key set.
+pub fn hasLook(p: PromptConfig) bool {
+    inline for (look_fields) |name| {
+        if (@field(p, name) != null) return true;
+    }
+    return false;
+}
+
+/// gw-shell's built-in defaults: the aliases, open actions and prompt a
+/// fresh install gets. Run before the user's shell.conf.lua, which
+/// overrides them (see the file's header for how).
+pub const defaults_source: [:0]const u8 = @embedFile("defaults.lua");
+
 
 /// Outcome of `load`: the parsed config plus, on a Lua load/run failure,
 /// an owned diagnostic string. `config` still holds whatever the conf
@@ -400,6 +462,17 @@ pub fn endCollecting(prev: ?*ShellConfig) void {
 /// genuine allocation failure is returned as an error; a Lua syntax or
 /// runtime error lands in `LoadResult.err` with a partial config.
 pub fn load(alloc: std.mem.Allocator, source: [:0]const u8) error{OutOfMemory}!LoadResult {
+    return loadImpl(alloc, source, false);
+}
+
+/// `load`, with `defaults.lua` run first the way the shell runs it
+/// (`ScriptEngine.runDefaults`, then `runConf`): what a user with this
+/// `shell.conf.lua` actually gets.
+pub fn loadWithDefaults(alloc: std.mem.Allocator, source: [:0]const u8) error{OutOfMemory}!LoadResult {
+    return loadImpl(alloc, source, true);
+}
+
+fn loadImpl(alloc: std.mem.Allocator, source: [:0]const u8, with_defaults: bool) error{OutOfMemory}!LoadResult {
     var cfg: ShellConfig = .{ .alloc = alloc, .prompt_arena = std.heap.ArenaAllocator.init(alloc) };
     errdefer cfg.deinit();
 
@@ -414,10 +487,20 @@ pub fn load(alloc: std.mem.Allocator, source: [:0]const u8) error{OutOfMemory}!L
     const prev = beginCollecting(&cfg);
     defer endCollecting(prev);
 
+    if (with_defaults) {
+        lua.doString(defaults_source) catch {
+            const msg = lua.toString(-1) catch "defaults.lua: unknown Lua error";
+            return .{ .config = cfg, .err = try alloc.dupe(u8, msg) };
+        };
+        cfg.stashDefaultLook();
+    }
+
     lua.doString(source) catch {
         const msg = lua.toString(-1) catch "shell.conf.lua: unknown Lua error";
+        if (with_defaults) cfg.applyDefaultLook();
         return .{ .config = cfg, .err = try alloc.dupe(u8, msg) };
     };
+    if (with_defaults) cfg.applyDefaultLook();
 
     return .{ .config = cfg };
 }

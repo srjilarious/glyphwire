@@ -244,8 +244,21 @@
 ---- Prompt -----------------------------------------------------------
 --
 -- prompt{ ... } -- one table argument, every key optional. Multiple
--- prompt{} calls merge, last write winning per key. Leave it out entirely
--- to keep the built-in "<cwd> > " prompt.
+-- prompt{} calls merge, last write winning per key.
+--
+-- Leave it out to keep the bundled default prompt (shell/defaults.lua):
+-- two rows, powerline segments with your distro's logo ({icon:distro}),
+-- user, the host when remote, cwd and git branch on the left, exit code,
+-- duration and time on the right, and "❯ " on the input row. Setting any
+-- key about how the prompt looks (left, right, exit, dur, remote, the
+-- segments, commands, the caps and separators, lines, input) replaces
+-- that whole default with the plain "<cwd> > " plus what you set.
+-- Behaviour keys (autosuggest, scrolloff, time_format, ...) keep it.
+--
+-- The bundled defaults also define aliases ls / la / ll (gw-ls -S,
+-- -aS, -lS) and open_actions for comic book archives (gw-read) and
+-- markdown (gwmd); an alias or open action of yours with the same name
+-- or key wins.
 --
 -- Tokens (usable in every template string, including a segment's `text`):
 --   {cwd}        working directory, $HOME shown as ~; when the prompt row
@@ -263,6 +276,9 @@
 --                prompt status glyphs status/error (a red cross, pair
 --                with when = "error") and status/slow (a stopwatch, pair
 --                with when = "slow").
+--   {icon:distro} this machine's distro logo, from /etc/os-release (its
+--                ID, else ID_LIKE): arch, debian, ubuntu, fedora, ...;
+--                distro/tux when there is no bundled one.
 --   {exit}       expands to the `exit` sub-template, only on a non-zero exit
 --   {dur}        expands to the `dur` sub-template, only when the last
 --                command ran for at least `dur_min_ms`

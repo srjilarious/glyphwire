@@ -48,7 +48,7 @@ pub const Config = struct {
     /// `pane_focus_glow`: a soft fade in the highlight's colour along
     /// the focused pane's divider sides, fading away from the line,
     /// outward or inward (`host/pane_lines.zig`). Follows the pulse.
-    glow: pane_lines.Glow = .none,
+    glow: pane_lines.Glow = .inward,
     /// `pane_focus_glow_px`: how far the glow reaches, in pixels.
     glow_px: f32 = pane_lines.glow_px_default,
     /// `pane_focus_glow_alpha`: the glow's opacity against the line, as
@@ -56,7 +56,7 @@ pub const Config = struct {
     glow_alpha: f32 = pane_lines.glow_alpha_default,
 };
 
-pub const pulse_ms_default: f64 = 1500;
+pub const pulse_ms_default: f64 = 2000;
 /// Below this a "pulse" is a flicker.
 pub const pulse_ms_min: f64 = 100;
 pub const pulse_ms_max: f64 = 60_000;

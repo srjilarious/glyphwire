@@ -854,6 +854,7 @@ pub fn doReload(self: *Prompt, args: []const []const u8) !u8 {
     self.aliases = .{};
 
     eng.cfg.reset();
+    eng.runDefaults();
     try eng.runConf(source);
     try self.applyConfig(eng);
 

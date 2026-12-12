@@ -27,6 +27,8 @@
 //!   - `{user}`      `$USER`
 //!   - `{host}`      hostname
 //!   - `{icon:NAME}` a bundled icon by registry name (e.g. `distro/arch`)
+//!   - `{icon:distro}` this machine's distro logo (`Data.distro_icon`,
+//!                   see `distroIcon`)
 //!   - `{exit}`      expands to the `exit` sub-template, but only when the
 //!                   last external command exited non-zero; empty otherwise
 //!   - `{dur}`       expands to the `dur` sub-template, but only when the
@@ -84,6 +86,9 @@ pub const Data = struct {
     /// remote ones. What a prompt cannot otherwise tell is that it *is*
     /// remote, which is what this answers.
     remote: []const u8 = "",
+    /// What `{icon:distro}` draws: a bundled `distro/...` icon name, from
+    /// `distroIcon` over `/etc/os-release`.
+    distro_icon: []const u8 = distro_fallback,
     /// Preformatted local time for `{time}` (the caller runs `strftime`).
     time: []const u8 = "",
     /// Backing map for `{env:NAME}`. `null` -> `{env:...}` renders empty.
@@ -234,7 +239,8 @@ fn expandToken(
             return;
         }
         try flushPending(a, ops, pending);
-        try ops.append(a, .{ .icon = try a.dupe(u8, name) });
+        const resolved = if (std.mem.eql(u8, name, "distro")) data.distro_icon else name;
+        try ops.append(a, .{ .icon = try a.dupe(u8, resolved) });
         return;
     }
 
@@ -430,6 +436,57 @@ pub fn parseColor(spec: []const u8) ?Color {
         const bh = hexNibble(s[4]) orelse return null;
         const bl = hexNibble(s[5]) orelse return null;
         return .{ .r = rh * 16 + rl, .g = gh * 16 + gl, .b = bh * 16 + bl };
+    }
+    return null;
+}
+
+/// The bundled distro logo drawn when `/etc/os-release` names no distro
+/// with one of its own.
+pub const distro_fallback = "distro/tux";
+
+/// os-release `ID` values with a bundled logo (`assets/icons/distro/`),
+/// and the icon each draws. `raspbian` and `rhel` are the IDs those
+/// distros actually report.
+const distro_icons = [_]struct { id: []const u8, icon: []const u8 }{
+    .{ .id = "arch", .icon = "distro/arch" },
+    .{ .id = "centos", .icon = "distro/centos" },
+    .{ .id = "debian", .icon = "distro/debian" },
+    .{ .id = "fedora", .icon = "distro/fedora" },
+    .{ .id = "gentoo", .icon = "distro/gentoo" },
+    .{ .id = "nixos", .icon = "distro/nixos" },
+    .{ .id = "raspbian", .icon = "distro/raspberrypi" },
+    .{ .id = "rhel", .icon = "distro/redhat" },
+    .{ .id = "ubuntu", .icon = "distro/ubuntu" },
+};
+
+/// The `{icon:distro}` icon name for an `/etc/os-release` file's
+/// contents: its `ID` if that has a bundled logo, else the first
+/// `ID_LIKE` entry that does (Manjaro is `ID_LIKE=arch`, Mint
+/// `ID_LIKE="ubuntu debian"`), else `distro_fallback`. Values may be
+/// quoted, as the os-release format allows.
+pub fn distroIcon(os_release: []const u8) []const u8 {
+    var id: []const u8 = "";
+    var id_like: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, os_release, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const key = line[0..eq];
+        const value = std.mem.trim(u8, line[eq + 1 ..], "\"'");
+        if (std.mem.eql(u8, key, "ID")) id = value;
+        if (std.mem.eql(u8, key, "ID_LIKE")) id_like = value;
+    }
+    if (iconForId(id)) |icon| return icon;
+    var likes = std.mem.tokenizeScalar(u8, id_like, ' ');
+    while (likes.next()) |like| {
+        if (iconForId(like)) |icon| return icon;
+    }
+    return distro_fallback;
+}
+
+fn iconForId(id: []const u8) ?[]const u8 {
+    for (distro_icons) |d| {
+        if (std.mem.eql(u8, d.id, id)) return d.icon;
     }
     return null;
 }

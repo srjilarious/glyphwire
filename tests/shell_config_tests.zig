@@ -689,3 +689,54 @@ pub fn configKeysKillJobTest(_: std.Io, alloc: std.mem.Allocator) !void {
         try testz.expectTrue(res.config.keys.killJobChord().?.mods.super);
     }
 }
+
+// ─── bundled defaults (defaults.lua) ───────────────────────────────────
+
+/// With no config at all: the bundled ls aliases, open actions and the
+/// two-row segmented prompt led by the distro logo.
+pub fn defaultsApplyWithEmptyConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var res = try config.loadWithDefaults(alloc, "");
+    defer res.deinit();
+    try testz.expectEqual(res.err, null);
+
+    const c = &res.config;
+    try testz.expectEqualStr("ls", c.aliases.items[0].name);
+    try testz.expectEqualStr("gw-ls -S", c.aliases.items[0].value);
+    try testz.expectEqual(c.open_actions.items.len, 3);
+    try testz.expectEqual(c.prompt.lines.?, 2);
+    try testz.expectEqualStr("{icon:distro}", c.prompt.left_segments.?[0].text);
+    try testz.expectEqual(c.prompt.command_vars.?.len, 3);
+}
+
+/// A user's own alias of the same name comes later, so it wins when the
+/// shell applies them in order.
+pub fn userAliasOverridesDefaultTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var res = try config.loadWithDefaults(alloc, "alias('ls', 'ls --color')");
+    defer res.deinit();
+    const items = res.config.aliases.items;
+    try testz.expectEqualStr("ls", items[items.len - 1].name);
+    try testz.expectEqualStr("ls --color", items[items.len - 1].value);
+}
+
+/// Any look key in the user's prompt{} drops the whole default look, so
+/// the default segments and two rows don't land on a plain prompt.
+pub fn userPromptLookReplacesDefaultLookTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var res = try config.loadWithDefaults(alloc, "prompt{ left = '{cwd} $ ' }");
+    defer res.deinit();
+    const p = res.config.prompt;
+    try testz.expectEqualStr("{cwd} $ ", p.left.?);
+    try testz.expectTrue(p.left_segments == null);
+    try testz.expectTrue(p.lines == null);
+    try testz.expectTrue(p.command_vars == null);
+}
+
+/// A behaviour or tuning key alone keeps the default look.
+pub fn userPromptBehaviourKeepsDefaultLookTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var res = try config.loadWithDefaults(alloc, "prompt{ autosuggest = false, time_format = '%H:%M:%S' }");
+    defer res.deinit();
+    const p = res.config.prompt;
+    try testz.expectEqual(p.autosuggest.?, false);
+    try testz.expectEqualStr("%H:%M:%S", p.time_format.?);
+    try testz.expectEqual(p.lines.?, 2);
+    try testz.expectTrue(p.left_segments != null);
+}

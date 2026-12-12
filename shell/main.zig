@@ -866,6 +866,7 @@ fn preparePrompt(prompt: *Prompt, io: std.Io, alloc: std.mem.Allocator, environ_
     // For `{host}` in a configured prompt template -- resolved once, it
     // doesn't change over a session.
     prompt.resolveHostname();
+    prompt.resolveDistroIcon();
     prompt.resolveIconMetrics();
 
     // Startup config + persistent history, both under
@@ -1735,6 +1736,9 @@ pub const Prompt = struct {
     /// until then, or if it couldn't be determined.
     host: []const u8 = "",
     host_buf: [64]u8 = undefined,
+    /// The bundled icon `{icon:distro}` draws, resolved once by
+    /// `resolveDistroIcon`. A static string.
+    distro_icon: []const u8 = prompt_template.distro_fallback,
 
     /// Input-line box for the repaint model. `line_start_row`/`_col` (above)
     /// are its top-left; `input_max_col` is the exclusive right edge the
@@ -1911,6 +1915,21 @@ pub const Prompt = struct {
         if (trimmed.len == 0 or trimmed.len > self.host_buf.len) return;
         @memcpy(self.host_buf[0..trimmed.len], trimmed);
         self.host = self.host_buf[0..trimmed.len];
+    }
+
+    /// Fills `distro_icon` from `/etc/os-release` (see
+    /// `prompt_template.distroIcon`). Best effort: an unreadable file
+    /// keeps the tux fallback. Called once at startup. A remote shell
+    /// reads the remote box's file, so its prompt shows that distro.
+    pub fn resolveDistroIcon(self: *Prompt) void {
+        // `/usr/lib/os-release` is where the os-release spec says to look
+        // when `/etc` has none.
+        for ([_][]const u8{ "/etc/os-release", "/usr/lib/os-release" }) |path| {
+            const bytes = std.Io.Dir.cwd().readFileAlloc(self.client.io, path, self.client.alloc, .limited(16 * 1024)) catch continue;
+            defer self.client.alloc.free(bytes);
+            self.distro_icon = prompt_template.distroIcon(bytes);
+            return;
+        }
     }
 
     /// The `ssh` destination this shell was reached through, or empty when
@@ -3053,19 +3072,24 @@ pub const Prompt = struct {
         return config.conf.readIn(self.client.alloc, self.client.io, config_dir);
     }
 
-    /// Reads `shell.conf.lua` and runs it through the persistent
-    /// `script_engine` (so a `function` it defines survives as a
-    /// builtin), then applies what it declared. A missing file, an
-    /// unreadable one, or no engine at all is fine -- the shell starts
-    /// with its defaults.
+    /// Runs the bundled defaults, then reads `shell.conf.lua` and runs it
+    /// through the persistent `script_engine` (so a `function` it
+    /// defines survives as a builtin), then applies what both declared.
+    /// A missing file or an unreadable one is fine -- the shell starts
+    /// with the defaults alone. No engine at all leaves the plain
+    /// built-in prompt.
     pub fn loadStartupConfig(self: *Prompt, config_dir: []const u8) !void {
         const alloc = self.client.alloc;
 
         const eng = self.script_engine orelse return;
+        eng.runDefaults();
 
         const source = self.readConfSource(config_dir) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.FileNotFound, error.ReadFailed => return,
+            error.FileNotFound, error.ReadFailed => {
+                eng.cfg.applyDefaultLook();
+                return self.applyConfig(eng);
+            },
         };
         defer alloc.free(source);
 

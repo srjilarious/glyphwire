@@ -31,11 +31,15 @@ const RectPx = geometry.RectPx;
 /// Which way the focused pane's glow fades from the line.
 pub const Glow = enum { none, outward, inward };
 
-pub const line_px_default: f32 = 1;
+pub const line_px_default: f32 = 2;
 pub const line_px_min: f32 = 1;
 pub const line_px_max: f32 = 8;
 
-pub const glow_px_default: f32 = 6;
+/// About how thick a box-drawing divider glyph's stroke is, for a glow
+/// drawn against glyph dividers rather than lines.
+pub const glyph_stroke_px: f32 = 1;
+
+pub const glow_px_default: f32 = 9;
 pub const glow_px_min: f32 = 1;
 pub const glow_px_max: f32 = 128;
 

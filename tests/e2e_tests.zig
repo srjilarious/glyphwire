@@ -15,13 +15,23 @@ const wire = glyphwire.wire;
 /// write its typed commands into the developer's actual history file and
 /// could pick up a stray real `shell.conf.lua`. `GLYPHWIRE_NO_HISTORY`
 /// disables history entirely; `GLYPHWIRE_CONFIG_DIR` points `shell.conf.lua`
-/// lookup at a throwaway path that won't exist.
+/// lookup at a throwaway directory whose only config is `sandbox_conf`.
 fn sandboxShellConfig(env: *std.process.Environ.Map, alloc: std.mem.Allocator) !void {
     try env.put("GLYPHWIRE_NO_HISTORY", "1");
     const cfg_dir = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-e2e-cfg-{d}", .{std.Thread.getCurrentId()});
     defer alloc.free(cfg_dir);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    try std.Io.Dir.cwd().createDirPath(io, cfg_dir);
+    var dir = try std.Io.Dir.cwd().openDir(io, cfg_dir, .{});
+    defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = "shell.conf.lua", .data = sandbox_conf });
     try env.put("GLYPHWIRE_CONFIG_DIR", cfg_dir);
 }
+
+/// The sandboxed shell's config: the plain one-row prompt these tests
+/// read the screen against, in place of the bundled two-row default
+/// (`shell/defaults.lua`), which would put the input on row 1.
+const sandbox_conf = "prompt{ left = \"{cwd_full} > \" }\n";
 
 /// `std.process.spawn` only reports whether the *fork* itself succeeded --
 /// a missing or misnamed executable then fails in the forked child at

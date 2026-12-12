@@ -478,3 +478,26 @@ pub fn ellipsizeMiddleCutsOnCodepointsTest(_: std.Io, _: std.mem.Allocator) !voi
     try testz.expectEqualStr(cut, "/hom…/dir");
     try testz.expectEqualStr(pt.ellipsizeMiddle("ääääää", 5, &buf), "ää…ää");
 }
+
+// ─── {icon:distro} ────────────────────────────────────────────────────
+
+pub fn distroIconTokenDrawsDataDistroIconTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var r = try pt.render(alloc, "{icon:distro}", .{ .distro_icon = "distro/fedora" });
+    defer r.deinit();
+    try testz.expectEqualStr("distro/fedora", r.ops[0].icon);
+
+    var d = try pt.render(alloc, "{icon:distro}", .{});
+    defer d.deinit();
+    try testz.expectEqualStr(pt.distro_fallback, d.ops[0].icon);
+}
+
+pub fn distroIconReadsOsReleaseTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqualStr("distro/arch", pt.distroIcon("NAME=\"Arch Linux\"\nID=arch\n"));
+    // Quoted values, and ID_LIKE when the ID has no logo of its own.
+    try testz.expectEqualStr("distro/ubuntu", pt.distroIcon("ID=\"linuxmint\"\nID_LIKE=\"ubuntu debian\"\n"));
+    try testz.expectEqualStr("distro/arch", pt.distroIcon("ID=manjaro\nID_LIKE=arch\n"));
+    try testz.expectEqualStr("distro/redhat", pt.distroIcon("ID=\"rhel\"\n"));
+    try testz.expectEqualStr("distro/raspberrypi", pt.distroIcon("ID=raspbian\nID_LIKE=debian\n"));
+    try testz.expectEqualStr(pt.distro_fallback, pt.distroIcon("ID=void\n"));
+    try testz.expectEqualStr(pt.distro_fallback, pt.distroIcon(""));
+}
