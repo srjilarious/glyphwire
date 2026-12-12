@@ -550,6 +550,47 @@ pub fn configIgnoresAnUnknownAiProviderTest(_: std.Io, alloc: std.mem.Allocator)
     try testz.expectTrue(result.config.ai_provider == .openai);
 }
 
+pub fn configReadsLearnSettingsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var defaults = rconfig.load(alloc, "config = {}");
+    defer defaults.deinit(alloc);
+    // The log is on, study mode off, no baseline: nothing shows until asked.
+    try testz.expectTrue(defaults.config.learn);
+    try testz.expectFalse(defaults.config.study_mode);
+    try testz.expectTrue(defaults.config.learn_level == .none);
+
+    var result = rconfig.load(alloc,
+        \\config = {
+        \\  learn_dir = "/sync/learn",
+        \\  learn_device = "laptop",
+        \\  learn_level = "N3",
+        \\  study_mode = true,
+        \\}
+    );
+    defer result.deinit(alloc);
+    const c = result.config;
+    try testz.expectEqualStr(c.learn_dir, "/sync/learn");
+    try testz.expectEqualStr(c.learn_device, "laptop");
+    try testz.expectTrue(c.learn_level == .n3);
+    try testz.expectTrue(c.study_mode);
+
+    var bad = rconfig.load(alloc, "config = { learn_level = \"n9\" }");
+    defer bad.deinit(alloc);
+    try testz.expectTrue(bad.config.learn_level == .none);
+}
+
+pub fn studyLogDirDefaultsUnderTheConfigDirectoryTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const study = @import("read_support").study;
+    var conf: rconfig.ReadConfig = .{};
+    const d = (try study.logDir(alloc, &conf, "/home/x/.config/glyphwire")).?;
+    defer alloc.free(d);
+    try testz.expectEqualStr(d, "/home/x/.config/glyphwire/learn");
+    try testz.expectTrue((try study.logDir(alloc, &conf, null)) == null);
+    conf.learn_dir = "/sync/learn";
+    const e = (try study.logDir(alloc, &conf, null)).?;
+    defer alloc.free(e);
+    try testz.expectEqualStr(e, "/sync/learn");
+}
+
 pub fn directionParsesAndRoundTripsThroughItsNameTest(_: std.Io, _: std.mem.Allocator) !void {
     // state.zig stores the name, so the pair has to be inverse.
     try testz.expectTrue(rconfig.Direction.parse(rconfig.Direction.rtl.name()).? == .rtl);

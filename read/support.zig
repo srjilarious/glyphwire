@@ -27,6 +27,9 @@ pub const ai = @import("ai.zig");
 pub const ai_cache = gw_yomi.ai_cache;
 pub const anki = @import("anki.zig");
 pub const crop = gw_yomi.crop;
+pub const learn = gw_yomi.learn;
+pub const quiz = gw_yomi.quiz;
+pub const study = @import("study.zig");
 pub const ui = @import("ui.zig");
 
 pub const Archive = archive.Archive;

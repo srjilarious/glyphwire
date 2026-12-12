@@ -22,6 +22,7 @@ const anki = @import("anki.zig");
 const mokuro = @import("mokuro.zig");
 const actions = @import("actions.zig");
 const themeconf = @import("themeconf");
+const learn = @import("gw_yomi").learn;
 
 pub const conf_name = "read.conf.lua";
 const conf: luaconf.Conf = .{ .prog = "gw-read", .name = conf_name };
@@ -222,6 +223,27 @@ pub const ReadConfig = struct {
     anki_image_max_height: usize = 800,
     anki_image_quality: usize = 85,
 
+    /// The learner log behind study mode (gw-yomi's `learn`): every
+    /// lookup, known/unknown mark, quiz answer and Anki card is appended
+    /// to `events-<learn_device>.jsonl` in `learn_dir`. On by default --
+    /// it is a local file and nothing leaves the machine -- so there is a
+    /// history to learn from by the time study mode is first turned on.
+    learn: bool = true,
+    /// Where the log lives. Empty means `learn/` in glyphwire's config
+    /// directory. Point it at a folder Syncthing (or anything like it)
+    /// keeps in sync to share one history between machines: each one
+    /// only writes its own file, so they never conflict.
+    learn_dir: []const u8 = "",
+    /// This machine's name in the log. Empty means the hostname.
+    learn_device: []const u8 = "",
+    /// The JLPT-style baseline: words at least as common as the level's
+    /// frequency rank count as known until you look them up. `"none"`
+    /// (the default) or `"n5"` .. `"n1"`. Needs a `rank`
+    /// `frequency_dictionary`.
+    learn_level: learn.Level = .none,
+    /// Start every book in study mode (`L` toggles it at runtime).
+    study_mode: bool = false,
+
     /// `keys`: per-mode tables of chord -> action name (see
     /// `actions.zig`), validated, applied over the defaults by
     /// `actions.Keymaps.apply`. Owned; freed by `deinit`.
@@ -385,6 +407,14 @@ const Apply = struct {
         if (conf.boolean(lua, "ai_include_book_info")) |v| cfg.ai_include_book_info = v;
         if (conf.boolean(lua, "ai_confirm_before_send")) |v| cfg.ai_confirm_before_send = v;
         if (conf.boolean(lua, "ai_cache")) |v| cfg.ai_cache = v;
+
+        if (conf.boolean(lua, "learn")) |v| cfg.learn = v;
+        if (conf.string(lua, "learn_dir")) |v| cfg.learn_dir = self.own(v, "");
+        if (conf.string(lua, "learn_device")) |v| cfg.learn_device = self.own(v, "");
+        if (conf.string(lua, "learn_level")) |v| {
+            if (learn.Level.parse(v)) |l| cfg.learn_level = l else conf.warn("`learn_level` = '{s}' is not 'none' or 'n5'..'n1'; ignored", .{v});
+        }
+        if (conf.boolean(lua, "study_mode")) |v| cfg.study_mode = v;
 
         if (conf.boolean(lua, "anki_cards")) |v| cfg.anki_cards = v;
         if (conf.string(lua, "anki_url")) |v| cfg.anki_url = self.own(v, cfg.anki_url);

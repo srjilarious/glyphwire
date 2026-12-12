@@ -8,7 +8,7 @@ it shows a speech bubble's text you can click word by word for a
 dictionary entry, asks an AI to translate a bubble, and makes Anki cards
 from what you look up.
 
-This page covers `gw-read` 0.11.0.
+This page covers `gw-read` 0.12.0.
 
 ![gw-read with a word highlighted in a speech bubble and its dictionary entry](../images/gw-read.png)
 
@@ -21,6 +21,7 @@ This page covers `gw-read` 0.11.0.
 | `gw-read -m fit-width book.cbz` | Start in another sizing mode |
 | `gw-read -d ltr book.cbz` | Western page order (the default is manga order, right to left) |
 | `gw-read --list book.cbz` | Print the pages found and exit |
+| `gw-read --learn-stats` | Print the words and grammar giving you the most trouble (see [Study mode](#study-mode)) |
 
 gw-read remembers each book's page, sizing mode and direction in
 `read.state.json` in the config directory. salacommander opens comic
@@ -64,6 +65,43 @@ text bubble is and what it says.
 - **`c`** makes an Anki card from what is showing: pick a crop of the page
   for context (drag to move, drag an edge to resize, Enter to keep it,
   Escape for no image), check the preview, and Enter sends it.
+
+## Study mode
+
+Study mode is for working a bubble out yourself before the answer shows,
+and it keeps track of where you struggle.
+
+- **`L`** turns it on or off. In study mode the dialog underlines words
+  you don't know yet with a squiggle, and words you have needed help with
+  with a dotted line.
+- **`a`** asks the AI for a multiple-choice question instead of a
+  translation: four readings of the bubble, one right. Each wrong one
+  comes from one specific misreading (a confused word, a misparsed
+  conjugation). Pick with **`1`**-**`4`** and every choice then says why
+  it is right or what it gets wrong. **`a`** again gives the usual
+  translation.
+- **`K`** / **`U`** mark the word in the dictionary panel as known or not
+  known.
+
+Every lookup, mark, quiz answer and Anki card goes into a learner log,
+whether study mode is on or not. A wrong quiz pick counts against the
+word or grammar point it misread. `gw-read --learn-stats` prints the
+items giving you the most trouble.
+
+The log is one file per machine (`events-<hostname>.jsonl`) in
+`learn_dir`. Point `learn_dir` at a synced folder and several machines
+share one history without conflicts, because each writes only its own
+file. `learn_level` gives a starting point before you have a history:
+words at least as common as the level's frequency rank count as known
+until you look one up.
+
+```lua
+config = {
+    learn_level = "n4",          -- "none", "n5" .. "n1"; needs a rank frequency list
+    learn_dir = "~/Sync/learn",  -- default: learn/ in the config directory
+    study_mode = false,          -- open books in study mode
+}
+```
 
 ## read.conf.lua
 
@@ -123,7 +161,8 @@ which note field gets the term, reading, sentence, meaning, AI answer,
 cropped image or audio. The default fields match jidoujisho's note type.
 
 **Keys** are rebindable by action name, per mode (`page` for reading,
-`card` while making a card, `confirm` and `busy` for the AI panel):
+`card` while making a card, `confirm` and `busy` for the AI panel, `quiz`
+for a study question):
 
 ```lua
 config = {

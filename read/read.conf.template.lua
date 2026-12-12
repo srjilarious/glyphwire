@@ -323,6 +323,39 @@
 --     anki_image_max_height = 800,
 --     anki_image_quality = 85,
 --
+--     ---- Study mode ------------------------------------------------
+--
+--     -- A learner log: every lookup, K/U mark ("I know this" / "I
+--     -- don't"), quiz answer and Anki card is a line in
+--     -- events-<learn_device>.jsonl in learn_dir. It is what study mode
+--     -- underlines from and what `gw-read --learn-stats` reads. Local
+--     -- only; on so there is a history by the time you want one.
+--     learn = true,
+--
+--     -- Where the log goes. Empty: learn/ in this directory. Point it at
+--     -- a synced folder (Syncthing and the like) to share one history
+--     -- between machines; each writes only its own file, so they never
+--     -- conflict.
+--     learn_dir = "",
+--
+--     -- This machine's name in the log. Empty: the hostname.
+--     learn_device = "",
+--
+--     -- Your rough level, as a starting point: words at least as common
+--     -- as the level's frequency rank count as known until you look one
+--     -- up. "none" or "n5".."n1". Needs a frequency_dictionary with
+--     -- frequency_order = "rank".
+--     learn_level = "none",
+--
+--     -- Open books in study mode (L toggles it). In study mode the
+--     -- dialog underlines words you don't know yet (a squiggle) and ones
+--     -- you have needed help with (dotted), and `a` asks the AI for a
+--     -- four-way multiple-choice question about the bubble before it
+--     -- translates: 1-4 picks, and each answer says why it is right or
+--     -- what it misreads. `a` again then gives the usual translation.
+--     -- Uses the ai_* settings above.
+--     study_mode = false,
+--
 --     -- Rebinds keys by action name, per mode, over the built-in
 --     -- bindings (list only what you change). `false` takes a key away.
 --     --
@@ -331,6 +364,8 @@
 --     --   confirm  the AI panel asking before its first send; keys it
 --     --            doesn't bind fall through to `page`
 --     --   busy     an AI request in flight; falls through to `page`
+--     --   quiz     a study question waiting for its answer; falls
+--     --            through to `page`
 --     --
 --     -- Chords are "mod+mod+key", case-insensitive: ctrl, alt, shift,
 --     -- super; keys are glyphwire key names (up, page_down, F5, a, one)
@@ -350,13 +385,15 @@
 --     --   naturalSize 1, zoomIn + / =, zoomOut -, flipDirection d,
 --     --   nextBlock tab, prevBlock shift+tab, toggleHints o,
 --     --   cycleLayout v, peek z (hold), toggleDialogHidden \,
---     --   cycleDictScale s, cycleOcrScale shift+s, startCard c, startAi a
+--     --   cycleDictScale s, cycleOcrScale shift+s, startCard c, startAi a,
+--     --   toggleStudy shift+l, markKnown shift+k, markUnknown shift+u
 --     -- card: accept enter, cancel escape, recrop r, nudgeLeft left / h,
 --     --   nudgeRight right / l, nudgeUp up / k, nudgeDown down / j,
 --     --   cropGrow + / =, cropShrink -, scrollPanelDown page_down,
 --     --   scrollPanelUp page_up
 --     -- confirm: accept enter / a, cancel escape
 --     -- busy: cancel escape
+--     -- quiz: choose1 1, choose2 2, choose3 3, choose4 4, cancel escape
 --     keys = {
 --         -- page = { ["n"] = "nextPage", ["p"] = "prevPage" },
 --     },

@@ -66,6 +66,12 @@ pub fn main(init: std.process.Init) !void {
                 .description = "Print the pages found and exit, without opening a window",
                 .maxNumParams = 0,
             },
+            .{
+                .longName = "learn-stats",
+                .description = "Print the words and grammar giving you the most trouble, from the study-mode learner log, and exit",
+                .maxNumParams = 0,
+                .skipsPositionalChecks = true,
+            },
             .{ .longName = "help", .shortName = "h", .description = "Print this help and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
             .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
         },
@@ -81,8 +87,6 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    const path = args.positional(0).?;
-
     // The config first: everything below reads defaults out of it.
     var conf = conf: {
         const dir = glyphwire.configDirPath(alloc, init.environ_map) catch break :conf read.ReadConfig{};
@@ -93,6 +97,15 @@ pub fn main(init: std.process.Init) !void {
     // the AI settings). `Ui` holds a by-value copy that only reads them,
     // so this one deinit is the only free.
     defer conf.deinit(alloc);
+
+    if (args.hasOption("learn-stats")) {
+        const config_dir: ?[]u8 = glyphwire.configDirPath(alloc, init.environ_map) catch null;
+        defer if (config_dir) |d| alloc.free(d);
+        return learnStats(alloc, io, &conf, config_dir);
+    }
+
+    const path = args.positional(0) orelse
+        cli.fail(io, "gw-read: no book given (try --help)\n", .{});
 
     const book = read.archive.open(alloc, io, path) catch |err|
         cli.fail(io, "gw-read: {s}: {s}\n", .{ path, describe(err) });
@@ -204,6 +217,43 @@ pub fn main(init: std.process.Init) !void {
 /// without a window in front of you -- and "lines up" is the part that
 /// actually goes wrong, since a sidecar dropped in beside the wrong
 /// volume opens perfectly and then never shows a word.
+/// `--learn-stats`: the learner log folded into a model, and the items
+/// giving the most trouble printed worst first -- the same log study mode
+/// reads, from every device that writes into `learn_dir`.
+fn learnStats(alloc: std.mem.Allocator, io: std.Io, conf: *const read.ReadConfig, config_dir: ?[]const u8) !void {
+    var buf: [4096]u8 = undefined;
+    var w = std.Io.File.stdout().writer(io, &buf);
+    const out = &w.interface;
+    defer out.flush() catch {};
+
+    const dir = (try read.study.logDir(alloc, conf, config_dir)) orelse
+        cli.fail(io, "gw-read: no learn_dir and no config directory to keep the log in\n", .{});
+    defer alloc.free(dir);
+    var model = try read.study.loadModel(alloc, io, dir, conf.learn_level);
+    defer model.deinit();
+
+    try out.print("{s}: {d} events, {d} items, level {s}\n", .{ dir, model.events, model.items.count(), conf.learn_level.label() });
+    const weak = try model.weakest(alloc, 40);
+    defer alloc.free(weak);
+    if (weak.len == 0) {
+        try out.writeAll("nothing giving trouble yet\n");
+        return;
+    }
+    try out.writeAll("\n  score  looked up  wrong  right  card  item\n");
+    for (weak) |item| {
+        const s = item.state;
+        try out.print("  {d:>5}  {d:>9}  {d:>5}  {d:>5}  {s:>4}  {s}\n", .{
+            // `weakest` only returns items with trouble above zero.
+            @as(u64, @intCast(s.trouble())),
+            s.lookups,
+            s.wrong,
+            s.correct,
+            if (s.cards > 0) "yes" else "",
+            item.key,
+        });
+    }
+}
+
 fn list(alloc: std.mem.Allocator, io: std.Io, book: *read.Archive, want_ocr: bool) !void {
     var buf: [4096]u8 = undefined;
     var w = std.Io.File.stdout().writer(io, &buf);

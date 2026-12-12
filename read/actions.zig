@@ -82,6 +82,21 @@ pub const Action = enum {
     cycleOcrScale,
     startCard,
     startAi,
+    /// Study mode on/off: unfamiliar words underlined, and the AI key
+    /// asks a multiple-choice question before it translates.
+    toggleStudy,
+    /// The lookup panel's word: "I know this" / "I don't", into the
+    /// learner log.
+    markKnown,
+    markUnknown,
+
+    // ── study quiz ───────────────────────────────────────────────────
+
+    /// Picks a choice of the open quiz.
+    choose1,
+    choose2,
+    choose3,
+    choose4,
 
     // ── card / AI panel ──────────────────────────────────────────────
 
@@ -107,8 +122,9 @@ pub const Default = keybind.Default(Action);
 
 /// `page` is the reader itself; `card` is an Anki card in progress (crop,
 /// preview, sending); `confirm` is the AI panel asking before its first
-/// send; `busy` is an AI request in flight.
-pub const Scope = enum { page, card, confirm, busy };
+/// send; `busy` is an AI request in flight; `quiz` is a study question
+/// waiting for its answer.
+pub const Scope = enum { page, card, confirm, busy, quiz };
 
 /// A card takes every key: a page turn under it would pull the page out
 /// from beneath the crop. The AI states take what they bind and pass the
@@ -116,7 +132,7 @@ pub const Scope = enum { page, card, confirm, busy };
 fn parentScope(scope: Scope) ?Scope {
     return switch (scope) {
         .page, .card => null,
-        .confirm, .busy => .page,
+        .confirm, .busy, .quiz => .page,
     };
 }
 
@@ -166,6 +182,9 @@ pub const page_defaults = [_]Default{
     .{ .chord = "shift+s", .action = .cycleOcrScale },
     .{ .chord = "c", .action = .startCard },
     .{ .chord = "a", .action = .startAi },
+    .{ .chord = "shift+l", .action = .toggleStudy },
+    .{ .chord = "shift+k", .action = .markKnown },
+    .{ .chord = "shift+u", .action = .markUnknown },
 };
 
 pub const card_defaults = [_]Default{
@@ -200,9 +219,18 @@ pub const busy_defaults = [_]Default{
     .{ .chord = "escape", .action = .cancel },
 };
 
+pub const quiz_defaults = [_]Default{
+    .{ .chord = "1", .action = .choose1 },
+    .{ .chord = "2", .action = .choose2 },
+    .{ .chord = "3", .action = .choose3 },
+    .{ .chord = "4", .action = .choose4 },
+    .{ .chord = "escape", .action = .cancel },
+};
+
 pub const defaults: Keymaps.Defaults = .init(.{
     .page = &page_defaults,
     .card = &card_defaults,
     .confirm = &confirm_defaults,
     .busy = &busy_defaults,
+    .quiz = &quiz_defaults,
 });

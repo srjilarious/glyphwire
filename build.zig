@@ -145,7 +145,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-read",
-        .version = "0.11.0",
+        .version = "0.12.0",
         .root = "read/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "zargunaught", "read_support", "applib" },
         .lua = true,

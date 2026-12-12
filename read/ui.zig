@@ -57,6 +57,9 @@ const ai_cache = @import("gw_yomi").ai_cache;
 const anki = @import("anki.zig");
 const crop = @import("gw_yomi").crop;
 const state_mod = @import("state.zig");
+const study_mod = @import("study.zig");
+const learn = @import("gw_yomi").learn;
+const quiz_mod = @import("gw_yomi").quiz;
 const zoom = @import("glyphwire").zoom;
 
 const Direction = config_mod.Direction;
@@ -83,6 +86,14 @@ const fg_dialog = role(.dialog_fg);
 /// The panel's drawn border. Dimmer than its text so the frame reads as
 /// chrome rather than competing with the Japanese inside it.
 const fg_dialog_border = role(.popup_border);
+/// Study mode's underlines: a word the learner model has never seen you
+/// handle, and one you have needed help with. The text keeps its colour;
+/// only the line under it says which.
+const ul_unknown = role(.diag_warning);
+const ul_learning = role(.diag_info);
+/// A quiz answer, once picked: right and wrong.
+const fg_right = role(.success);
+const fg_wrong = role(.diag_error);
 /// The lookup panel's term/reading line -- the same highlight as the
 /// current OCR block's outline, so the two feel like one interaction.
 const fg_lookup_term = role(.match);
@@ -248,7 +259,15 @@ const AiPanel = struct {
         answer: []u8,
         /// Owned: why there is no answer.
         failure: []u8,
+        /// Study mode's question (`kind == .quiz`), parsed and shuffled.
+        /// `picked` is null until a choice is made; after that the panel
+        /// shows every choice's verdict and why.
+        quiz: struct { q: quiz_mod.Quiz, picked: ?usize = null },
     },
+    /// A translation, or study mode's guess-first question about the
+    /// bubble (gw-yomi's `quiz`). Same request path and cache either way;
+    /// only the prompt and what is done with the answer differ.
+    kind: enum { translate, quiz } = .translate,
     /// Owned. Kept for the send after a confirm, and for the cache write
     /// when the answer arrives.
     prompt: ai.Prompt,
@@ -438,6 +457,14 @@ pub const Ui = struct {
     /// from the environment map.
     ai_api_key: ?[]const u8 = null,
 
+    /// The learner log and model (study.zig), when `learn` is on. Every
+    /// lookup, mark, quiz answer and card is recorded here whether study
+    /// mode is on or not, so the history is there when it is wanted.
+    study: ?study_mod.Study = null,
+    /// Study mode (`L`): unfamiliar words in the dialog are underlined and
+    /// `a` asks a multiple-choice question before it translates.
+    studying: bool = false,
+
     /// The Anki card in progress, if any. See `Card`. While it is set it
     /// owns the keyboard (`handleCardKey`) and the left button.
     card: ?Card = null,
@@ -570,6 +597,7 @@ pub const Ui = struct {
             .mode = start.mode,
             .direction = start.direction,
             .ocr_layout = start.layout,
+            .studying = conf.study_mode,
         };
 
         // After `self.*` is populated: the load reads `self.conf` and
@@ -578,6 +606,12 @@ pub const Ui = struct {
         // opens exactly as it did before this feature existed.
         if (conf.ocr) self.loadOcr();
         self.loadDict();
+        // Same best-effort policy: an unreadable log leaves study mode
+        // without a history, not the book unopened.
+        self.study = study_mod.Study.open(alloc, client.io, &self.conf, start.config_dir) catch |err| blk: {
+            std.log.warn("gw-read: couldn't open the learner log ({t}); study mode has no history", .{err});
+            break :blk null;
+        };
 
         return self;
     }
@@ -740,6 +774,7 @@ pub const Ui = struct {
         if (self.ai_cache) |*cch| cch.close();
         if (self.dict) |*d| d.deinit();
         if (self.freq) |*f| f.deinit();
+        if (self.study) |*s| s.deinit();
         // A quit mid-build: abandon it rather than let it finish
         // unobserved -- there is no reader left to hand the result to.
         if (self.dict_build) |*b| b.deinit();
@@ -1538,10 +1573,15 @@ pub const Ui = struct {
         // (`max_cols` + `pad`, in display columns, so CJK can't overrun
         // the border). A scaled row's extra rows below carry only their
         // border cells: the glyph's own fill already paints the rest.
+        // Study mode underlines the bubble's unfamiliar words; the spans
+        // live only until the batch is sent.
+        var span_arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer span_arena.deinit();
+        const toks = self.studyTokens();
         for (shape.lines, 0..) |line, i| {
             const row = 1 + i * pitch;
             try chromeAt(&b, self.dialog_layer, row, 0, box_v_pad, fg_dialog_border, bg_dialog);
-            try b.writeText(line, .{
+            const opts: glyphwire.Client.TextOpts = .{
                 .layer = self.dialog_layer,
                 .row = row,
                 .col = 2,
@@ -1550,7 +1590,12 @@ pub const Ui = struct {
                 .scale = self.ocr_scale,
                 .max_cols = inner,
                 .pad = true,
-            });
+            };
+            if (toks.len > 0) {
+                try b.writeSpans(try self.studySpans(span_arena.allocator(), toks, o.text.joined, line), opts);
+            } else {
+                try b.writeText(line, opts);
+            }
             try chromeAt(&b, self.dialog_layer, row, inner + 2, pad_box_v, fg_dialog_border, bg_dialog);
             for (1..pitch) |k| {
                 try chromeAt(&b, self.dialog_layer, row + k, 0, box_v_pad, fg_dialog_border, bg_dialog);
@@ -1596,14 +1641,19 @@ pub const Ui = struct {
             try chromeAt(&b, self.dialog_layer, row, inner + 2, pad_box_v, fg_dialog_border, bg_dialog);
         }
 
+        // Study mode colours the unfamiliar words' characters -- an
+        // underline means nothing down a column.
+        const toks = self.studyTokens();
         // One write per character: each sits on its own row.
         for (cols, 0..) |column, k| {
             const x = shape.text_left + (cols.len - 1 - k) * col_cells;
+            const base = mokuro.rowOffset(o.text.joined, column);
             var i: usize = 0;
             var slot: usize = 0;
             while (i < column.len) : (slot += 1) {
                 const end = mokuro.charEnd(column, i);
                 const ch = column[i..end];
+                const fg = self.studyColorAt(toks, base + i) orelse fg_dialog;
                 i = end;
                 const cp = std.unicode.utf8Decode(ch) catch 0xFFFD;
                 const form = mokuro.verticalForm(cp);
@@ -1614,7 +1664,7 @@ pub const Ui = struct {
                     .layer = self.dialog_layer,
                     .row = 1 + slot * pitch,
                     .col = x + nudge,
-                    .fg = fg_dialog,
+                    .fg = fg,
                     .bg = bg_dialog,
                     .scale = self.ocr_scale,
                     .copy_text = if (form != null) ch else null,
@@ -1623,6 +1673,152 @@ pub const Ui = struct {
         }
 
         try self.finishDialog(&b, o, shape, h_line);
+    }
+
+    // -- study mode -------------------------------------------------------
+
+    /// The open bubble's words, when study mode is on and there is a
+    /// dictionary to scan with; empty otherwise. Scanned once per bubble
+    /// (`Study.tokens`), so redraws cost nothing.
+    fn studyTokens(self: *Ui) []const learn.Token {
+        if (!self.studying) return &.{};
+        const s = if (self.study) |*st| st else return &.{};
+        const d = &(self.dict orelse return &.{});
+        const o = &(self.ocr orelse return &.{});
+        if (o.text.joined.len == 0) return &.{};
+        return s.tokens(d, if (self.freq) |*f| f else null, o.text.joined);
+    }
+
+    /// The colour study mode marks byte `at` of the bubble's text with:
+    /// an unfamiliar word's, a shaky one's, or null for a known word or
+    /// anything that isn't a word.
+    fn studyColorAt(self: *const Ui, toks: []const learn.Token, at: usize) ?glyphwire.Color {
+        const s = if (self.study) |*st| st else return null;
+        for (toks) |t| {
+            if (at < t.start) return null;
+            if (at >= t.start + t.len) continue;
+            return switch (s.status(t)) {
+                .unknown => ul_unknown,
+                .learning => ul_learning,
+                .known => null,
+            };
+        }
+        return null;
+    }
+
+    /// `line` (a row of the dialog, a slice of `joined`) cut into spans,
+    /// with the words that aren't known underlined: a squiggle under one
+    /// never handled, a dotted line under one that has needed help.
+    fn studySpans(
+        self: *const Ui,
+        a: std.mem.Allocator,
+        toks: []const learn.Token,
+        joined: []const u8,
+        line: []const u8,
+    ) ![]const glyphwire.Client.Span {
+        // Only called with tokens, which only come from a `Study`.
+        const s = &self.study.?;
+        const base = mokuro.rowOffset(joined, line);
+        var spans: std.ArrayList(glyphwire.Client.Span) = .empty;
+        var at: usize = 0;
+        for (toks) |t| {
+            const status = s.status(t);
+            if (status == .known) continue;
+            const from = @max(t.start, base);
+            const to = @min(t.start + t.len, base + line.len);
+            if (from >= to) continue;
+            if (from - base > at) try spans.append(a, .{ .text = line[at .. from - base] });
+            try spans.append(a, .{
+                .text = line[from - base .. to - base],
+                .underline = if (status == .unknown) .curly else .dotted,
+                .underline_color = if (status == .unknown) ul_unknown else ul_learning,
+            });
+            at = to - base;
+        }
+        if (at < line.len) try spans.append(a, .{ .text = line[at..] });
+        return spans.items;
+    }
+
+    /// The learner-log event for something that happened in the open
+    /// bubble: `ev` with the book, page, block and bubble text filled in.
+    fn bubbleEvent(self: *const Ui, ev: learn.Event) learn.Event {
+        var e = ev;
+        e.book = ai.bookTitle(self.book.path);
+        e.page = @intCast(self.page + 1);
+        if (self.ocr) |o| {
+            if (o.at) |at| if (at < o.order.items.len) {
+                e.block = @intCast(o.order.items[at]);
+            };
+            if (o.text.joined.len > 0) e.text = o.text.joined;
+        }
+        return e;
+    }
+
+    /// `L`: study mode on or off. The dialog redraws with (or without)
+    /// its underlines.
+    fn toggleStudy(self: *Ui) void {
+        self.studying = !self.studying;
+        self.dialog_dirty = true;
+        self.status_dirty = true;
+        if (self.studying and self.study == null) {
+            self.setMessage("study mode on, but the learner log is off (learn = false)", .{}) catch {};
+        } else if (self.studying and self.dict == null) {
+            self.setMessage("study mode on -- set a dictionary to see unfamiliar words", .{}) catch {};
+        } else {
+            self.setMessage("study mode {s}", .{if (self.studying) "on" else "off"}) catch {};
+        }
+    }
+
+    /// `K` / `U`: the lookup panel's word is known / not known.
+    fn markLookup(self: *Ui, known: bool) void {
+        const s = if (self.study) |*st| st else {
+            self.setMessage("the learner log is off (learn = false)", .{}) catch {};
+            self.status_dirty = true;
+            return;
+        };
+        const lk = self.lookup orelse {
+            self.setMessage("look a word up first, then mark it", .{}) catch {};
+            self.status_dirty = true;
+            return;
+        };
+        const term = lk.current().entry.term;
+        const key = learn.vocabKey(self.alloc, term) catch return;
+        defer self.alloc.free(key);
+        s.record(self.bubbleEvent(.{ .id = "", .ts = 0, .device = "", .kind = .mark, .item = key, .known = known }));
+        self.setMessage("{s} marked {s}", .{ term, if (known) "known" else "not known" }) catch {};
+        self.status_dirty = true;
+        self.dialog_dirty = true;
+    }
+
+    /// A dictionary lookup just landed: the reader needed help with the
+    /// best hit's word and the conjugation that reached it.
+    fn recordLookup(self: *Ui, match: *const dict_mod.Match) void {
+        const s = if (self.study) |*st| st else return;
+        const hit = match.hits[match.groups[0].primary];
+        const key = learn.vocabKey(self.alloc, hit.entry.term) catch return;
+        defer self.alloc.free(key);
+        const grammar = learn.reasonKeys(self.alloc, hit.reason) catch return;
+        defer learn.freeKeys(self.alloc, grammar);
+        s.record(self.bubbleEvent(.{ .id = "", .ts = 0, .device = "", .kind = .lookup, .item = key, .grammar = grammar }));
+        if (self.studying) self.dialog_dirty = true;
+    }
+
+    /// `1`..`4` on an open quiz: records the answer and reveals every
+    /// choice's verdict.
+    fn chooseQuiz(self: *Ui, choice: usize) void {
+        const panel = &(self.ai orelse return);
+        const qv = switch (panel.phase) {
+            .quiz => |*q| q,
+            else => return,
+        };
+        if (qv.picked != null or choice >= qv.q.choices.len) return;
+        qv.picked = choice;
+        self.side_dirty = true;
+        if (self.study) |*s| {
+            var tag_buf: [1][]const u8 = undefined;
+            s.record(self.bubbleEvent(quiz_mod.answerEvent(&qv.q, choice, &tag_buf)));
+            self.dialog_dirty = true;
+        }
     }
 
     /// The bottom border (with the AI tag), the fade, and the reveal --
@@ -1986,9 +2182,36 @@ pub const Ui = struct {
                 try lines.append(a, .{ .text = "AI lookup failed", .fg = fg_warn });
                 try appendWrapped(a, &lines, msg, inner_max, fg_dialog);
             },
+            .quiz => |qv| try appendQuiz(a, &lines, qv.q, qv.picked, inner_max),
         }
 
         try self.drawSidePanel(lines.items, inner_max, null);
+    }
+
+    /// The study quiz: the numbered choices, and once one is picked, a
+    /// verdict on each with the model's reason, so a wrong guess shows
+    /// what it misread as well as what was right.
+    fn appendQuiz(a: std.mem.Allocator, lines: *std.ArrayList(PanelLine), q: quiz_mod.Quiz, picked: ?usize, width: usize) !void {
+        const title = if (picked) |p|
+            (if (q.choices[p].correct) "Right!" else "Not quite.")
+        else
+            "What does this bubble say?";
+        const title_fg = if (picked) |p| (if (q.choices[p].correct) fg_right else fg_wrong) else fg_lookup_term;
+        try lines.append(a, .{ .text = title, .fg = title_fg });
+        try lines.append(a, .{ .text = "" });
+        for (q.choices, 0..) |c, i| {
+            const mark: []const u8 = if (picked == null) "" else if (c.correct) "✓ " else if (picked.? == i) "✗ " else "  ";
+            const fg = if (picked == null) fg_dialog else if (c.correct) fg_right else if (picked.? == i) fg_wrong else fg_dim;
+            const line = try std.fmt.allocPrint(a, "{d}  {s}{s}", .{ i + 1, mark, c.text });
+            try appendWrapped(a, lines, line, width, fg);
+            if (picked != null and c.why.len > 0) {
+                const why = try std.fmt.allocPrint(a, "     {s}", .{c.why});
+                try appendWrapped(a, lines, why, width, fg_dim);
+            }
+        }
+        try lines.append(a, .{ .text = "" });
+        const keys = if (picked == null) "1-4  pick        Esc  close" else "a  full translation";
+        try lines.append(a, .{ .text = keys, .fg = fg_dim });
     }
 
     /// Wraps `text` paragraph by paragraph -- `mokuro.wrap` knows nothing
@@ -2236,7 +2459,8 @@ pub const Ui = struct {
             };
             break :blk std.fmt.bufPrint(&ocr_buf, "  ocr {d}/{d}{s}", .{ at, n, layout }) catch "  ocr";
         } else "";
-        const right = std.fmt.bufPrint(&buf, "{s}  {s} {d:.0}%  ? help ", .{
+        const right = std.fmt.bufPrint(&buf, "{s}{s}  {s} {d:.0}%  ? help ", .{
+            if (self.studying) "  study" else "",
             ocr_label,
             self.mode.label(),
             self.layout.scale * 100,
@@ -2289,6 +2513,12 @@ pub const Ui = struct {
         "  c                    Anki card from the lookup / AI",
         "  page_up / page_down  scroll a long lookup / answer",
         "  escape               close the dialog",
+        "",
+        "  study mode",
+        "  L                    on / off: underline new words",
+        "  a                    quiz first, then a again for AI",
+        "  1 - 4                pick a quiz answer",
+        "  K / U                mark the looked-up word known / not",
         "",
         "  ? toggle this   q quit",
     };
@@ -2500,6 +2730,7 @@ pub const Ui = struct {
         if (self.ai) |panel| switch (panel.phase) {
             .confirm => return .confirm,
             .sending => return .busy,
+            .quiz => |q| if (q.picked == null) return .quiz,
             else => {},
         };
         return .page;
@@ -2563,6 +2794,13 @@ pub const Ui = struct {
             .cycleOcrScale => self.cycleOcrScale(),
             .startCard => self.startCard(),
             .startAi => self.startAi(),
+            .toggleStudy => self.toggleStudy(),
+            .markKnown => self.markLookup(true),
+            .markUnknown => self.markLookup(false),
+            .choose1 => self.chooseQuiz(0),
+            .choose2 => self.chooseQuiz(1),
+            .choose3 => self.chooseQuiz(2),
+            .choose4 => self.chooseQuiz(3),
 
             .accept, .cancel, .recrop, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown, .cropGrow, .cropShrink, .scrollPanelDown, .scrollPanelUp => switch (scope) {
                 .card => try self.performCard(action),
@@ -2572,6 +2810,7 @@ pub const Ui = struct {
                     try self.setMessage("AI request cancelled", .{});
                     self.status_dirty = true;
                 },
+                .quiz => if (action == .cancel) self.clearAi(),
                 .page => {},
             },
         }
@@ -3067,6 +3306,7 @@ pub const Ui = struct {
         // (and cancels a request still out).
         self.clearAi();
         self.lookup = .{ .match = match, .source_start = source_start };
+        self.recordLookup(&self.lookup.?.match);
         self.side_dirty = true;
         self.side_reset_scroll = true;
         self.highlightLookup();
@@ -3196,13 +3436,27 @@ pub const Ui = struct {
         // One request at a time; `a` again while it's out is a no-op
         // rather than a second bill.
         if (self.aiSending()) return;
-        self.openAi(o) catch |err| {
+        // Study mode guesses first: the question, and only once it is
+        // answered does `a` again fetch the translation.
+        const kind: @FieldType(AiPanel, "kind") = if (self.studying and !self.quizAnswered()) .quiz else .translate;
+        self.openAi(o, kind) catch |err| {
             self.setMessage("AI lookup failed ({t})", .{err}) catch {};
             self.status_dirty = true;
         };
     }
 
-    fn openAi(self: *Ui, o: *Ocr) !void {
+    /// Whether the side panel holds an answered quiz about the open bubble.
+    fn quizAnswered(self: *const Ui) bool {
+        const panel = self.ai orelse return false;
+        const o = self.ocr orelse return false;
+        const q = switch (panel.phase) {
+            .quiz => |q| q,
+            else => return false,
+        };
+        return q.picked != null and panel.page == self.page + 1 and o.at != null and panel.block == o.at.?;
+    }
+
+    fn openAi(self: *Ui, o: *Ocr, kind: @FieldType(AiPanel, "kind")) !void {
         const alloc = self.alloc;
         const at = o.at orelse return;
         if (o.current() == null) return;
@@ -3215,13 +3469,14 @@ pub const Ui = struct {
         } else "");
         errdefer alloc.free(highlight);
 
-        const prompt = try self.buildAiPrompt(o, highlight);
+        const prompt = if (kind == .quiz) try self.buildQuizPrompt(o) else try self.buildAiPrompt(o, highlight);
         errdefer prompt.deinit(alloc);
 
         self.clearLookup();
         self.clearAi();
         self.ai = .{
             .phase = .confirm,
+            .kind = kind,
             .prompt = prompt,
             .key = ai_cache.key(self.conf.ai_provider, self.conf.aiModel(), prompt),
             .page = self.page + 1,
@@ -3233,7 +3488,10 @@ pub const Ui = struct {
         const panel = &self.ai.?;
 
         if (self.cacheGet(panel.key)) |text| {
-            panel.phase = .{ .answer = text };
+            if (kind == .quiz) {
+                defer alloc.free(text);
+                self.takeQuizAnswer(panel, text);
+            } else panel.phase = .{ .answer = text };
             return;
         }
         if (self.conf.ai_provider.needsKey() and self.ai_api_key == null) {
@@ -3281,6 +3539,61 @@ pub const Ui = struct {
             .title = if (self.conf.ai_include_book_info) ai.bookTitle(self.book.path) else null,
             .page = if (self.conf.ai_include_book_info) self.page + 1 else null,
         });
+    }
+
+    /// Study mode's question about the open bubble (gw-yomi's `quiz`):
+    /// the bubble, its neighbours when `ai_include_neighbor_dialog` asks
+    /// for them, the `learn_level`, and the words the learner model says
+    /// are new or shaky, so the wrong answers are built around those.
+    /// Never the book's name: the question doesn't need it.
+    fn buildQuizPrompt(self: *Ui, o: *Ocr) !ai.Prompt {
+        const alloc = self.alloc;
+        const page = o.page orelse return error.NoOcrPage;
+        const at = o.at orelse return error.NoOcrBlock;
+        const block = o.current() orelse return error.NoOcrBlock;
+
+        const dialog = try mokuro.joinLines(alloc, block.lines);
+        defer alloc.free(dialog);
+        var previous: ?[]u8 = null;
+        defer if (previous) |p| alloc.free(p);
+        var next: ?[]u8 = null;
+        defer if (next) |n| alloc.free(n);
+        if (self.conf.ai_include_neighbor_dialog) {
+            if (at > 0) previous = try mokuro.joinLines(alloc, page.blocks[o.order.items[at - 1]].lines);
+            if (at + 1 < o.order.items.len) next = try mokuro.joinLines(alloc, page.blocks[o.order.items[at + 1]].lines);
+        }
+
+        // As written in the bubble, which is what the model can find.
+        var unfamiliar: std.ArrayList([]const u8) = .empty;
+        defer unfamiliar.deinit(alloc);
+        const toks = self.studyTokens();
+        if (self.study) |*s| for (toks) |t| {
+            if (s.status(t) == .known) continue;
+            if (t.start + t.len > o.text.joined.len) continue;
+            try unfamiliar.append(alloc, o.text.joined[t.start..][0..t.len]);
+        };
+
+        return quiz_mod.buildPrompt(alloc, .{
+            .dialog = dialog,
+            .previous = previous,
+            .next = next,
+            .level = self.conf.learn_level,
+            .unfamiliar = unfamiliar.items,
+        });
+    }
+
+    /// A quiz answer's text (fresh or cached) into the panel: parsed and
+    /// shuffled, or a failure saying the model didn't keep to the format.
+    fn takeQuizAnswer(self: *Ui, panel: *AiPanel, text: []const u8) void {
+        var q = quiz_mod.parse(self.alloc, text) catch |err| {
+            const msg = std.fmt.allocPrint(self.alloc, "couldn't read the quiz ({t}). The model said:\n\n{s}", .{ err, text[0..@min(text.len, 600)] }) catch return;
+            panel.phase = .{ .failure = msg };
+            return;
+        };
+        var seed: [8]u8 = undefined;
+        self.client.io.random(&seed);
+        q.shuffle(std.mem.readInt(u64, &seed, .little));
+        panel.phase = .{ .quiz = .{ .q = q } };
     }
 
     /// Enter on the confirmation: send, and don't ask again this session.
@@ -3352,9 +3665,17 @@ pub const Ui = struct {
             .failure => |msg| panel.phase = .{ .failure = msg },
             .text => |raw| {
                 defer self.alloc.free(raw);
+                if (panel.kind == .quiz) {
+                    // Cached raw, and only once it parses: a reply that
+                    // broke the format should be asked for again, not
+                    // served from the cache forever.
+                    self.takeQuizAnswer(panel, raw);
+                    if (panel.phase == .quiz) self.cachePut(panel, raw);
+                    return;
+                }
                 const text = ai.plainText(self.alloc, raw) catch return self.failAi("out of memory");
                 panel.phase = .{ .answer = text };
-                self.cachePut(panel);
+                self.cachePut(panel, text);
             },
         }
     }
@@ -3371,6 +3692,7 @@ pub const Ui = struct {
                 s.job.destroy();
             },
             .answer, .failure => |text| self.alloc.free(text),
+            .quiz => |*q| q.q.deinit(),
             .confirm => {},
         }
         panel.prompt.deinit(self.alloc);
@@ -3403,11 +3725,7 @@ pub const Ui = struct {
         return cch.get(self.alloc, key) catch null;
     }
 
-    fn cachePut(self: *Ui, panel: *const AiPanel) void {
-        const text = switch (panel.phase) {
-            .answer => |t| t,
-            else => return,
-        };
+    fn cachePut(self: *Ui, panel: *const AiPanel, text: []const u8) void {
         const cch = self.aiCache() orelse return;
         cch.put(panel.key, text, .{
             .title = ai.bookTitle(self.book.path),
@@ -3942,6 +4260,14 @@ pub const Ui = struct {
             .added => |added| {
                 defer if (added.sync_failure) |f| self.alloc.free(f);
                 const deck = self.conf.anki_deck;
+                // The learner log's marker that this word is in Anki now
+                // -- it sits alongside the deck, it doesn't replace it.
+                if (self.study) |*s| if (cd.note.kind == .word) {
+                    if (learn.vocabKey(self.alloc, cd.note.term)) |key| {
+                        defer self.alloc.free(key);
+                        s.record(self.bubbleEvent(.{ .id = "", .ts = 0, .device = "", .kind = .card, .item = key }));
+                    } else |_| {}
+                };
                 self.clearCard();
                 if (added.sync_failure) |f| {
                     self.cardMessage("added to {s}, but the AnkiWeb sync failed: {s}", .{ deck, f });
