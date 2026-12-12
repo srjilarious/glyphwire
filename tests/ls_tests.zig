@@ -496,6 +496,77 @@ pub fn gitParseInsideReportedDirectoryTest(_: std.Io, alloc: std.mem.Allocator) 
     try testz.expectEqual(same.get("anything"), .untracked);
 }
 
+/// Deletions, NUL-separated: unstaged (`rm`), staged (`git rm`), a
+/// whole directory gone, a directory with one file gone and the rest
+/// still there, a deleted dotfile, and a file `git rm --cached` dropped
+/// but left on disk.
+const porcelain_deleted =
+    "1 .D N... 100644 100644 000000 aaaa aaaa gone.txt\x00" ++
+    "1 D. N... 100644 000000 000000 aaaa 0000 staged-gone.txt\x00" ++
+    "1 .D N... 100644 100644 000000 aaaa aaaa olddir/a.txt\x00" ++
+    "1 D. N... 100644 000000 000000 aaaa 0000 olddir/b.txt\x00" ++
+    "1 .D N... 100644 100644 000000 aaaa aaaa partial/c.txt\x00" ++
+    "1 .D N... 100644 100644 000000 aaaa aaaa .hidden\x00" ++
+    "1 D. N... 100644 000000 000000 aaaa 0000 kept.txt\x00" ++
+    "? kept.txt\x00";
+
+fn diskEntry(name: []const u8) lsentries.FileEntry {
+    return .{ .name = name, .kind = .file, .link_target = null, .abs_path = "" };
+}
+
+
+/// A deleted name keeps its deleted state for listing it; one that's on
+/// disk after all reads as a change (a directory with a file gone from
+/// it is modified, a `git rm --cached` file staged). Unstaged beats
+/// staged on a directory with both inside.
+pub fn gitParseDeletedStatesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.parse(alloc, porcelain_deleted, "");
+    defer m.deinit(alloc);
+    try testz.expectEqual(m.deletedState("gone.txt"), .deleted);
+    try testz.expectEqual(m.deletedState("staged-gone.txt"), .deleted_staged);
+    try testz.expectEqual(m.deletedState("olddir"), .deleted);
+    try testz.expectEqual(m.get("partial"), .modified);
+    try testz.expectEqual(m.get("kept.txt"), .staged);
+    try testz.expectEqualStr(gitstatus.State.deleted.mark().?, "✗");
+    try testz.expectEqualStr(gitstatus.State.deleted_staged.mark().?, "✗");
+}
+
+/// `deletedEntries` lists what git says is deleted and the disk lacks:
+/// files and whole directories, dotfiles only when asked, never a name
+/// the listing already has.
+pub fn gitDeletedEntriesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.parse(alloc, porcelain_deleted, "");
+    defer m.deinit(alloc);
+    const on_disk = [_]lsentries.FileEntry{ diskEntry("partial"), diskEntry("kept.txt") };
+
+    const gone = try m.deletedEntries(alloc, &on_disk, "/repo", false);
+    defer lsentries.freeEntries(alloc, gone);
+    lsentries.sortEntries(gone);
+    try testz.expectEqual(gone.len, 3);
+    try testz.expectEqualStr(gone[0].name, "gone.txt");
+    try testz.expectEqual(gone[0].kind, .file);
+    try testz.expectTrue(gone[0].deleted);
+    try testz.expectEqualStr(gone[0].abs_path, "/repo/gone.txt");
+    try testz.expectEqualStr(gone[1].name, "olddir");
+    try testz.expectEqual(gone[1].kind, .directory);
+    try testz.expectEqualStr(gone[2].name, "staged-gone.txt");
+
+    const with_hidden = try m.deletedEntries(alloc, &on_disk, "/repo", true);
+    defer lsentries.freeEntries(alloc, with_hidden);
+    try testz.expectEqual(with_hidden.len, 4);
+}
+
+/// A deleted entry's metadata says `deleted`, so gw-shell's Enter opens
+/// nothing by default, and keeps the path to copy.
+pub fn deletedEntryMetadataTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var e = diskEntry("gone.txt");
+    e.abs_path = "/repo/gone.txt";
+    e.deleted = true;
+    const json = try lsentries.entryMetadataJson(alloc, e, null);
+    defer alloc.free(json);
+    try testz.expectEqualStr(json, "{\"kind\":\"deleted\",\"path\":\"/repo/gone.txt\",\"was\":\"file\"}");
+}
+
 pub fn gitParseSkipsMalformedRecordsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var m = try gitstatus.parse(alloc, "# branch.oid abc\x001 .M\x00?\x00zz\x00? ok.txt\x00", "");
     defer m.deinit(alloc);

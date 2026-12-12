@@ -395,6 +395,27 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
     };
 }
 
+/// What an action needs from the files under the cursor, so entries git
+/// reports deleted (`FileEntry.deleted`, on no disk) can be refused in
+/// the bar instead of failing somewhere less clear.
+pub const Target = enum {
+    /// Nothing, or something other than the listed entries.
+    none,
+    /// The cursor's entry alone.
+    cursor,
+    /// The marked entries, or else the cursor's (`Pane.selection`).
+    selection,
+};
+
+pub fn target(action: Action) Target {
+    return switch (action) {
+        .openSystem, .rename, .sudoRename, .edit, .sudoEdit => .cursor,
+        .copy, .move, .sudoCopy, .sudoMove, .trash, .delete, .sudoDelete => .selection,
+        .chmod, .chown, .sudoChmod, .sudoChown, .copyFiles, .cutFiles => .selection,
+        else => .none,
+    };
+}
+
 /// Whether `action` runs through sudo, so the bar and the F1 menu can
 /// say so.
 pub fn isRoot(action: Action) bool {

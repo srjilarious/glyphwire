@@ -50,6 +50,11 @@ pub const FileEntry = struct {
     /// target or a failed stat.
     uid: u32 = 0,
     gid: u32 = 0,
+    /// Not on disk: a tracked file or directory git reports deleted,
+    /// listed so its path can still be copied (`gitstatus.Marks
+    /// .deletedEntries`). Drawn struck through; nothing that needs the
+    /// file acts on it.
+    deleted: bool = false,
 };
 
 /// Follows a symlink (already known to be one, `name` relative to `dir`)
@@ -350,7 +355,17 @@ pub fn entryKindName(kind: EntryKind) []const u8 {
 /// the flags the listing was drawn with, so the shell can list the
 /// directory the same way once it's picked (`on{ chdir = { carry_args } }`).
 /// Null leaves the key out.
+///
+/// A `deleted` entry (on no disk, only in git) tags `"deleted"` with
+/// `was` saying what it was: nothing opens it by default, but its path
+/// can be copied, and an `open_actions` entry keyed `deleted` (a `git
+/// restore {sel}`, say) can act on it.
 pub fn entryMetadataJson(alloc: std.mem.Allocator, entry: FileEntry, list_args: ?[]const []const u8) ![]u8 {
+    if (entry.deleted) return std.json.Stringify.valueAlloc(alloc, .{
+        .kind = "deleted",
+        .path = entry.abs_path,
+        .was = entryKindName(entry.kind),
+    }, .{});
     const effective_kind = entry.link_target_kind orelse entry.kind;
     const kind = entryKindName(effective_kind);
     const symlink = entry.kind == .sym_link;

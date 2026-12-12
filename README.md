@@ -108,7 +108,7 @@ what its config file can change.
 | **`salacommander`** | 0.22.0 | Two-pane file manager: icons, tabs, sudo operations, trash, permission editing, drag and drop within and out of the window. |
 | **`gwmd`** | 0.16.0 | Markdown reader: scaled headings, GFM tables as native tables, inline images, links, selection that copies paragraphs whole, find with fuzzy matching. |
 | **`gw-read`** | 0.15.1 | Comic and manga reader: zoom and pan, Mokuro OCR overlays, dictionary lookup, AI bubble translation, Anki mining, study-mode quizzes. |
-| **`gw-ls`** | 0.11.1 | `ls` as an icon grid, or a long listing in a table that stays sortable after it exits. |
+| **`gw-ls`** | 0.12.0 | `ls` as an icon grid, or a long listing in a table that stays sortable after it exits. |
 | **`gw-grep`** | 0.10.1 | ripgrep hits as a collapsible, highlighted outline in the scrollback. |
 | **`gw-hist`** | 0.9.0 | Fuzzy history and frecent-directory search for `gw-shell`. |
 | **`gw-view`** | 0.12.0 | Image viewer, inline or interactive. |

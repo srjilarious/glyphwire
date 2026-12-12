@@ -57,6 +57,12 @@ updates them. `git_status = false` turns them off, the palette's
 `git_mark_position` lines them up in a column (the default) or puts
 each right after its name.
 
+Tracked files that were deleted, and folders that are gone entirely,
+stay in the listing, struck through with ✗ (yellow when the deletion
+isn't staged, green after `git rm`). Ctrl+Shift+C copies their full
+paths. Nothing else acts on them: copy, move, rename, edit and the rest
+skip them, and the bar says why.
+
 ## Moving around
 
 | Key | Action |

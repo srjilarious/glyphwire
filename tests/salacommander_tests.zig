@@ -3344,6 +3344,11 @@ pub fn gitNameLayoutTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectTrue(gitmarks.nameLayout(&buf, "build", .ignored, .column, 4, 20).mark == null);
 }
 
+/// `view`'s state for an entry on disk called `name`.
+fn gitStateOf(view: gitmarks.View, name: []const u8) gitmarks.State {
+    return view.stateOf(.{ .name = name, .kind = .file, .link_target = null, .abs_path = "" });
+}
+
 /// Runs git in `dir` with output discarded. False when git can't be run
 /// or fails, so a test can skip on a machine without it.
 fn runGit(io: std.Io, dir: []const u8, args: []const []const u8) bool {
@@ -3398,23 +3403,124 @@ pub fn gitMarksFollowTheRepositoryTest(_: std.Io, alloc: std.mem.Allocator) !voi
     defer g.deinit();
     const shown: [2]gitmarks.Shown = .{ .{ .path = s.path, .reads = 1 }, .{ .path = s.path, .reads = 1 } };
     try settleGit(io, &g, shown);
-    try testz.expectEqual(g.view(0).stateOf("a.txt"), .modified);
-    try testz.expectEqual(g.view(0).stateOf("b.txt"), .untracked);
-    try testz.expectEqual(g.view(0).stateOf("build"), .ignored);
-    try testz.expectEqual(g.view(0).stateOf(".gitignore"), .none);
+    try testz.expectEqual(gitStateOf(g.view(0), "a.txt"), .modified);
+    try testz.expectEqual(gitStateOf(g.view(0), "b.txt"), .untracked);
+    try testz.expectEqual(gitStateOf(g.view(0), "build"), .ignored);
+    try testz.expectEqual(gitStateOf(g.view(0), ".gitignore"), .none);
     try testz.expectTrue(std.mem.endsWith(u8, g.watchDir(0), ".git"));
 
     try testz.expectTrue(runGit(io, s.path, &.{ "add", "a.txt" }));
     g.markStale(0);
     try settleGit(io, &g, shown);
-    try testz.expectEqual(g.view(0).stateOf("a.txt"), .staged);
+    try testz.expectEqual(gitStateOf(g.view(0), "a.txt"), .staged);
     // Side 1 wasn't told, and its listing wasn't read again.
-    try testz.expectEqual(g.view(1).stateOf("a.txt"), .modified);
+    try testz.expectEqual(gitStateOf(g.view(1), "a.txt"), .modified);
 
     g.setEnabled(false);
-    try testz.expectEqual(g.view(0).stateOf("a.txt"), .none);
+    try testz.expectEqual(gitStateOf(g.view(0), "a.txt"), .none);
     try testz.expectEqualStr(g.watchDir(0), "");
     g.setEnabled(true);
     try settleGit(io, &g, shown);
-    try testz.expectEqual(g.view(1).stateOf("a.txt"), .staged);
+    try testz.expectEqual(gitStateOf(g.view(1), "a.txt"), .staged);
+}
+
+/// One deleted file entry for `Pane.setDeleted`, owned by `alloc`.
+fn deletedEntry(alloc: std.mem.Allocator, dir: []const u8, name: []const u8) !sala.pane.FileEntry {
+    return .{
+        .name = try alloc.dupe(u8, name),
+        .kind = .file,
+        .link_target = null,
+        .abs_path = try std.fs.path.join(alloc, &.{ dir, name }),
+        .deleted = true,
+    };
+}
+
+/// Deleted entries join the listing in name order with the cursor and
+/// marks staying where they were; a re-read keeps them; operations leave
+/// them out while copying paths takes them; Enter says what they are.
+pub fn paneDeletedEntriesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try Scratch.init(io, alloc, "deleted");
+    defer s.deinit();
+    try s.file("a.txt", "");
+    try s.file("c.txt", "");
+
+    var p = try Pane.init(alloc, io, s.path, .{});
+    defer p.deinit();
+    p.setCursor(p.rowOf("c.txt").?);
+    p.toggleMark(p.rowOf("a.txt").?);
+    const reads = p.reads;
+
+    const gone = try alloc.alloc(sala.pane.FileEntry, 1);
+    gone[0] = try deletedEntry(alloc, s.path, "b.txt");
+    try p.setDeleted(gone);
+    try testz.expectEqual(p.reads, reads); // not a read: git mustn't run again
+    try testz.expectEqualStr(rowName(&p, 2), "b.txt");
+    try testz.expectEqualStr(p.current().?.name, "c.txt");
+    try testz.expectTrue(p.isMarked(p.rowOf("a.txt").?));
+
+    // A re-read keeps the deleted entry while the disk still lacks it.
+    try p.reload();
+    try testz.expectTrue(p.entryAt(p.rowOf("b.txt").?).?.deleted);
+
+    // Marked deleted and real: operations get the real one, paths both.
+    p.toggleMark(p.rowOf("b.txt").?);
+    const sel = try p.selection(alloc);
+    defer alloc.free(sel);
+    try testz.expectEqual(sel.len, 1);
+    const paths = try p.pathSelection(alloc);
+    defer alloc.free(paths);
+    try testz.expectEqual(paths.len, 2);
+    try testz.expectFalse(p.selectionAllDeleted());
+
+    // Only the deleted one marked: nothing to operate on.
+    p.toggleMark(p.rowOf("a.txt").?);
+    try testz.expectTrue(p.selectionAllDeleted());
+    try testz.expectTrue(p.firstSelected() == null);
+
+    p.unmarkAll();
+    p.setCursor(p.rowOf("b.txt").?);
+    const r = try p.enter();
+    try testz.expectEqualStr(r.deleted, "b.txt");
+
+    // Git's next answer has none: it goes.
+    try p.setDeleted(try alloc.alloc(sala.pane.FileEntry, 0));
+    try testz.expectTrue(p.rowOf("b.txt") == null);
+    try testz.expectEqual(p.entries.len, 2);
+}
+
+/// In a real repository a removed file and a `git rm`ed one come back
+/// from git as deleted entries, and toggling marks off drops them.
+pub fn gitMarksListDeletedFilesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var s = try Scratch.init(io, alloc, "gitdeleted");
+    defer s.deinit();
+    if (!runGit(io, s.path, &.{ "init", "-q" })) return; // no git here
+    try s.file("keep.txt", "k\n");
+    try s.file("rm.txt", "r\n");
+    try s.file("gitrm.txt", "g\n");
+    try testz.expectTrue(runGit(io, s.path, &.{ "add", "." }));
+    try testz.expectTrue(runGit(io, s.path, &.{ "commit", "-q", "-m", "first" }));
+    try s.dir.deleteFile(io, "rm.txt");
+    try testz.expectTrue(runGit(io, s.path, &.{ "rm", "-q", "gitrm.txt" }));
+
+    var p = try Pane.init(alloc, io, s.path, .{});
+    defer p.deinit();
+    var g: gitmarks.GitMarks = .init(alloc, io, true, .column, 5000);
+    defer g.deinit();
+    const shown: [2]gitmarks.Shown = .{ .{ .path = p.path, .reads = p.reads }, .{ .path = p.path, .reads = p.reads } };
+    try settleGit(io, &g, shown);
+    try p.setDeleted(try g.deletedEntries(0, p.entries, p.show_hidden));
+
+    const rm = p.entryAt(p.rowOf("rm.txt").?).?;
+    try testz.expectTrue(rm.deleted);
+    try testz.expectEqual(g.view(0).stateOf(rm.*), .deleted);
+    const gitrm = p.entryAt(p.rowOf("gitrm.txt").?).?;
+    try testz.expectEqual(g.view(0).stateOf(gitrm.*), .deleted_staged);
+    try testz.expectFalse(p.entryAt(p.rowOf("keep.txt").?).?.deleted);
+
+    g.setEnabled(false);
+    try p.setDeleted(try g.deletedEntries(0, p.entries, p.show_hidden));
+    try testz.expectTrue(p.rowOf("rm.txt") == null);
 }

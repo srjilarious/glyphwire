@@ -188,7 +188,7 @@ pub fn setRowColors(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row
 fn rowNameLayout(buf: []u8, p: *const Pane, row: usize, cols: Columns, git: gitmarks.View) gitmarks.NameLayout {
     const entry = p.entryAt(row);
     const name = if (entry) |e| e.name else "..";
-    const state = if (entry) |e| git.stateOf(e.name) else .none;
+    const state = if (entry) |e| git.stateOf(e.*) else .none;
     return gitmarks.nameLayout(buf, name, state, git.position, cols.name_col, cols.name_w);
 }
 
@@ -232,7 +232,7 @@ pub fn rowFg(p: *const Pane, row: usize, active_pane: bool, git: gitmarks.View) 
     }
     if (p.isMarked(row)) return .{ .name = style.fg_marked, .detail = style.fg_marked, .mark = style.fg_marked };
     const entry = p.entryAt(row) orelse return .{ .name = style.fg_dir, .detail = style.fg_detail, .mark = style.fg_dir };
-    const state = git.stateOf(entry.name);
+    const state = git.stateOf(entry.*);
     const name = if (state == .ignored)
         (if (entry.kind == .directory) style.fg_ignored_dir else style.fg_ignored)
     else
@@ -255,19 +255,23 @@ pub fn writeRow(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row: us
 
     var nbuf: [std.Io.Dir.max_path_bytes + 8]u8 = undefined;
     const layout = rowNameLayout(&nbuf, p, row, cols, git);
-    try b.writeText(layout.text, .{ .layer = layer, .row = y, .col = cols.name_col, .fg = fg, .bg = bg });
+    // A deleted entry (git knows it, the disk doesn't) is struck through.
+    const deleted = if (entry) |e| e.deleted else false;
+    try b.writeText(layout.text, .{ .layer = layer, .row = y, .col = cols.name_col, .fg = fg, .bg = bg, .strikethrough = deleted });
     if (layout.mark) |m| try b.writeText(m, .{ .layer = layer, .row = y, .col = layout.mark_col, .fg = colors.mark, .bg = bg });
 
     if (cols.size_col) |c| {
         var sbuf: [24]u8 = undefined;
         const size_text = if (entry) |e| blk: {
+            if (e.deleted) break :blk "";
             if ((e.link_target_kind orelse e.kind) == .directory) break :blk "   <DIR>";
             break :blk lsfmt.formatSize(&sbuf, e.size, false);
         } else "    <UP>";
         try b.writeText(size_text, .{ .layer = layer, .row = y, .col = c, .fg = detail_fg, .bg = bg });
     }
     if (cols.date_col) |c| {
-        if (entry) |e| {
+        if (entry != null and !entry.?.deleted) {
+            const e = entry.?;
             var tbuf: [20]u8 = undefined;
             try b.writeText(lsfmt.formatTimestamp(&tbuf, e.mtime_sec), .{ .layer = layer, .row = y, .col = c, .fg = detail_fg, .bg = bg });
         }
@@ -275,7 +279,8 @@ pub fn writeRow(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row: us
 
     // Large view: permissions and owner under the name.
     if (rh > 1) {
-        if (entry) |e| {
+        if (entry != null and !entry.?.deleted) {
+            const e = entry.?;
             var perm_buf: [10]u8 = undefined;
             var owner_buf: [160]u8 = undefined;
             var line_buf: [200]u8 = undefined;

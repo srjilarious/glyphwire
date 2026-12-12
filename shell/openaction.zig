@@ -4,7 +4,8 @@
 //! Deciding what command runs when an `ls` entry is activated -- the
 //! policy glyphwire-ls deliberately leaves out of its metadata blob.
 //!
-//! An entry carries a `kind` ("file" / "directory" / "symlink" / "other")
+//! An entry carries a `kind` ("file" / "directory" / "symlink" / "other",
+//! or "deleted" for one git reports deleted, which no default opens)
 //! and, for regular files only, a real `mimetype`. `shell.conf.lua`'s
 //! `open_actions{}` table (parsed by `shell/config.zig`) maps a lookup
 //! key to a command template; those entries are checked ahead of the

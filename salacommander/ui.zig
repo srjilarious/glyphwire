@@ -117,6 +117,11 @@ const trash_mod = @import("applib").trash;
 const Finder = finder_mod.Finder;
 
 const Pane = pane_mod.Pane;
+
+/// What the bar says can be done with an entry git reports deleted.
+/// Ctrl+Shift+C is the host's copy shortcut, which falls through to
+/// `copySelectionPaths` (no keymap entry to look up).
+const copy_path_hint = "Ctrl+Shift+C copies the path";
 const FileEntry = pane_mod.FileEntry;
 pub const Action = actions.Action;
 const Dialog = dialog_mod.Dialog;
@@ -879,6 +884,7 @@ pub const Ui = struct {
     pub fn perform(self: *Ui, action: Action) !void {
         const i = self.active;
         const p = &self.panes[i];
+        if (self.refuseDeleted(p, actions.target(action))) return;
         switch (action) {
             .cursorUp => p.moveCursor(-1),
             .cursorDown => p.moveCursor(1),
@@ -985,7 +991,7 @@ pub const Ui = struct {
             .viewLarge => p.view = .large,
             .toggleView => p.view = if (p.view == .small) .large else .small,
             .toggleHidden => p.setShowHidden(!p.show_hidden) catch |err| self.setMessage("reread failed: {t}", .{err}),
-            .toggleGitStatus => self.toggleGitStatus(),
+            .toggleGitStatus => try self.toggleGitStatus(),
             .refresh => try self.reloadBoth(),
             .operations => try self.toggleOps(),
             .quit => try self.requestQuit(),
@@ -1237,6 +1243,7 @@ pub const Ui = struct {
         };
         switch (result) {
             .none, .changed_dir => {},
+            .deleted => |name| self.setMessage("{s} is deleted (git); {s}", .{ name, copy_path_hint }),
             // `enter` borrows the path from the pane's listing, and
             // opening reloads it -- copy before anything can free it.
             .file => |path| {
@@ -1251,6 +1258,26 @@ pub const Ui = struct {
                 try self.openFile(owned);
             },
         }
+    }
+
+    /// Says in the bar why an action does nothing when what it would act
+    /// on (`actions.target`) is entries git reports deleted. True when it
+    /// refused. A selection mixing deleted and real entries goes ahead:
+    /// `Pane.selection` leaves the deleted ones out.
+    fn refuseDeleted(self: *Ui, p: *const Pane, target: actions.Target) bool {
+        switch (target) {
+            .none => return false,
+            .cursor => {
+                const e = p.current() orelse return false;
+                if (!e.deleted) return false;
+                self.setMessage("{s} is deleted (git); {s}", .{ e.name, copy_path_hint });
+            },
+            .selection => {
+                if (!p.selectionAllDeleted()) return false;
+                self.setMessage("only deleted entries (git) selected; {s}", .{copy_path_hint});
+            },
+        }
+        return true;
     }
 
     /// Says in the bar why `path` can't be opened, pointing at Super+F4
@@ -1856,13 +1883,24 @@ pub const Ui = struct {
             .{ .path = self.panes[1].path, .reads = self.panes[1].reads },
         });
         for (redraw, 0..) |r, i| {
-            if (r) self.markDirty(i, .full);
+            if (!r) continue;
+            try self.showDeleted(i);
+            self.markDirty(i, .full);
         }
     }
 
+    /// Side `i`'s listing takes the deleted entries its git marks have now.
+    fn showDeleted(self: *Ui, i: usize) !void {
+        const p = &self.panes[i];
+        try p.setDeleted(try self.git.deletedEntries(i, p.entries, p.show_hidden));
+    }
+
     /// `toggleGitStatus`: the marks off or on for both sides.
-    fn toggleGitStatus(self: *Ui) void {
+    fn toggleGitStatus(self: *Ui) !void {
         self.git.setEnabled(!self.git.enabled);
+        // Off takes the deleted entries away; on brings them back with
+        // git's first answer.
+        for (0..2) |i| try self.showDeleted(i);
         self.markAllDirty();
         self.setMessage("git status {s}", .{if (self.git.enabled) "on" else "off"});
     }
@@ -2302,7 +2340,8 @@ pub const Ui = struct {
         if (self.shell.isOpen()) return;
         const alloc = self.alloc;
 
-        const sel = try self.panes[self.active].selection(alloc);
+        // Deleted entries too: their path is what they're listed for.
+        const sel = try self.panes[self.active].pathSelection(alloc);
         defer alloc.free(sel);
         if (sel.len == 0) return;
 

@@ -26,6 +26,17 @@
 //! directory and not what's in it. Ignored doesn't roll up: a tracked
 //! directory with a build output inside it isn't itself ignored.
 //!
+//! **Deleted entries.** A tracked file deleted from the working tree (or
+//! by `git rm`) isn't on disk, so a directory scan can't list it; git is
+//! the only one that still knows it. `Marks` keeps such names apart
+//! (`deletedState`, `deletedEntries`), and a lister adds them as
+//! entries of their own (`FileEntry.deleted`), struck through with ✗,
+//! so the path can still be copied -- and later viewed or restored. A
+//! deletion further down names the child directory it's in; when that
+//! directory is gone too, the directory itself is the deleted entry.
+//! When it's still there, the deletion counts as a change inside it
+//! (`get`): modified, or staged for a `git rm`.
+//!
 //! **A listed repository is not trusted** (review S8). Its own
 //! `.git/config` can name commands that `git status` runs: `core.fsmonitor`
 //! on every run, and a `filter.<name>.clean` / `process` for each tracked
@@ -50,6 +61,9 @@
 //! These flags are the point of `statusArgv`: don't drop them as noise.
 
 const std = @import("std");
+const entries_mod = @import("entries.zig");
+const FileEntry = entries_mod.FileEntry;
+const Color = @import("glyphwire").Color;
 
 /// One entry's git state, ordered so `@max` picks the one to show: a
 /// direct state, or what a directory rolls up from below.
@@ -61,8 +75,12 @@ pub const State = enum(u8) {
     renamed,
     /// Staged changes and a clean working tree.
     staged,
+    /// Deleted in the index (`git rm`), and so gone from disk too.
+    deleted_staged,
     /// Working-tree changes, staged or not.
     modified,
+    /// Deleted from the working tree, not staged.
+    deleted,
     /// An unmerged path.
     conflict,
 
@@ -76,8 +94,23 @@ pub const State = enum(u8) {
         return switch (self) {
             .ignored => .none,
             .renamed => .staged,
+            else => self.onDisk(),
+        };
+    }
+
+    /// What a deletion means for an entry that is on disk after all: a
+    /// directory with some tracked files gone from it has changes
+    /// inside, and a file `git rm --cached` dropped is a staged change.
+    pub fn onDisk(self: State) State {
+        return switch (self) {
+            .deleted => .modified,
+            .deleted_staged => .staged,
             else => self,
         };
+    }
+
+    pub fn isDeleted(self: State) bool {
+        return self == .deleted or self == .deleted_staged;
     }
 
     /// The one-cell mark drawn after a name, or null for none.
@@ -87,12 +120,27 @@ pub const State = enum(u8) {
             .none, .ignored => null,
             .untracked => "?",
             .renamed => "»",
+            .deleted, .deleted_staged => "✗",
             .staged => "✚",
             .modified => "●",
             .conflict => "✖",
         };
     }
 };
+
+/// The colour of a state's mark, by how much it wants attention: a
+/// conflict red, unstaged work (a deletion too) yellow, staged work
+/// green, an untracked file the quiet cyan of something git doesn't know
+/// yet. Shared by gw-ls and salacommander so the two agree.
+pub fn markColor(state: State) Color {
+    return switch (state) {
+        .conflict => Color.ansi(.bright, .red),
+        .modified, .deleted => Color.ansi(.normal, .yellow),
+        .staged, .renamed, .deleted_staged => Color.ansi(.normal, .green),
+        .untracked => Color.ansi(.normal, .cyan),
+        .none, .ignored => Color.role(.file),
+    };
+}
 
 /// The states of one directory's direct children, by name.
 pub const Marks = struct {
@@ -102,16 +150,80 @@ pub const Marks = struct {
     /// directory: git reports only that ancestor, and every child
     /// shares its state.
     all: State = .none,
+    /// Names in `map` that a deletion further down came through: what a
+    /// deleted name is, if it turns out to be gone, is a directory.
+    /// Keys owned.
+    dirs: std.StringHashMapUnmanaged(void) = .empty,
 
+    /// The state of `name`, an entry on disk. A deletion recorded under
+    /// it is a change inside it (`State.onDisk`).
     pub fn get(self: *const Marks, name: []const u8) State {
         if (self.all != .none) return self.all;
+        const state = self.map.get(name) orelse return .none;
+        return state.onDisk();
+    }
+
+    /// The state of `name`, an entry the disk no longer has
+    /// (`FileEntry.deleted`): `.deleted` or `.deleted_staged`.
+    pub fn deletedState(self: *const Marks, name: []const u8) State {
         return self.map.get(name) orelse .none;
+    }
+
+    /// The entries git reports deleted that `existing` (the directory as
+    /// listed from disk) doesn't have, as `FileEntry`s with `deleted`
+    /// set, each `abs_path` under `dir_abs`. Dotfiles only with
+    /// `show_hidden`. Unsorted; the caller owns them (`freeEntries`).
+    pub fn deletedEntries(
+        self: *const Marks,
+        alloc: std.mem.Allocator,
+        existing: []const FileEntry,
+        dir_abs: []const u8,
+        show_hidden: bool,
+    ) ![]FileEntry {
+        var out: std.ArrayList(FileEntry) = .empty;
+        errdefer {
+            for (out.items) |e| entries_mod.freeEntry(alloc, e);
+            out.deinit(alloc);
+        }
+        var it = self.map.iterator();
+        next: while (it.next()) |kv| {
+            if (!kv.value_ptr.isDeleted()) continue;
+            const name = kv.key_ptr.*;
+            if (!show_hidden and name.len > 0 and name[0] == '.') continue;
+            for (existing) |e| {
+                if (std.mem.eql(u8, e.name, name)) continue :next;
+            }
+            const name_copy = try alloc.dupe(u8, name);
+            errdefer alloc.free(name_copy);
+            const abs_path = try std.fs.path.join(alloc, &.{ dir_abs, name });
+            errdefer alloc.free(abs_path);
+            try out.append(alloc, .{
+                .name = name_copy,
+                .kind = if (self.dirs.contains(name)) .directory else .file,
+                .link_target = null,
+                .abs_path = abs_path,
+                .deleted = true,
+            });
+        }
+        return out.toOwnedSlice(alloc);
     }
 
     pub fn deinit(self: *Marks, alloc: std.mem.Allocator) void {
         var it = self.map.keyIterator();
         while (it.next()) |k| alloc.free(k.*);
         self.map.deinit(alloc);
+        var dit = self.dirs.keyIterator();
+        while (dit.next()) |k| alloc.free(k.*);
+        self.dirs.deinit(alloc);
+    }
+
+    fn putDir(self: *Marks, alloc: std.mem.Allocator, name: []const u8) !void {
+        const gop = try self.dirs.getOrPut(alloc, name);
+        if (gop.found_existing) return;
+        gop.key_ptr.* = alloc.dupe(u8, name) catch |err| {
+            self.dirs.removeByPtr(gop.key_ptr);
+            return err;
+        };
     }
 
     fn put(self: *Marks, alloc: std.mem.Allocator, name: []const u8, state: State) !void {
@@ -165,8 +277,10 @@ fn changed(record: []const u8, rename: bool) State {
     if (record.len < 4) return .none;
     const x = record[2];
     const y = record[3];
+    if (y == 'D') return .deleted;
     if (y != '.') return .modified;
     if (rename and x == 'R') return .renamed;
+    if (x == 'D') return .deleted_staged;
     if (x != '.') return .staged;
     return .none;
 }
@@ -200,7 +314,15 @@ fn place(marks: *Marks, alloc: std.mem.Allocator, raw_path: []const u8, state: S
     }
     const rest = path[prefix.len..];
     if (std.mem.indexOfScalar(u8, rest, '/')) |slash| {
-        try marks.put(alloc, rest[0..slash], state.rollup());
+        // A deletion keeps its state on the child directory it's under,
+        // in case that directory is gone too (see the module doc); `get`
+        // folds it for one that's still there.
+        if (state.isDeleted()) {
+            try marks.put(alloc, rest[0..slash], state);
+            try marks.putDir(alloc, rest[0..slash]);
+        } else {
+            try marks.put(alloc, rest[0..slash], state.rollup());
+        }
     } else {
         try marks.put(alloc, rest, state);
     }

@@ -5,7 +5,7 @@ Five smaller programs that mostly work from the shell: two that draw
 interactive output into the scrollback, the history picker behind
 Ctrl+R, an image viewer, and the remote end of an ssh session.
 
-This page covers `gw-ls` 0.11.1, `gw-grep` 0.10.1, `gw-hist` 0.9.0,
+This page covers `gw-ls` 0.12.0, `gw-grep` 0.10.1, `gw-hist` 0.9.0,
 `gw-view` 0.12.0 and `gw-agent` 0.9.0.
 
 ## gw-ls
@@ -30,6 +30,14 @@ get a mark after the name: ✖ conflict, ● modified, ✚ staged, » renamed,
 status comes from `git status`, and if that takes longer than
 `git_timeout_ms` (250 ms) the listing is drawn without marks rather than
 late.
+
+Tracked files that were deleted, and folders that are gone entirely,
+are still listed: struck through, with ✗ (yellow when the deletion
+isn't staged, green after `git rm`). They have no size or owner in
+`-l`, and clicking one opens nothing, but Ctrl+click marks it like any
+other entry, so Ctrl+Shift+C copies its full path. gw-shell's
+`open_actions` can give them an action under the key `deleted`, such as
+`git restore {sel}`.
 
 Clicking an entry in the output runs its open action: a directory `cd`s
 there and lists it again with the same flags (`gw-ls -aS` stays `-aS`),

@@ -94,6 +94,9 @@ pub const EnterResult = union(enum) {
     changed_dir,
     /// The cursor is on a file; its absolute path, borrowed from the pane.
     file: []const u8,
+    /// The cursor is on an entry git reports deleted (`FileEntry.deleted`):
+    /// nothing to open or enter. Its name, borrowed from the pane.
+    deleted: []const u8,
 };
 
 pub const Pane = struct {
@@ -248,8 +251,16 @@ pub const Pane = struct {
     /// Re-reads the current directory, keeping the cursor on the entry it
     /// was on (or as near that row as the new listing allows) and the
     /// marks on entries that still exist.
+    ///
+    /// Entries git reported deleted (`setDeleted`) stay while the disk
+    /// still lacks them, so the marks don't blink out between this read
+    /// and git's next answer, which replaces them.
     pub fn reload(self: *Pane) !void {
-        const entries = try self.readSorted(self.path);
+        const on_disk = try self.readSorted(self.path);
+        const entries = self.withDeletedKept(on_disk) catch |err| {
+            lsentries.freeEntries(self.alloc, on_disk);
+            return err;
+        };
         errdefer lsentries.freeEntries(self.alloc, entries);
         const marked = try self.alloc.alloc(bool, entries.len);
         errdefer self.alloc.free(marked);
@@ -267,6 +278,81 @@ pub const Pane = struct {
         self.list.selected = if (old_name) |n| self.rowOf(n) orelse old_cursor else old_cursor;
         self.clampCursor();
         self.reads += 1;
+    }
+
+    /// `on_disk` (owned, freed on success) plus a copy of each deleted
+    /// entry this listing has whose name `on_disk` lacks, sorted.
+    fn withDeletedKept(self: *Pane, on_disk: []FileEntry) ![]FileEntry {
+        var kept: usize = 0;
+        for (self.entries) |e| {
+            if (e.deleted and !hasName(on_disk, e.name)) kept += 1;
+        }
+        if (kept == 0) return on_disk;
+        const out = try self.alloc.alloc(FileEntry, on_disk.len + kept);
+        var n: usize = 0;
+        errdefer {
+            for (out[on_disk.len..][0..n]) |e| lsentries.freeEntry(self.alloc, e);
+            self.alloc.free(out);
+        }
+        for (self.entries) |e| {
+            if (!e.deleted or hasName(on_disk, e.name)) continue;
+            out[on_disk.len + n] = try copyEntry(self.alloc, e);
+            n += 1;
+        }
+        @memcpy(out[0..on_disk.len], on_disk);
+        self.alloc.free(on_disk);
+        sortEntries(out, self.sort);
+        return out;
+    }
+
+    /// Replaces the listing's deleted entries with `gone` (owned, taken
+    /// even on error): what git says is deleted here now. Cursor and
+    /// marks stay on the entries they were on. Not a read of the
+    /// directory, so `reads` stays put -- the git marks key their runs to
+    /// it, and this is their answer.
+    pub fn setDeleted(self: *Pane, gone: []FileEntry) !void {
+        var keep: usize = 0;
+        for (self.entries) |e| {
+            if (!e.deleted) keep += 1;
+        }
+        if (keep == self.entries.len and gone.len == 0) {
+            self.alloc.free(gone);
+            return;
+        }
+        const entries = self.alloc.alloc(FileEntry, keep + gone.len) catch |err| {
+            lsentries.freeEntries(self.alloc, gone);
+            return err;
+        };
+        const marked = self.alloc.alloc(bool, entries.len) catch |err| {
+            self.alloc.free(entries);
+            lsentries.freeEntries(self.alloc, gone);
+            return err;
+        };
+        const old_name: ?[]u8 = if (self.current()) |e| self.alloc.dupe(u8, e.name) catch null else null;
+        defer if (old_name) |n| self.alloc.free(n);
+
+        var n: usize = 0;
+        for (self.entries, self.marked) |e, m| {
+            if (e.deleted) {
+                lsentries.freeEntry(self.alloc, e);
+                continue;
+            }
+            entries[n] = e;
+            marked[n] = m;
+            n += 1;
+        }
+        @memcpy(entries[keep..], gone);
+        @memset(marked[keep..], false);
+        self.alloc.free(gone);
+        self.alloc.free(self.entries);
+        self.alloc.free(self.marked);
+        self.entries = entries;
+        self.marked = marked;
+        sortMarkedEntries(self.entries, self.marked, self.sort);
+        if (old_name) |name| {
+            if (self.rowOf(name)) |row| self.list.selected = row;
+        }
+        self.clampCursor();
     }
 
     fn readSorted(self: *Pane, path: []const u8) ![]FileEntry {
@@ -408,25 +494,62 @@ pub const Pane = struct {
     /// cursor's entry. Empty when nothing is marked and the cursor is on
     /// `..`. The paths are borrowed from the pane; the caller frees only
     /// the returned slice.
+    ///
+    /// Deleted entries (`FileEntry.deleted`) are left out: there's no
+    /// file to act on. `pathSelection` has them, for copying paths.
     pub fn selection(self: *const Pane, alloc: std.mem.Allocator) ![][]const u8 {
+        return self.selectionPaths(alloc, false);
+    }
+
+    /// `selection` with the deleted entries too: what Ctrl+Shift+C copies.
+    pub fn pathSelection(self: *const Pane, alloc: std.mem.Allocator) ![][]const u8 {
+        return self.selectionPaths(alloc, true);
+    }
+
+    fn selectionPaths(self: *const Pane, alloc: std.mem.Allocator, with_deleted: bool) ![][]const u8 {
         var out: std.ArrayList([]const u8) = .empty;
         errdefer out.deinit(alloc);
+        var any_marked = false;
         for (self.entries, self.marked) |e, m| {
-            if (m) try out.append(alloc, e.abs_path);
+            if (!m) continue;
+            any_marked = true;
+            if (with_deleted or !e.deleted) try out.append(alloc, e.abs_path);
         }
-        if (out.items.len == 0) {
-            if (self.current()) |e| try out.append(alloc, e.abs_path);
+        if (!any_marked) {
+            if (self.current()) |e| {
+                if (with_deleted or !e.deleted) try out.append(alloc, e.abs_path);
+            }
         }
         return out.toOwnedSlice(alloc);
+    }
+
+    /// Whether what an operation would act on is all deleted entries
+    /// (and there's at least one): the marked ones, or else the cursor's.
+    /// What lets the UI say why an operation does nothing.
+    pub fn selectionAllDeleted(self: *const Pane) bool {
+        var any_marked = false;
+        for (self.entries, self.marked) |e, m| {
+            if (!m) continue;
+            any_marked = true;
+            if (!e.deleted) return false;
+        }
+        if (any_marked) return true;
+        const e = self.current() orelse return false;
+        return e.deleted;
     }
 
     /// The first entry `selection` would return: the first marked one,
     /// else the cursor's. What F1's chmod and chown dialogs start from.
     pub fn firstSelected(self: *const Pane) ?*const FileEntry {
+        var any_marked = false;
         for (self.entries, self.marked) |*e, m| {
-            if (m) return e;
+            if (!m) continue;
+            any_marked = true;
+            if (!e.deleted) return e;
         }
-        return self.current();
+        if (any_marked) return null;
+        const e = self.current() orelse return null;
+        return if (e.deleted) null else e;
     }
 
     /// Whether `selection` holds a directory (not a link to one: the
@@ -434,7 +557,7 @@ pub const Pane = struct {
     pub fn selectionHasDir(self: *const Pane) bool {
         var any_marked = false;
         for (self.entries, self.marked) |e, m| {
-            if (!m) continue;
+            if (!m or e.deleted) continue;
             any_marked = true;
             if (e.kind == .directory) return true;
         }
@@ -453,6 +576,7 @@ pub const Pane = struct {
             return .changed_dir;
         }
         const e = self.current() orelse return .none;
+        if (e.deleted) return .{ .deleted = e.name };
         if ((e.link_target_kind orelse e.kind) == .directory) {
             const target = try self.alloc.dupe(u8, e.abs_path);
             defer self.alloc.free(target);
@@ -606,4 +730,22 @@ fn orderedBefore(key: SortKey, a: FileEntry, b: FileEntry) bool {
         .size => if (a.size != b.size) a.size < b.size else lsentries.nameLessThan(a.name, b.name),
         .time => if (a.mtime_sec != b.mtime_sec) a.mtime_sec < b.mtime_sec else lsentries.nameLessThan(a.name, b.name),
     };
+}
+
+fn hasName(entries: []const FileEntry, name: []const u8) bool {
+    for (entries) |e| {
+        if (std.mem.eql(u8, e.name, name)) return true;
+    }
+    return false;
+}
+
+/// A deep copy of `e`, owned by `alloc` (`lsentries.freeEntry`).
+fn copyEntry(alloc: std.mem.Allocator, e: FileEntry) !FileEntry {
+    var out = e;
+    out.name = try alloc.dupe(u8, e.name);
+    errdefer alloc.free(out.name);
+    out.abs_path = try alloc.dupe(u8, e.abs_path);
+    errdefer alloc.free(out.abs_path);
+    out.link_target = if (e.link_target) |t| try alloc.dupe(u8, t) else null;
+    return out;
 }

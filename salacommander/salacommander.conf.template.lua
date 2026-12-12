@@ -47,7 +47,8 @@
 --     -- Mark each entry's git state by its name, as gw-ls does:
 --     -- ✖ conflict, ● modified, ✚ staged, » renamed, ? untracked;
 --     -- ignored names are dimmed, and a folder shows the worst state
---     -- inside it. The marks come in after the listing, from a
+--     -- inside it. Deleted tracked files stay listed, struck through
+--     -- with ✗, so Ctrl+Shift+C can copy their paths. The marks come in after the listing, from a
 --     -- `git status` run in the background, and follow the repository
 --     -- (a `git add` in a terminal updates them). The
 --     -- toggleGitStatus action (palette: "Toggle Git Status", no key

@@ -37,10 +37,16 @@
 //!
 //! Only each side's shown tab is followed, as with `dir_watch`: a tab
 //! switched to is a new directory or a new read, which starts a run.
+//!
+//! **Deleted entries.** Tracked files gone from disk come back from git
+//! too (`gitstatus.Marks.deletedEntries`). The pane lists them, struck
+//! through with ✗ (`Pane.setDeleted`), so their paths can be copied
+//! (Ctrl+Shift+C); every operation that needs the file skips them.
 
 const std = @import("std");
 const glyphwire = @import("glyphwire");
 const gitstatus = @import("applib").gitstatus;
+const FileEntry = @import("applib").entries.FileEntry;
 
 pub const State = gitstatus.State;
 const Color = glyphwire.Color;
@@ -166,6 +172,15 @@ pub const GitMarks = struct {
         return null;
     }
 
+    /// The entries git reports deleted in side `i`'s directory that
+    /// `existing` (its listing) lacks, owned by the caller; none while
+    /// marks are off. See `gitstatus.Marks.deletedEntries`.
+    pub fn deletedEntries(self: *const GitMarks, i: usize, existing: []const FileEntry, show_hidden: bool) ![]FileEntry {
+        const s = &self.sides[i];
+        if (!self.enabled or s.path.len == 0) return self.alloc.alloc(FileEntry, 0);
+        return s.marks.deletedEntries(self.alloc, existing, s.path, show_hidden);
+    }
+
     /// What side `i`'s rows draw with.
     pub fn view(self: *const GitMarks, i: usize) View {
         if (!self.enabled) return .{};
@@ -241,24 +256,13 @@ pub const View = struct {
     marks: ?*const gitstatus.Marks = null,
     position: Position = .column,
 
-    pub fn stateOf(self: View, name: []const u8) State {
+    pub fn stateOf(self: View, entry: FileEntry) State {
         const m = self.marks orelse return .none;
-        return m.get(name);
+        return if (entry.deleted) m.deletedState(entry.name) else m.get(entry.name);
     }
 };
 
-/// The colour of a git mark, by how much it wants attention: a conflict
-/// red, unstaged work yellow, staged green, an untracked file the quiet
-/// cyan of something git doesn't know yet. gw-ls's colours.
-pub fn markColor(state: State) Color {
-    return switch (state) {
-        .conflict => Color.ansi(.bright, .red),
-        .modified => Color.ansi(.normal, .yellow),
-        .staged, .renamed => Color.ansi(.normal, .green),
-        .untracked => Color.ansi(.normal, .cyan),
-        .none, .ignored => Color.role(.file),
-    };
-}
+pub const markColor = gitstatus.markColor;
 
 /// Where a row's name and mark go in a Name column `name_w` cells wide
 /// starting at `name_col`: the name cut to fit (into `buf`), and the

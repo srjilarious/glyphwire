@@ -144,7 +144,7 @@ pub fn main(init: std.process.Init) !void {
 
     const listings = try classifyAndList(io, alloc, operands, show_hidden, long_list);
     defer freeListings(alloc, listings);
-    if (git_flag orelse cfg.git) try addGitStates(io, alloc, listings, cfg.git_timeout_ms);
+    if (git_flag orelse cfg.git) try addGitStates(io, alloc, listings, cfg.git_timeout_ms, show_hidden);
 
     if (glyphwire.Client.connectFromEnv(io, alloc, init.environ_map)) |connected| {
         var client = connected;
@@ -355,7 +355,10 @@ const GitRun = struct {
 /// Every run is started before any is read, so they overlap, and all of
 /// them share one `timeout_ms` budget: a listing whose git misses it is
 /// drawn without marks, the others keep theirs.
-fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeout_ms: u32) !void {
+///
+/// A directory listing also gains the entries git reports deleted
+/// (`addDeleted`), so it runs even for a directory that's empty on disk.
+fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeout_ms: u32, show_hidden: bool) !void {
     var runs: std.ArrayList(GitRun) = .empty;
     defer runs.deinit(alloc);
     // Whatever's still pending on an error: reaped, not leaked as zombies.
@@ -364,7 +367,6 @@ fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeo
     const deadline = std.Io.Timestamp.now(io, .awake).toMilliseconds() + timeout_ms;
 
     for (listings, 0..) |listing, li| {
-        if (listing.entries.len == 0) continue;
         if (listing.dir) |dir| {
             try runs.ensureUnusedCapacity(alloc, 1);
             if (try gitstatus.start(io, alloc, dir, &.{"."})) |p| {
@@ -402,6 +404,10 @@ fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeo
         var marks = gitstatus.finish(io, alloc, &run.pending, deadline) orelse continue;
         defer marks.deinit(alloc);
         const listing = &listings[run.listing];
+        if (listing.dir) |dir| addDeleted(io, alloc, listing, dir, &marks, show_hidden) catch |err| {
+            for (all[ri + 1 ..]) |*rest| gitstatus.cancel(io, alloc, &rest.pending);
+            return err;
+        };
         if (listing.git.len == 0) {
             listing.git = alloc.alloc(GitState, listing.entries.len) catch |err| {
                 for (all[ri + 1 ..]) |*rest| gitstatus.cancel(io, alloc, &rest.pending);
@@ -413,11 +419,36 @@ fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeo
             if (run.parent) |parent| {
                 if (!std.mem.eql(u8, looseParent(entry.name), parent)) continue;
                 listing.git[ei] = marks.get(std.fs.path.basename(entry.name));
+            } else if (entry.deleted) {
+                listing.git[ei] = marks.deletedState(entry.name);
             } else {
                 listing.git[ei] = marks.get(entry.name);
             }
         }
     }
+}
+
+/// Adds the entries `marks` reports deleted to `listing` (the contents
+/// of `dir`), in name order with the rest. Runs before `listing.git` is
+/// filled, which is parallel to the entries.
+fn addDeleted(io: std.Io, alloc: std.mem.Allocator, listing: *Listing, dir: []const u8, marks: *const gitstatus.Marks, show_hidden: bool) !void {
+    const dir_abs = try homepath.absolute(io, alloc, dir);
+    defer alloc.free(dir_abs);
+    const gone = try marks.deletedEntries(alloc, listing.entries, dir_abs, show_hidden);
+    if (gone.len == 0) {
+        alloc.free(gone);
+        return;
+    }
+    defer alloc.free(gone);
+    const merged = alloc.alloc(FileEntry, listing.entries.len + gone.len) catch |err| {
+        for (gone) |e| lsentries.freeEntry(alloc, e);
+        return err;
+    };
+    @memcpy(merged[0..listing.entries.len], listing.entries);
+    @memcpy(merged[listing.entries.len..], gone);
+    alloc.free(listing.entries);
+    listing.entries = merged;
+    sortEntries(listing.entries);
 }
 
 /// The directory a loose operand sits in, as git's `-C` takes it.
@@ -518,18 +549,7 @@ fn nameColor(kind: EntryKind, git: GitState) glyphwire.Color {
     };
 }
 
-/// The colour of a git mark (`GitState.mark`), by how much it wants
-/// attention: a conflict red, unstaged work yellow, staged green, an
-/// untracked file the quiet cyan of something git doesn't know yet.
-fn gitMarkColor(git: GitState) glyphwire.Color {
-    return switch (git) {
-        .conflict => ansi(.bright, .red),
-        .modified => ansi(.normal, .yellow),
-        .staged, .renamed => ansi(.normal, .green),
-        .untracked => ansi(.normal, .cyan),
-        .none, .ignored => file_color,
-    };
-}
+const gitMarkColor = gitstatus.markColor;
 
 /// Foreground color for a `-l` Size cell, ramped by magnitude so a large
 /// file stands out without reading the digits: sub-KB stays the same dim
@@ -728,12 +748,7 @@ fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, git: []const
         for (entries, 0..) |entry, i| {
             const json = try entryMetadataJson(alloc, entry, list_args);
             defer alloc.free(json);
-            // The drag payload makes the entry Alt+draggable out of the
-            // window, for as long as the listing stays in scrollback.
-            var uri: [1][]const u8 = undefined;
-            const drag = try lsentries.entryDrag(alloc, entry, &uri);
-            defer alloc.free(uri[0]);
-            slots[i] = try meta_batch.createMetadataDrag(json, drag);
+            slots[i] = try createEntryMetadata(alloc, &meta_batch, entry, json);
         }
         var results = try meta_batch.send();
         defer results.deinit();
@@ -796,7 +811,8 @@ fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, git: []const
             else
                 raw_name;
             const git_state = gitStateAt(git, index);
-            try draw_batch.writeText(name_text, .{ .fg = nameColor(entry.kind, git_state), .metadata_id = metadata_id });
+            // A deleted entry is struck through: there, but not on disk.
+            try draw_batch.writeText(name_text, .{ .fg = nameColor(entry.kind, git_state), .metadata_id = metadata_id, .strikethrough = entry.deleted });
             if (git_state.mark()) |mark| {
                 // Right after the name rather than in a column of its
                 // own, so it reads as part of the entry; tagged with the
@@ -824,6 +840,17 @@ fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, git: []const
 
     var draw_results = try draw_batch.send();
     draw_results.deinit();
+}
+
+/// Queues `entry`'s metadata tag on `b`. The drag payload makes it
+/// Alt+draggable out of the window, for as long as the listing stays in
+/// scrollback; a deleted entry has no file to drag.
+fn createEntryMetadata(alloc: std.mem.Allocator, b: *glyphwire.Client.Batch, entry: FileEntry, json: []const u8) !glyphwire.Client.Batch.Slot {
+    if (entry.deleted) return b.createMetadata(json);
+    var uri: [1][]const u8 = undefined;
+    const drag = try lsentries.entryDrag(alloc, entry, &uri);
+    defer alloc.free(uri[0]);
+    return b.createMetadataDrag(json, drag);
 }
 
 /// Body row height, in cells, for `writeLongTable`'s `large` mode when the
@@ -979,8 +1006,9 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, git: []
     {
         var num_buf: [16]u8 = undefined;
         for (entries, 0..) |entry, i| {
-            const u = try alloc.dupe(u8, userName(entry.uid, &num_buf));
-            const g = try alloc.dupe(u8, groupName(entry.gid, &num_buf));
+            // A deleted entry has no owner to show (its 0 ids would say root).
+            const u = try alloc.dupe(u8, if (entry.deleted) "" else userName(entry.uid, &num_buf));
+            const g = try alloc.dupe(u8, if (entry.deleted) "" else groupName(entry.gid, &num_buf));
             user_texts[i] = u;
             group_texts[i] = g;
             try scratch.append(alloc, u);
@@ -1077,12 +1105,7 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, git: []
         for (entries, 0..) |entry, i| {
             const json = try entryMetadataJson(alloc, entry, list_args);
             defer alloc.free(json);
-            // The drag payload makes the entry Alt+draggable out of the
-            // window, for as long as the listing stays in scrollback.
-            var uri: [1][]const u8 = undefined;
-            const drag = try lsentries.entryDrag(alloc, entry, &uri);
-            defer alloc.free(uri[0]);
-            slots[i] = try meta_batch.createMetadataDrag(json, drag);
+            slots[i] = try createEntryMetadata(alloc, &meta_batch, entry, json);
         }
         var results = try meta_batch.send();
         defer results.deinit();
@@ -1104,24 +1127,28 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, git: []
         const git_state = gitStateAt(git, i);
         const name_fg = nameColor(entry.kind, git_state);
 
+        // A deleted entry has nothing on disk to describe: its detail
+        // cells stay blank, only the name is drawn (struck through).
+        const gone = entry.deleted;
+
         var size_buf: [24]u8 = undefined;
-        const size_text = try alloc.dupe(u8, lsfmt.formatSize(&size_buf, entry.size, raw_bytes));
+        const size_text = try alloc.dupe(u8, if (gone) "" else lsfmt.formatSize(&size_buf, entry.size, raw_bytes));
         try scratch.append(alloc, size_text);
 
         // The permission string split into its four separately-colored
         // cells: type char, then the user / group / other `rwx` triads.
         var triad_bufs: [3][3]u8 = undefined;
-        const type_text = try alloc.dupe(u8, &[_]u8{lsfmt.permTypeChar(entry.mode)});
-        const usr_triad = try alloc.dupe(u8, lsfmt.formatPermTriad(&triad_bufs[0], entry.mode, .user));
-        const grp_triad = try alloc.dupe(u8, lsfmt.formatPermTriad(&triad_bufs[1], entry.mode, .group));
-        const oth_triad = try alloc.dupe(u8, lsfmt.formatPermTriad(&triad_bufs[2], entry.mode, .other));
+        const type_text = try alloc.dupe(u8, if (gone) "" else &[_]u8{lsfmt.permTypeChar(entry.mode)});
+        const usr_triad = try alloc.dupe(u8, if (gone) "" else lsfmt.formatPermTriad(&triad_bufs[0], entry.mode, .user));
+        const grp_triad = try alloc.dupe(u8, if (gone) "" else lsfmt.formatPermTriad(&triad_bufs[1], entry.mode, .group));
+        const oth_triad = try alloc.dupe(u8, if (gone) "" else lsfmt.formatPermTriad(&triad_bufs[2], entry.mode, .other));
         try scratch.append(alloc, type_text);
         try scratch.append(alloc, usr_triad);
         try scratch.append(alloc, grp_triad);
         try scratch.append(alloc, oth_triad);
 
         var time_buf: [20]u8 = undefined;
-        const time_text = try alloc.dupe(u8, lsfmt.formatTimestamp(&time_buf, entry.mtime_sec));
+        const time_text = try alloc.dupe(u8, if (gone) "" else lsfmt.formatTimestamp(&time_buf, entry.mtime_sec));
         try scratch.append(alloc, time_text);
 
         // exa's column order: type + rwx triads, Size, User, Group, Time,
@@ -1143,12 +1170,12 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, git: []
         if (git_state.mark()) |mark| {
             // The git mark follows the name inside the same cell, as a
             // second span in its own colour: same place the grid puts it,
-            // and no extra column to size.
+            // and no extra column to size. A deleted name is struck.
             const mark_text = try std.fmt.allocPrint(alloc, " {s}", .{mark});
             try scratch.append(alloc, mark_text);
             const spans = try alloc.alloc(glyphwire.Client.TableSpanInput, 2);
             try span_scratch.append(alloc, spans);
-            spans[0] = .{ .text = name_text };
+            spans[0] = .{ .text = name_text, .strikethrough = gone };
             spans[1] = .{ .text = mark_text, .fg = gitMarkColor(git_state) };
             row[8].display = "";
             row[8].spans = spans;
@@ -1217,7 +1244,9 @@ fn writePlain(io: std.Io, listings: []const Listing, long_list: bool, raw_bytes:
         for (listing.entries, 0..) |entry, ei| {
             // Same exa-style column order the glyphwire `-l` table uses:
             // perms, size, owner:group, time, then the name.
-            if (long_list) {
+            if (long_list and entry.deleted) {
+                // Nothing on disk to describe; the name and its ✗ say it.
+            } else if (long_list) {
                 var perm_buf: [10]u8 = undefined;
                 var size_buf: [24]u8 = undefined;
                 var owner_buf: [160]u8 = undefined;

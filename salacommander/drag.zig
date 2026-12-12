@@ -82,17 +82,18 @@ pub fn resolve(panes: *const [2]Pane, src_pane: usize, sources: []const []const 
 
 /// What a drag starting on `row` carries: the pane's whole marked set
 /// when the row is marked, else that row alone -- the rule Alt+drag
-/// follows too. Empty for the `..` row. The paths are borrowed from the
+/// follows too. Empty for the `..` row and a deleted entry. The paths are borrowed from the
 /// pane; the caller frees only the slice.
 pub fn carried(alloc: std.mem.Allocator, p: *const Pane, row: usize) ![][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     errdefer out.deinit(alloc);
     const entry = p.entryAt(row) orelse return out.toOwnedSlice(alloc);
+    // Deleted entries (git's, on no disk) have no file to carry.
     if (p.isMarked(row)) {
         for (p.entries, p.marked) |e, m| {
-            if (m) try out.append(alloc, e.abs_path);
+            if (m and !e.deleted) try out.append(alloc, e.abs_path);
         }
-    } else {
+    } else if (!entry.deleted) {
         try out.append(alloc, entry.abs_path);
     }
     return out.toOwnedSlice(alloc);
