@@ -211,6 +211,12 @@
 --   sh.unsetenv(name)        remove one
 --   sh.getenv(name)          the shell's live value, or nil
 --   sh.expand(s)             s with sh.setenv's expansion applied
+--   sh.add_path(dir [, opts]) add dir (expanded like sh.setenv) to the
+--                            end of PATH, or the front with
+--                            { prepend = true }; { var = "MANPATH" }
+--                            picks another list. A dir already there
+--                            stays put, so `reload` never duplicates
+--                            it. Returns true if the list changed
 --   sh.cwd()                 absolute working directory
 --   sh.realpath(path)        canonical absolute path, or nil if it
 --                            doesn't resolve on disk

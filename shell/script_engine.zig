@@ -631,6 +631,8 @@ fn installShTable(lua: *Lua) void {
     lua.setField(-2, "getenv");
     lua.pushFunction(ziglua.wrap(shExpand));
     lua.setField(-2, "expand");
+    lua.pushFunction(ziglua.wrap(shAddPath));
+    lua.setField(-2, "add_path");
     lua.pushFunction(ziglua.wrap(shCwd));
     lua.setField(-2, "cwd");
     lua.pushFunction(ziglua.wrap(shChdir));
@@ -763,6 +765,90 @@ fn expandValue(
         try out.append(alloc, c);
         i += 1;
     }
+}
+
+/// `sh.add_path(dir [, opts])` -- adds `dir` to the end of `PATH`, or the
+/// front with `opts.prepend`, unless it's already in there; `opts.var`
+/// names another colon-separated list (`MANPATH`, `PKG_CONFIG_PATH`).
+/// `dir` is expanded like `sh.setenv`'s value. A directory already in the
+/// list is left where it is, so re-running the config (`reload`) never
+/// piles up duplicates. It needn't exist: a config shared between
+/// machines can name a directory only some of them have. Returns true if
+/// the list changed.
+fn shAddPath(lua: *Lua) i32 {
+    const e = g_engine orelse return 0;
+    const dir_arg = lua.checkString(1);
+
+    var name: []const u8 = "PATH";
+    var prepend = false;
+    if (lua.typeOf(2) == .table) {
+        _ = lua.getField(2, "prepend");
+        prepend = lua.toBoolean(-1);
+        lua.pop(1);
+        if (lua.getField(2, "var") == .string) name = lua.toString(-1) catch name;
+        // The string stays alive in the options table after the pop.
+        lua.pop(1);
+    }
+    if (name.len == 0 or std.mem.indexOfAny(u8, name, "=\x00") != null)
+        lua.raiseErrorStr("sh.add_path: invalid variable name", .{});
+    if (std.mem.indexOfScalar(u8, dir_arg, 0) != null)
+        lua.raiseErrorStr("sh.add_path: directory must not contain a NUL byte", .{});
+    if (dir_arg.len == 0 or std.mem.indexOfScalar(u8, dir_arg, ':') != null)
+        lua.raiseErrorStr("sh.add_path: give one non-empty directory, without ':'", .{});
+
+    var dir: std.ArrayList(u8) = .empty;
+    defer dir.deinit(e.alloc);
+    expandValue(e.alloc, &dir, dir_arg, e.hooks) catch return 0;
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(e.alloc);
+    const changed = addPathEntry(e.alloc, &out, e.hooks.getenv(e.hooks.ctx, name), dir.items, prepend) catch return 0;
+    if (changed) e.hooks.setenv(e.hooks.ctx, name, out.items);
+    lua.pushBoolean(changed);
+    return 1;
+}
+
+/// Builds `current` with `dir` added at the front (`prepend`) or back into
+/// `out`, and returns true; returns false (leaving `out` alone) when `dir`
+/// is already one of `current`'s entries, or is empty or contains a `:`
+/// (a variable in it expanded to one; it would turn into two entries). Entries compare with any trailing
+/// `/` ignored, so `~/bin/` matches `~/bin`. An unset or empty `current`
+/// becomes just `dir` rather than gaining an empty entry, which a shell
+/// would read as the current directory.
+fn addPathEntry(
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    current: ?[]const u8,
+    dir: []const u8,
+    prepend: bool,
+) std.mem.Allocator.Error!bool {
+    if (dir.len == 0 or std.mem.indexOfScalar(u8, dir, ':') != null) return false;
+    const list = current orelse "";
+    const want = trimTrailingSlash(dir);
+    var it = std.mem.splitScalar(u8, list, ':');
+    while (it.next()) |entry| {
+        if (std.mem.eql(u8, trimTrailingSlash(entry), want)) return false;
+    }
+
+    if (list.len == 0) {
+        try out.appendSlice(alloc, dir);
+    } else if (prepend) {
+        try out.appendSlice(alloc, dir);
+        try out.append(alloc, ':');
+        try out.appendSlice(alloc, list);
+    } else {
+        try out.appendSlice(alloc, list);
+        try out.append(alloc, ':');
+        try out.appendSlice(alloc, dir);
+    }
+    return true;
+}
+
+/// `p` without trailing slashes, except that `/` stays `/`.
+fn trimTrailingSlash(p: []const u8) []const u8 {
+    var end = p.len;
+    while (end > 1 and p[end - 1] == '/') end -= 1;
+    return p[0..end];
 }
 
 fn shUnsetenv(lua: *Lua) i32 {

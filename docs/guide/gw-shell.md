@@ -8,7 +8,7 @@ like `gw-ls` and `gw-grep` draw tables and outlines into its scrollback
 that stay interactive after they exit. It is configured, and scripted, in
 Lua.
 
-This page covers `gw-shell` 0.19.0.
+This page covers `gw-shell` 0.20.0.
 
 ![gw-shell with the example powerline prompt, a gw-ls listing, git output and a failed command](../images/shell.png)
 
@@ -185,7 +185,9 @@ defcmd("mkcd", function(dir)
     sh.chdir(dir)
 end)
 
-sh.setenv("PATH", "~/bin:$PATH")
+sh.setenv("EDITOR", "zoe")
+sh.add_path("~/bin", { prepend = true })   -- once, however often you reload
+sh.add_path("~/go/bin")                    -- appends
 ```
 
 `defcomplete(name, fn)` adds Tab completion for a command's arguments.

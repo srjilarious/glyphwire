@@ -48,6 +48,7 @@ shadow the real `cd`; a `ls.lua` does shadow `/usr/bin/ls`.
 | `sh.unsetenv(name)` | remove one |
 | `sh.getenv(name)` | the shell's live value (script-set values included), or `nil` |
 | `sh.expand(s)` | `s` with `sh.setenv`'s expansion applied |
+| `sh.add_path(dir, opts?)` | add `dir` (expanded like `sh.setenv`'s value) to the end of `PATH`, or the front with `{ prepend = true }`; `{ var = "MANPATH" }` picks another colon-separated list. A directory already in the list stays where it is, so a `reload` never duplicates it; it needn't exist yet. Returns `true` if the list changed |
 | `sh.cwd()` | absolute working directory |
 | `sh.realpath(path)` | canonical absolute path, or `nil` if it doesn't resolve on disk |
 | `sh.chdir(path)` | change this shell's working directory; `true`/`false` |

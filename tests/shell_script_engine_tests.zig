@@ -244,6 +244,65 @@ pub fn shSetenvRawStoresTheValueAsWrittenTest(io: std.Io, alloc: std.mem.Allocat
     try testz.expectEqualStr("/home/u/x", host.env.get("GW_RAW").?);
 }
 
+pub fn shAddPathAppendsAndPrependsOnceTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var host = TestHost{ .alloc = alloc };
+    defer host.deinit();
+    tSetenv(&host, "HOME", "/home/u");
+    tSetenv(&host, "PATH", "/usr/bin");
+    const eng = try newEngine(io, &host);
+    defer eng.deinit();
+
+    try eng.runConf("sh.add_path('~/go/bin') sh.add_path('~/bin', { prepend = true })");
+    try testz.expectEqual(eng.conf_err, null);
+    try testz.expectEqualStr("/home/u/bin:/usr/bin:/home/u/go/bin", host.env.get("PATH").?);
+
+    // Running the same lines again (a `reload`) changes nothing, and an
+    // entry already there stays put even when asked to prepend.
+    try eng.runConf("sh.add_path('~/go/bin') sh.add_path('~/bin', { prepend = true })");
+    try eng.runConf("sh.add_path('/usr/bin/', { prepend = true })");
+    try testz.expectEqualStr("/home/u/bin:/usr/bin:/home/u/go/bin", host.env.get("PATH").?);
+}
+
+pub fn shAddPathReportsWhetherItChangedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var host = TestHost{ .alloc = alloc };
+    defer host.deinit();
+    tSetenv(&host, "PATH", "/usr/bin");
+    const eng = try newEngine(io, &host);
+    defer eng.deinit();
+
+    try eng.runConf("defcmd('ap', function() print(sh.add_path('/opt/x'), sh.add_path('/opt/x')) end)");
+    try testz.expectEqual(eng.conf_err, null);
+    _ = eng.runCommand("ap", &.{});
+    try testz.expectEqualStr("true\tfalse\n", host.output());
+}
+
+pub fn shAddPathOtherVariablesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var host = TestHost{ .alloc = alloc };
+    defer host.deinit();
+    tSetenv(&host, "PATH", "/usr/bin");
+    const eng = try newEngine(io, &host);
+    defer eng.deinit();
+
+    // An unset list becomes just the directory, with no empty entry
+    // (which a shell would read as the current directory).
+    try eng.runConf("sh.add_path('/opt/man', { var = 'MANPATH' }) sh.add_path('/usr/man', { var = 'MANPATH' })");
+    try testz.expectEqual(eng.conf_err, null);
+    try testz.expectEqualStr("/opt/man:/usr/man", host.env.get("MANPATH").?);
+    try testz.expectEqualStr("/usr/bin", host.env.get("PATH").?);
+}
+
+pub fn shAddPathRejectsColonsTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var host = TestHost{ .alloc = alloc };
+    defer host.deinit();
+    tSetenv(&host, "PATH", "/usr/bin");
+    const eng = try newEngine(io, &host);
+    defer eng.deinit();
+
+    try eng.runConf("sh.add_path('/a:/b')");
+    try testz.expectTrue(eng.conf_err != null);
+    try testz.expectEqualStr("/usr/bin", host.env.get("PATH").?);
+}
+
 pub fn shExpandReturnsTheExpandedStringTest(io: std.Io, alloc: std.mem.Allocator) !void {
     var host = TestHost{ .alloc = alloc };
     defer host.deinit();
