@@ -15,6 +15,7 @@ const themeconf = @import("themeconf");
 const geometry = @import("geometry.zig");
 const icons = @import("icons.zig");
 const system_font = @import("system_font.zig");
+const font_lookup_mod = @import("font_lookup.zig");
 const remote_mod = @import("remote.zig");
 const confirm_queue = @import("confirm_queue.zig");
 const build_info = @import("build_info");
@@ -89,6 +90,13 @@ fn serveForeverThread(server: *glyphwire.server.Server, alloc: std.mem.Allocator
 fn wakeRenderLoop(ctx: ?*anyopaque) void {
     const eng: *app_mod.Engine = @ptrCast(@alignCast(ctx.?));
     eng.wakeEventLoop();
+}
+
+/// `font_lookup.Lookup`'s wake hook: a found font is drawn by the next
+/// frame, so an idle window has to wake for it. `ctx` is the `*Server`.
+fn wakeServer(ctx: ?*anyopaque) void {
+    const srv: *glyphwire.server.Server = @ptrCast(@alignCast(ctx.?));
+    srv.wake();
 }
 
 fn socketPath(alloc: std.mem.Allocator, environ_map: *const std.process.Environ.Map) ![]const u8 {
@@ -610,6 +618,15 @@ pub fn main(init: std.process.Init) !void {
     app.scopes = scopes;
     app.root_signal = &root_signal;
     app.shutdown_sent = &shutdown_sent;
+
+    // The last font fallback (`font_lookup.zig`): a worker asks fontconfig
+    // for a font for each character no configured font has. Joined before
+    // `srv` goes, since it wakes it.
+    var font_lookup = font_lookup_mod.Lookup.init(alloc, io, font_lookup_mod.systemSource(init.environ_map));
+    defer font_lookup.deinit();
+    font_lookup.wake_ctx = &srv;
+    font_lookup.wake_fn = wakeServer;
+    if (font_cfg.system_fallback) app.renderer.font_lookup = &font_lookup;
 
     // The render loop only repaints on demand (`EngOptions.redrawOnDemand`)
     // and parks in `SDL_WaitEvent` when idle; this lets the server's

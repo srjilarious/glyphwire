@@ -534,6 +534,14 @@ pub fn fontEmojiDefaultsOnTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectFalse(hs.config_load.parseSource(arena, alloc, "config = { font_emoji = false }").font.emoji);
 }
 
+pub fn fontSystemFallbackDefaultsOnTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testz.expectTrue(hs.config_load.parseSource(arena, alloc, "config = {}").font.system_fallback);
+    try testz.expectFalse(hs.config_load.parseSource(arena, alloc, "config = { font_system_fallback = false }").font.system_fallback);
+}
+
 // ─── pane_dim ─────────────────────────────────────────────────────────
 
 /// Dimming defaults to the panes you aren't typing in plus every pane of
@@ -788,6 +796,34 @@ pub fn fcMatchOutputRejectsShortLineTest(_: std.Io, _: std.mem.Allocator) !void 
     try testz.expectTrue(system_font.parseFcMatchOutput("only|three|fields\n") == null);
     try testz.expectTrue(system_font.parseFcMatchOutput("") == null);
     try testz.expectTrue(system_font.parseFcMatchOutput("|empty|file|0") == null);
+}
+
+pub fn codepointPatternAsksForMonospaceTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [system_font.codepoint_pattern_len]u8 = undefined;
+    try testz.expectEqualStr(system_font.codepointPattern(&buf, 0x23f5), "monospace:charset=23f5");
+    try testz.expectEqualStr(system_font.codepointPattern(&buf, 0x10ffff), "monospace:charset=10ffff");
+}
+
+pub fn codepointOutputParsesTest(_: std.Io, _: std.mem.Allocator) !void {
+    const raw = system_font.parseCodepointOutput("/f/A|b.ttc|2|20-7e a0-377 23f5\n").?;
+    // A `|` in the file name stays in the file name.
+    try testz.expectEqualStr(raw.file, "/f/A|b.ttc");
+    try testz.expectEqual(raw.index, @as(i32, 2));
+    try testz.expectEqualStr(raw.charset, "20-7e a0-377 23f5");
+    try testz.expectTrue(system_font.parseCodepointOutput("no fields") == null);
+    try testz.expectTrue(system_font.parseCodepointOutput("|0|20-7e") == null);
+    try testz.expectTrue(system_font.parseCodepointOutput("/f|x|20-7e") == null);
+}
+
+pub fn charsetHasReadsRangesTest(_: std.Io, _: std.mem.Allocator) !void {
+    const cs = "20-7e a0-377 38c 23f0-23f5";
+    try testz.expectTrue(system_font.charsetHas(cs, 'A'));
+    try testz.expectTrue(system_font.charsetHas(cs, 0x38c));
+    try testz.expectTrue(system_font.charsetHas(cs, 0x23f5));
+    try testz.expectFalse(system_font.charsetHas(cs, 0x23f6));
+    try testz.expectFalse(system_font.charsetHas(cs, 0x7f));
+    try testz.expectFalse(system_font.charsetHas("", 'A'));
+    try testz.expectTrue(system_font.charsetHas("zz 41", 'A')); // a bad token is skipped
 }
 
 pub fn genericAliasRecognizedTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -1962,4 +1998,109 @@ pub fn windowCloseConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectTrue(parse(arena, alloc, "config = { window_close = \"confirm\" }").window_close == .confirm);
     try testz.expectTrue(parse(arena, alloc, "config = { window_close = \"close\" }").window_close == .close);
     try testz.expectTrue(parse(arena, alloc, "config = { window_close = \"maybe\" }").window_close == .ask);
+}
+
+// ─── font_lookup (fontconfig last fallback) ───────────────────────────
+
+const font_lookup = hs.font_lookup;
+
+/// A `font_lookup.Source` that answers from a fixed table of codepoint
+/// to font name; `load` hands back the name as the font's bytes.
+const FakeFonts = struct {
+    /// Codepoints with a font, and that font's name.
+    table: []const struct { cp: u21, path: []const u8 },
+    locates: std.atomic.Value(u32) = .init(0),
+    loads: std.atomic.Value(u32) = .init(0),
+
+    fn source(self: *FakeFonts) font_lookup.Source {
+        return .{ .ctx = self, .locate = locate, .load = load };
+    }
+
+    fn locate(ctx: ?*anyopaque, gpa: std.mem.Allocator, _: std.Io, cp: u21) ?font_lookup.Located {
+        const self: *FakeFonts = @ptrCast(@alignCast(ctx.?));
+        _ = self.locates.fetchAdd(1, .monotonic);
+        for (self.table) |e| {
+            if (e.cp != cp) continue;
+            const path = gpa.dupeSentinel(u8, e.path, 0) catch return null;
+            return .{ .path = path, .index = 0 };
+        }
+        return null;
+    }
+
+    fn load(ctx: ?*anyopaque, gpa: std.mem.Allocator, _: std.Io, path: [:0]const u8) ?[]u8 {
+        const self: *FakeFonts = @ptrCast(@alignCast(ctx.?));
+        _ = self.loads.fetchAdd(1, .monotonic);
+        return gpa.dupe(u8, path) catch null;
+    }
+};
+
+/// Takes answers until `want` have come or a second has passed.
+fn takeAnswers(io: std.Io, l: *font_lookup.Lookup, out: []font_lookup.Found, want: usize) usize {
+    var n: usize = 0;
+    var tries: u32 = 0;
+    while (n < want and tries < 200) : (tries += 1) {
+        if (l.takeFound()) |f| {
+            out[n] = f;
+            n += 1;
+            continue;
+        }
+        std.Io.sleep(io, std.Io.Duration.fromMilliseconds(5), .awake) catch {};
+    }
+    return n;
+}
+
+pub fn fontLookupSkipsInvisibleCharactersTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectTrue(font_lookup.worthAsking(0x23f5));
+    try testz.expectTrue(font_lookup.worthAsking(0xe0b0)); // private use: a Nerd Font may have it
+    try testz.expectFalse(font_lookup.worthAsking(0x1b));
+    try testz.expectFalse(font_lookup.worthAsking(0x85));
+    try testz.expectFalse(font_lookup.worthAsking(0x200d)); // ZWJ
+    try testz.expectFalse(font_lookup.worthAsking(0xfe0f)); // VS16
+    try testz.expectFalse(font_lookup.worthAsking(0xe0041)); // tag A
+}
+
+/// Each codepoint is asked about once, however often it comes back, and
+/// a font already handed back is neither read nor handed back again.
+pub fn fontLookupAsksOnceAndReadsEachFontOnceTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var fake: FakeFonts = .{ .table = &.{
+        .{ .cp = 0x23f5, .path = "symbols" },
+        .{ .cp = 0x23f4, .path = "symbols" },
+        .{ .cp = 0x4e00, .path = "cjk" },
+    } };
+    var l = font_lookup.Lookup.init(alloc, io, fake.source());
+    defer l.deinit();
+
+    l.request(&.{ 0x23f5, 0x23f5, 0x4e00, 0x1b, 0xfe0f });
+    var got: [4]font_lookup.Found = undefined;
+    const n = takeAnswers(io, &l, &got, 2);
+    defer for (got[0..n]) |f| l.release(f);
+    try testz.expectEqual(n, @as(usize, 2));
+    try testz.expectEqualStr(got[0].data, "symbols");
+    try testz.expectEqual(got[0].cp, @as(u21, 0x23f5));
+    try testz.expectEqualStr(got[1].data, "cjk");
+
+    // Asked again, and a second codepoint of the same font: one more
+    // locate (for 0x23f4), no more reads, no more answers.
+    l.request(&.{ 0x23f5, 0x4e00, 0x23f4 });
+    var more: [1]font_lookup.Found = undefined;
+    const m = takeAnswers(io, &l, &more, 1);
+    defer for (more[0..m]) |f| l.release(f);
+    try testz.expectEqual(m, @as(usize, 0));
+    try testz.expectEqual(fake.locates.load(.monotonic), @as(u32, 3));
+    try testz.expectEqual(fake.loads.load(.monotonic), @as(u32, 2));
+    try testz.expectFalse(l.hasFound());
+}
+
+/// Past `max_added` fonts nothing more is asked about.
+pub fn fontLookupStopsAfterMaxAddedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var fake: FakeFonts = .{ .table = &.{.{ .cp = 0x23f5, .path = "symbols" }} };
+    var l = font_lookup.Lookup.init(alloc, io, fake.source());
+    defer l.deinit();
+    for (0..font_lookup.max_added) |_| l.noteAdded();
+    l.request(&.{0x23f5});
+    var got: [1]font_lookup.Found = undefined;
+    const n = takeAnswers(io, &l, &got, 1);
+    defer for (got[0..n]) |f| l.release(f);
+    try testz.expectEqual(n, @as(usize, 0));
+    try testz.expectEqual(fake.locates.load(.monotonic), @as(u32, 0));
 }

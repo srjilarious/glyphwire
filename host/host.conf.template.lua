@@ -68,6 +68,13 @@
 --     -- text fonts.
 --     font_emoji = true,
 --
+--     -- Last resort for a character no font above has: ask fontconfig
+--     -- for an installed font that has it, the way most terminals do,
+--     -- and add that font (at most 8 this way). The glyph shows a frame
+--     -- after the tofu box would have. Rare once `font_fallback` lists
+--     -- the fonts you prefer. false leaves such characters as tofu.
+--     font_system_fallback = true,
+--
 --     -- Starting cell size in pixels. Clamped to 8..72. At runtime,
 --     -- Ctrl+- / Ctrl++ step it by 2 and Ctrl+0 returns to this value.
 --     font_size = 20.0,

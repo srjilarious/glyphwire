@@ -237,6 +237,12 @@ pub const FontAtlas = struct {
     /// follows Unicode emoji presentation). Follows `setFontSize` and
     /// `cloneAtSize`.
     color: ?ColorAtlas = null,
+    /// Every codepoint a caller asked for that no face has, each recorded
+    /// once for the life of the atlas, so a caller with a system font
+    /// lookup (the host's fontconfig fallback) asks about it only once.
+    missing_seen: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// The `missing_seen` entries not yet handed out by `takeMissing`.
+    missing_new: std.ArrayListUnmanaged(u32) = .empty,
 
     const initial_dim: i32 = 1024;
     const max_dim: i32 = 8192;
@@ -247,7 +253,9 @@ pub const FontAtlas = struct {
     pub fn getChar(self: *FontAtlas, char: u32) ?Character {
         if (self.chars.get(char)) |c| return c;
         self.ensureBlock(char >> 8) catch {};
-        return self.chars.get(char) orelse self.notdefOrNull();
+        if (self.chars.get(char)) |c| return c;
+        self.noteMissing(char);
+        return self.notdefOrNull();
     }
 
     /// Whether some text face really has `cp` -- as opposed to `getChar`
@@ -255,7 +263,29 @@ pub const FontAtlas = struct {
     pub fn hasGlyph(self: *FontAtlas, cp: u32) bool {
         if (self.chars.contains(cp)) return true;
         self.ensureBlock(cp >> 8) catch {};
-        return self.chars.contains(cp);
+        if (self.chars.contains(cp)) return true;
+        self.noteMissing(cp);
+        return false;
+    }
+
+    /// Records `cp` as asked for but drawn as tofu (see `missing_seen`).
+    /// Control characters are left out: no font is expected to draw them.
+    fn noteMissing(self: *FontAtlas, cp: u32) void {
+        if (cp < 0x20 or (cp >= 0x7f and cp < 0xa0)) return;
+        const gop = self.missing_seen.getOrPut(self.alloc, cp) catch return;
+        if (gop.found_existing) return;
+        self.missing_new.append(self.alloc, cp) catch {};
+    }
+
+    /// Hands out the codepoints newly found missing since the last call,
+    /// copied into `out` (as many as fit), and returns how many. Each
+    /// codepoint is handed out once.
+    pub fn takeMissing(self: *FontAtlas, out: []u32) usize {
+        const n = @min(out.len, self.missing_new.items.len);
+        @memcpy(out[0..n], self.missing_new.items[0..n]);
+        std.mem.copyForwards(u32, self.missing_new.items[0 .. self.missing_new.items.len - n], self.missing_new.items[n..]);
+        self.missing_new.shrinkRetainingCapacity(self.missing_new.items.len - n);
+        return n;
     }
 
     fn notdefOrNull(self: *FontAtlas) ?Character {
@@ -284,6 +314,7 @@ pub const FontAtlas = struct {
             };
             i += seq_len;
             self.ensureBlock(cp >> 8) catch {};
+            if (!self.chars.contains(cp)) self.noteMissing(cp);
         }
     }
 
@@ -609,6 +640,32 @@ pub const FontAtlas = struct {
         self.loaded_blocks.clearRetainingCapacity();
     }
 
+    /// Appends a fallback face from raw font bytes only when it has a
+    /// glyph for `cp`: for a font found by asking the system about `cp`
+    /// (the host's fontconfig fallback), where the answer can be the
+    /// system's default font rather than one that has it. A colour
+    /// bitmap font, or bytes stb_truetype can't open, are refused too.
+    /// Returns whether the face was added.
+    pub fn addFallbackFaceIfCovers(self: *FontAtlas, fontData: []const u8, faceIndex: i32, cp: u32) !bool {
+        if (faceIndex < 0) return false;
+        if (color_font.isColorFont(fontData, @intCast(faceIndex))) return false;
+        const owned = try self.alloc.dupe(u8, fontData);
+        var face = FontFace.init(owned, true, faceIndex, self.font_size) catch {
+            self.alloc.free(owned);
+            return false;
+        };
+        if (face.glyphIndex(cp) == 0) {
+            face.deinit(self.alloc);
+            return false;
+        }
+        self.faces.append(self.alloc, face) catch |err| {
+            face.deinit(self.alloc);
+            return err;
+        };
+        self.loaded_blocks.clearRetainingCapacity();
+        return true;
+    }
+
     /// Appends a fallback face read from a font/collection file. `faceIndex`
     /// selects a face inside a `.ttc`; use 0 for a plain font file.
     pub fn addFallbackFaceFromFile(self: *FontAtlas, fontPath: []const u8, faceIndex: i32, alloc: std.mem.Allocator) !void {
@@ -778,6 +835,8 @@ pub const FontAtlas = struct {
         gl.deleteTextures(1, &self.texture.texture);
         self.chars.deinit();
         self.loaded_blocks.deinit();
+        self.missing_seen.deinit(self.alloc);
+        self.missing_new.deinit(self.alloc);
         for (self.faces.items) |*f| f.deinit(self.alloc);
         self.faces.deinit(self.alloc);
         self.alloc.free(self.pixels);

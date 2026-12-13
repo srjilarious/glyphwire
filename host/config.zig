@@ -75,6 +75,10 @@ pub const FontConfig = struct {
     /// `fallbacks` or else the system's (see `host/main.zig`'s
     /// `setUpColorEmoji`). False draws emoji from the text fonts only.
     emoji: bool = true,
+    /// `font_system_fallback`: a character no configured font has is
+    /// looked up through fontconfig as a last resort (see
+    /// `host/font_lookup.zig`). False leaves it as the tofu box.
+    system_fallback: bool = true,
     size: f32 = font_size_default,
 };
 

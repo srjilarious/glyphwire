@@ -15,6 +15,7 @@ const shadow_mod = @import("shadow.zig");
 const scroll = @import("scroll.zig");
 const selection = @import("selection.zig");
 const emoji = @import("emoji.zig");
+const font_lookup_mod = @import("font_lookup.zig");
 const overlays = @import("overlays.zig");
 const capture = @import("capture.zig");
 
@@ -455,6 +456,9 @@ pub const Renderer = struct {
     /// equal, so the first `syncBatches` with a live default atlas always
     /// runs the staleness check once (a no-op: both are already null).
     scaled_atlas_base_size: f32 = -1,
+    /// The fontconfig fallback (`font_lookup.zig`), owned by `main`; null
+    /// when `font_system_fallback = false`. See `pumpSystemFonts`.
+    font_lookup: ?*font_lookup_mod.Lookup = null,
 
     /// One `LayerBatches` per live layer, keyed by **context and** layer
     /// handle. The context half is load-bearing: layer handles are
@@ -851,7 +855,10 @@ pub const Renderer = struct {
         if (!self.ensureShaders(eng)) return;
         const server = self.app.server;
         const fa = eng.defaultFontAtlas();
-        if (fa) |f| self.invalidateScaledAtlasesIfStale(f);
+        if (fa) |f| {
+            self.pumpSystemFonts(f);
+            self.invalidateScaledAtlasesIfStale(f);
+        }
 
         // Reap batches whose layer -- or whose whole context -- no longer
         // exists. Keying by context means a visibility change in one pane
@@ -1840,6 +1847,47 @@ pub const Renderer = struct {
             .x2 => 2.0,
             .x3 => 3.0,
         };
+    }
+
+    /// The fontconfig fallback's frame step: hands the characters the
+    /// atlases drew as tofu since last frame to `font_lookup`, and adds
+    /// the fonts it has found for earlier ones to the default atlas. An
+    /// added font drops the scaled atlases (rebuilt from the default's
+    /// faces on next use) and bumps `text_epoch`, so every layer that drew
+    /// the tofu rebuilds with the glyph. With the fallback off the missing
+    /// lists are still drained, just not asked about.
+    fn pumpSystemFonts(self: *Renderer, default: *host_eng.renderer.FontAtlas) void {
+        const lookup = self.font_lookup;
+        const atlases = [_]?*host_eng.renderer.FontAtlas{
+            default,
+            if (self.scaled_atlas_1_5x) |*a| a else null,
+            if (self.scaled_atlas_2x) |*a| a else null,
+            if (self.scaled_atlas_3x) |*a| a else null,
+        };
+        var buf: [64]u32 = undefined;
+        for (atlases) |maybe| {
+            const a = maybe orelse continue;
+            while (true) {
+                const n = a.takeMissing(&buf);
+                if (n == 0) break;
+                if (lookup) |l| l.request(buf[0..n]);
+            }
+        }
+
+        const l = lookup orelse return;
+        var added = false;
+        while (l.takeFound()) |found| {
+            defer l.release(found);
+            const ok = default.addFallbackFaceIfCovers(found.data, found.index, found.cp) catch false;
+            if (!ok) continue;
+            l.noteAdded();
+            added = true;
+            std.log.info("glyphwire-host: added a system font for U+{X:0>4}", .{found.cp});
+        }
+        if (added) {
+            self.scaled_atlas_base_size = -1;
+            self.text_epoch +%= 1;
+        }
     }
 
     /// Drops every scaled-text atlas when the default atlas's

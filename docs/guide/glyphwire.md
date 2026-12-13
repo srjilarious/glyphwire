@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.36.0.
+This page covers `glyphwire` 0.37.0.
 
 ![gw-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -143,7 +143,8 @@ clipboard (OSC 52 from ordinary terminal programs works too).
   itself, such as Claude Code, vim with `mouse=a` or htop, Alt+wheel
   scrolls 5 times as fast instead (`terminal_alt_wheel_multiplier`).
 - Colour emoji are drawn from a colour emoji font; CJK and other scripts
-  come from the fallback fonts.
+  come from the fallback fonts. A character none of them has is looked up
+  through fontconfig, so any installed font that has it can draw it.
 
 ## Panes, memory and closing
 
@@ -228,6 +229,7 @@ Every option, grouped:
 | `font_face`, `font_face_name` | bundled Noto Sans Mono CJK | The primary font: a bundled name, a path, or a system family (`fc-match`); `font_face_name` picks a face in a `.ttc` |
 | `font_fallback` | bundled JetBrains Mono | Fonts tried for characters the primary lacks; one or a list |
 | `font_emoji` | `true` | Colour emoji from a colour emoji font |
+| `font_system_fallback` | `true` | Ask fontconfig for a font when no configured one has a character |
 | `font_size` | `20.0` | Starting cell size in pixels (Ctrl+0 returns to it) |
 | `cursor_shape`, `cursor_blink`, `cursor_blink_ms` | `"underline"`, `true`, `530` | The caret: `"line"`, `"block"`, `"box"` or `"underline"` |
 | `key_repeat_delay_ms`, `key_repeat_interval_ms` | `500`, `40` | Held-key repeat; programs like zoe ask for their own while focused |

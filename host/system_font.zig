@@ -163,3 +163,87 @@ pub fn resolve(
     const path = std.mem.concatWithSentinel(arena, u8, &.{raw.file}, 0) catch return null;
     return .{ .path = path, .index = raw.index };
 }
+
+/// The `fc-match` pattern asking for a font that has codepoint `cp`,
+/// preferring a monospace one: `monospace:charset=23f5`. fontconfig
+/// weighs the charset above the family, so the answer is a font that has
+/// `cp` when any installed one does, else just the default monospace
+/// font -- which `resolveCodepoint` tells apart by the answer's charset.
+pub fn codepointPattern(buf: []u8, cp: u21) []const u8 {
+    return std.fmt.bufPrint(buf, "monospace:charset={x}", .{cp}) catch unreachable;
+}
+
+/// Room for `codepointPattern`'s longest answer.
+pub const codepoint_pattern_len = "monospace:charset=".len + 6;
+
+/// `fc-match -f` template for `resolveCodepoint`: file, face index and
+/// the font's charset, fontconfig's space-separated hex ranges
+/// (`20-7e a0-377 38c ...`).
+pub const codepoint_output_format = "%{file}|%{index}|%{charset}\n";
+
+/// One `codepoint_output_format` line, split. Slices point into the
+/// caller's buffer.
+pub const RawCodepointMatch = struct {
+    file: []const u8,
+    index: i32,
+    charset: []const u8,
+};
+
+/// Parses the first line of `fc-match -f codepoint_output_format`
+/// output; null when it doesn't carry the three fields.
+pub fn parseCodepointOutput(out: []const u8) ?RawCodepointMatch {
+    const line_end = std.mem.indexOfScalar(u8, out, '\n') orelse out.len;
+    const line = out[0..line_end];
+    // The file name could hold a `|`; the index and charset can't.
+    const last = std.mem.lastIndexOfScalar(u8, line, '|') orelse return null;
+    const mid = std.mem.lastIndexOfScalar(u8, line[0..last], '|') orelse return null;
+    const file = line[0..mid];
+    if (file.len == 0) return null;
+    const index = std.fmt.parseInt(i32, std.mem.trim(u8, line[mid + 1 .. last], " \t\r"), 10) catch return null;
+    return .{ .file = file, .index = index, .charset = line[last + 1 ..] };
+}
+
+/// Whether fontconfig's charset text (`20-7e a0-377 38c`) holds `cp`.
+/// A range that doesn't parse is skipped.
+pub fn charsetHas(charset: []const u8, cp: u21) bool {
+    var it = std.mem.tokenizeAny(u8, charset, " \t\r\n");
+    while (it.next()) |tok| {
+        const dash = std.mem.indexOfScalar(u8, tok, '-');
+        const lo_s = if (dash) |d| tok[0..d] else tok;
+        const hi_s = if (dash) |d| tok[d + 1 ..] else tok;
+        const lo = std.fmt.parseInt(u32, lo_s, 16) catch continue;
+        const hi = std.fmt.parseInt(u32, hi_s, 16) catch continue;
+        if (cp >= lo and cp <= hi) return true;
+    }
+    return false;
+}
+
+/// Runs `fc-match` for a font that has `cp` (`codepointPattern`) and
+/// returns it only when its charset really holds `cp`. The returned path
+/// is `gpa`'s, the caller's to free. Null when `fc-match` can't run,
+/// answers with nothing usable, or offers a font without `cp` (nothing
+/// installed has it). Quiet: this runs for every character no configured
+/// font has, and most of those have no font at all.
+pub fn resolveCodepoint(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    environ_map: *const std.process.Environ.Map,
+    cp: u21,
+) ?Match {
+    var buf: [codepoint_pattern_len]u8 = undefined;
+    const pattern = codepointPattern(&buf, cp);
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "fc-match", "-f", codepoint_output_format, pattern },
+        .environ_map = environ_map,
+        // A CJK font's charset runs to thousands of ranges.
+        .stdout_limit = .limited(4 * 1024 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    }) catch return null;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    if (!res.term.success()) return null;
+    const raw = parseCodepointOutput(res.stdout) orelse return null;
+    if (!charsetHas(raw.charset, cp)) return null;
+    const path = std.mem.concatWithSentinel(gpa, u8, &.{raw.file}, 0) catch return null;
+    return .{ .path = path, .index = raw.index };
+}
