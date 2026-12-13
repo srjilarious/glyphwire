@@ -40,6 +40,12 @@ pub const space_marker = "\u{00b7}";
 /// one cell wide, so it can't overflow the run even at `tab_width = 1`.
 pub const tab_marker = "\u{2192}";
 
+/// What a byte sequence that isn't valid UTF-8 is drawn with: U+FFFD
+/// REPLACEMENT CHARACTER, one cell wide. A truncated sequence at the
+/// end of a line is one of these however many bytes it has.
+pub const replacement_cp: u21 = 0xFFFD;
+pub const replacement = "\u{FFFD}";
+
 /// The display settings a line is laid out under. Both come from the
 /// `Editor` (`zoe.conf`, or `:set` at runtime) -- see `editor.Editor`.
 pub const Opts = struct {
@@ -116,15 +122,23 @@ pub const Cells = struct {
 
         const seq = std.unicode.utf8ByteSequenceLength(self.text[start]) catch 1;
         const end = @min(start + seq, self.text.len);
-        const cp = std.unicode.utf8Decode(self.text[start..end]) catch 0xFFFD;
-        const w = glyphwire.codepointWidth(cp);
+        // A sequence cut short by the end of `text` -- a file with a
+        // truncated character, or a prefix measured up to a caret that
+        // sits inside one -- is one replacement cell. It must not reach
+        // `utf8Decode`, which asserts the length matches the lead byte.
+        const cp: ?u21 = if (end - start == seq)
+            std.unicode.utf8Decode(self.text[start..end]) catch null
+        else
+            null;
+        const w = glyphwire.codepointWidth(cp orelse replacement_cp);
         self.i = end;
         self.col += w;
         return .{
             .src = start,
             .col = col,
             .width = w,
-            .bytes = self.text[start..end],
+            // Bad bytes are drawn as U+FFFD, never sent on raw.
+            .bytes = if (cp != null) self.text[start..end] else replacement,
             .glyph_cols = w,
             .marker = false,
         };

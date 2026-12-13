@@ -607,6 +607,19 @@ pub fn mokuroDisplayWidthCountsCjkAsTwoCellsTest(_: std.Io, _: std.mem.Allocator
     try testz.expectEqual(mokuro.displayWidth(""), 0);
 }
 
+pub fn mokuroTruncatedCharacterIsOneCellTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    // The first two bytes of a three-byte kana: one cell in every
+    // measure, and never handed short to `utf8Decode`.
+    const cut = "a\xe3\x81";
+    try testz.expectEqual(mokuro.displayWidth(cut), 2);
+    try testz.expectEqual(mokuro.columnToByte(cut, 1), 1);
+    try testz.expectEqual(mokuro.columnToByte(cut, 2), cut.len);
+    const rows = try mokuro.wrap(alloc, cut, 1);
+    defer alloc.free(rows);
+    try testz.expectEqual(rows.len, 2);
+    try testz.expectEqualStr(rows[1], "\xe3\x81");
+}
+
 pub fn mokuroWrapsJapaneseByCellWidthTest(_: std.Io, alloc: std.mem.Allocator) !void {
     // Six kana = 12 cells; at 6 columns that is three kana a row.
     const rows = try mokuro.wrap(alloc, "あいうえおか", 6);

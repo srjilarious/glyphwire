@@ -511,7 +511,13 @@ pub const WrapIterator = struct {
             }
             const cp_len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
             const end = @min(i + cp_len, text.len);
-            const cw: usize = codepointWidth(std.unicode.utf8Decode(text[i..end]) catch 0xFFFD);
+            // A sequence cut short by the end of `text` is one U+FFFD
+            // cell; `utf8Decode` asserts the length matches the lead byte.
+            const cp: u21 = if (end - i == cp_len)
+                std.unicode.utf8Decode(text[i..end]) catch 0xFFFD
+            else
+                0xFFFD;
+            const cw: usize = codepointWidth(cp);
             if (w + cw > self.width) {
                 if (text[i] == ' ') {
                     self.pos = i;

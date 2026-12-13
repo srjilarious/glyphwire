@@ -1398,6 +1398,9 @@ pub fn wrapIteratorBreaksAtWordsTest(_: std.Io, _: std.mem.Allocator) !void {
     try expectWrap("fits", 10, &.{"fits"});
     try expectWrap("", 10, &.{});
     try expectWrap("   ", 10, &.{});
+    // A character cut short by the end of the text is one cell, not a
+    // panic in `utf8Decode`.
+    try expectWrap("ab\xe2\x80", 2, &.{ "ab", "\xe2\x80" });
     try expectWrap("anything", 0, &.{});
 }
 

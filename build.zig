@@ -145,7 +145,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-read",
-        .version = "0.15.1",
+        .version = "0.15.2",
         .root = "read/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "zargunaught", "read_support", "applib" },
         .lua = true,
@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.37.0",
+        .version = "0.37.1",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,

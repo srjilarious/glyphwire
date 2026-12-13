@@ -42,7 +42,9 @@ pub fn displayWidth(text: []const u8) usize {
     var i: usize = 0;
     while (i < text.len) {
         const len = std.unicode.utf8ByteSequenceLength(text[i]) catch return text.len;
-        if (i + len > text.len) break;
+        // A sequence cut short by the end of `text` is one cell, as
+        // `columnToByte` and `wrap` count it.
+        if (i + len > text.len) return w + 1;
         const cp = std.unicode.utf8Decode(text[i .. i + len]) catch {
             i += len;
             w += 1;
@@ -66,6 +68,9 @@ pub fn columnToByte(text: []const u8, col: usize) usize {
     while (i < text.len) {
         const len = std.unicode.utf8ByteSequenceLength(text[i]) catch return i;
         const end = @min(i + len, text.len);
+        // A sequence cut short by the end of `text` is one cell, and
+        // must not reach `utf8Decode`, which asserts its length.
+        if (end - i != len) return if (col < w + 1) i else text.len;
         const cp = std.unicode.utf8Decode(text[i..end]) catch {
             // An invalid byte counts as one column-wide -- same fallback
             // `displayWidth` uses.
@@ -131,6 +136,8 @@ pub fn wrap(alloc: std.mem.Allocator, text: []const u8, cols: usize) std.mem.All
         const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
         const end = @min(i + len, text.len);
         const cw: usize = blk: {
+            // Cut short by the end of `text`: one cell, never decoded.
+            if (end - i != len) break :blk 1;
             const cp = std.unicode.utf8Decode(text[i..end]) catch break :blk 1;
             break :blk glyphwire.codepointWidth(cp);
         };

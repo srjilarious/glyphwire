@@ -1442,6 +1442,26 @@ pub fn tabsExpandToTheNextStopTest(_: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqualStr(b.items, "  x");
 }
 
+pub fn truncatedCharacterIsOneReplacementCellTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const opts = zoe.display.Opts{};
+    // "a" then the first two bytes of the three-byte em-dash: what the
+    // caret's prefix looks like when the caret sits inside the dash.
+    // That once reached `utf8Decode` short and panicked.
+    const cut = "a\xe2\x80";
+    try testz.expectEqual(zoe.display.width(cut, opts), 2);
+    try testz.expectEqual(zoe.display.colOfByte(cut, 1, opts), 1);
+    var a = try cols(alloc, cut, 0, 2, opts);
+    defer a.deinit(alloc);
+    try testz.expectEqualStr(a.items, "a" ++ zoe.display.replacement);
+
+    // A lone lead byte, and a full-length sequence with a bad
+    // continuation, draw as U+FFFD too rather than as raw bytes.
+    try testz.expectEqual(zoe.display.width("\xe3", opts), 1);
+    var b = try cols(alloc, "\xc3(x", 0, 2, opts);
+    defer b.deinit(alloc);
+    try testz.expectEqualStr(b.items, zoe.display.replacement ++ "x");
+}
+
 pub fn tabColumnsMapBothWaysTest(_: std.Io, _: std.mem.Allocator) !void {
     const opts = zoe.display.Opts{ .tab_width = 4 };
     const text = "\tab";

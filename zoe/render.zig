@@ -14,6 +14,7 @@ const editor = @import("editor.zig");
 const display = @import("display.zig");
 const lineedit = @import("applib").lineedit;
 const softwrap = @import("wrap.zig");
+const motion = @import("motion.zig");
 const rowcount = @import("rowcount.zig");
 const search = @import("search.zig");
 const tree_mod = @import("tree.zig");
@@ -1516,7 +1517,11 @@ pub fn scrollGroupTo(self: *Ui, g: *Group, row: usize, col: usize) void {
     const first_whole = if (slot.top_sub > 0 and slot.top_line + 1 <= last_whole) slot.top_line + 1 else slot.top_line;
     const clamped_line = std.math.clamp(cur.line, first_whole, last_whole);
     if (clamped_line != cur.line) {
-        slot.ed.cursor = slot.ed.buf.offsetOf(.{ .line = clamped_line, .col = cur.col });
+        // Snapped to a character boundary the way `j` / `k` are: the
+        // byte column it had can land inside a multi-byte character on
+        // the new line, and the caret measured there would be cut short.
+        const eol = slot.ed.mode == .insert or slot.ed.mode == .select;
+        slot.ed.cursor = motion.atColumn(slot.ed.buf, clamped_line, cur.col, eol);
     }
     // Left on the top line -- one taller than the pane, with no whole
     // line to go to -- the cursor has to be on one of its rows the pane
