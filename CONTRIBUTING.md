@@ -277,21 +277,7 @@ owns the behaviour, and for the protocol, the relevant section of
 `docs/protocol.md`. A central log grows too big to read and drifts from
 the code; a comment moves and dies with the code it explains.
 `scripts/check-doc-refs.py` (run by CI) fails on a pointer to the old
-`decisions.md` or `roadmap.md`.
-
-`docs/decisions/` is something else: one short dated file per piece of
-work (`2026-11-21-zoe-atomic-save.md`), written when it lands, recording
-the choices that were put to a person and what they picked, the options
-turned down, and the versions it shipped in. It is a record of when and
-why a direction was taken, read when someone asks "why did we do it
-this way?" months later. It is not where the code's reasoning lives:
-
-- Anything a reader of the code needs goes in the code's own comments
-  and `//!` docs, even if a decisions file says it too.
-- Code never points at a decisions file. Files are not updated after
-  they land, so a link from code would go stale the first time the code
-  changes. `check-doc-refs.py` fails on `docs/decisions/` in a `.zig`
-  file.
+`decisions.md`, `roadmap.md` or `docs/decisions/` folder.
 
 Bear in mind the protocol is CC-BY-4.0 and meant to be implemented by
 people who will never read this repository. Write for them.
