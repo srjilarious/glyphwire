@@ -43,7 +43,8 @@ fi
 # by side, in its own theme); @WS@ is replaced by the workspace file's
 # path. shell replays several lines (each scene's lines run as if typed,
 # one per line), and view draws the logo inline below a listing. Scenes name gw-ls rather than ls, which is
-# /usr/bin/ls without an alias.
+# /usr/bin/ls without an alias. ls-git lists a throwaway repository built
+# below (@GIT@) so every status mark shows whatever state this one is in.
 declare -A scenes=(
     [ls-grid]='gw-ls'
     [ls-table]='gw-ls -l -S scripts'
@@ -56,6 +57,7 @@ declare -A scenes=(
     [gwmd-light]='gwmd docs/zoe-keys.md'
     [shell]=$'cd docs\ngw-ls -S\ngit log --oneline -4\nfalse'
     [view]=$'gw-ls -S assets\ngw-view assets/glyphwire_icon.png'
+    [ls-git]=$'cd @GIT@\nclear\ngw-ls -S\ngw-ls -l -S'
 )
 
 # scene name -> built-in theme name for a scene shot in a theme other than
@@ -66,7 +68,7 @@ declare -A scene_themes=(
 
 wanted=("$@")
 if [[ ${#wanted[@]} -eq 0 ]]; then
-    wanted=(ls-grid ls-table demo zoe salacommander gwmd grep zoe-split gwmd-light shell view)
+    wanted=(ls-grid ls-table demo zoe salacommander gwmd grep zoe-split gwmd-light shell view ls-git)
 fi
 
 echo "==> building (zig build)"
@@ -92,6 +94,48 @@ cat > "$ws_file" <<WS
 }
 WS
 
+# The ls-git fixture: one file for each mark gw-ls draws (modified,
+# staged, renamed, untracked, deleted, ignored) and a directory that rolls
+# up the worst mark inside it. Dates are pinned so the long listing's
+# times don't change from run to run.
+# It sits at a fixed, short path because the prompt shows it.
+git_dir="${TMPDIR:-/tmp}/glyphwire-demo"
+if [[ -e "$git_dir" ]]; then
+    echo "error: $git_dir already exists; remove it to shoot ls-git" >&2
+    exit 1
+fi
+trap 'rm -f "$tmp_script"; rm -rf "$tmp_dir" "$git_dir"' EXIT
+mkdir -p "$git_dir/src" "$git_dir/docs" "$git_dir/build"
+(
+    cd "$git_dir"
+    export GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.invalid
+    export GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.invalid
+    export GIT_AUTHOR_DATE="2026-12-01T10:00:00" GIT_COMMITTER_DATE="2026-12-01T10:00:00"
+    git init -q -b main
+    printf 'build/\n*.log\n' > .gitignore
+    printf '# demo\n' > README.md
+    printf 'const std = @import("std");\n' > src/main.zig
+    printf 'pub fn parse() void {}\n' > src/parser.zig
+    printf 'pub fn old() void {}\n' > src/legacy.zig
+    printf 'notes\n' > docs/notes.md
+    printf 'MIT\n' > LICENSE
+    printf '[build]\n' > config.toml
+    printf '## 0.1.0\n' > CHANGELOG.md
+    printf 'all:\n' > Makefile
+    git add -A && git commit -q -m init
+    printf '\nModified in the working tree.\n' >> README.md
+    printf 'pub fn lex() void {}\n' >> src/parser.zig
+    printf 'staged\n' >> Makefile && git add Makefile
+    git mv LICENSE LICENSE.md
+    git rm -q src/legacy.zig
+    rm docs/notes.md
+    git rm -q config.toml
+    rm CHANGELOG.md
+    printf 'new\n' > TODO.md
+    printf 'out\n' > build/app && printf 'log\n' > debug.log
+    find . -path ./.git -prune -o -exec touch -h -d "2026-12-01 10:00" {} +
+)
+
 for scene in "${wanted[@]}"; do
     cmds="${scenes[$scene]:-}"
     if [[ -z "$cmds" ]]; then
@@ -100,6 +144,7 @@ for scene in "${wanted[@]}"; do
     fi
 
     cmds="${cmds//@WS@/$ws_file}"
+    cmds="${cmds//@GIT@/$git_dir}"
     printf '%s\n' "$cmds" > "$tmp_script"
     png="$out_dir/$scene.png"
     echo "==> $scene  ->  $png   (commands: $cmds)"
@@ -118,6 +163,9 @@ config = {
     cursor_shape = "underline",
     grid_cols = 150,
     grid_rows = 30,
+    -- A bare shell in one pane: no gmux, no systemd scopes around it.
+    default_program = false,
+    pane_scopes = false,
 }
 HOST
     theme="${scene_themes[$scene]:-}"
@@ -134,7 +182,11 @@ HOST
         GLYPHWIRE_NO_HISTORY=1
     )
 
-    env "${scene_env[@]}" GLYPHWIRE_SHELL_SCRIPT="$tmp_script" \
+    # Run from inside a glyphwire window, the outer session's variables
+    # would point the shot's programs at that session instead.
+    env -u GLYPHWIRE_SOCK -u GLYPHWIRE_TOKEN -u GLYPHWIRE_CTX -u GLYPHWIRE_PANE \
+        -u GLYPHWIRE_RESULT_FD \
+        "${scene_env[@]}" GLYPHWIRE_SHELL_SCRIPT="$tmp_script" \
         timeout "$host_timeout" ./zig-out/bin/glyphwire \
         --screenshot "$png" --screenshot-delay-ms "$delay_ms" \
         || echo "warning: host exited non-zero for '$scene'" >&2

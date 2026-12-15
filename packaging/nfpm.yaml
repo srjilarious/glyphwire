@@ -5,8 +5,9 @@
 # tarball holds, moved under /usr. Paths are relative to the repo root,
 # which is where the workflow runs nfpm from.
 #
-#   VERSION=0.11.0 nfpm package -f packaging/nfpm.yaml -p deb -t .
-#   VERSION=0.11.0 nfpm package -f packaging/nfpm.yaml -p archlinux -t .
+#   export VERSION="$(sed -n 's/^ *\.version = "\(.*\)",$/\1/p' build.zig.zon)"
+#   nfpm package -f packaging/nfpm.yaml -p deb -t .
+#   nfpm package -f packaging/nfpm.yaml -p archlinux -t .
 
 name: glyphwire
 # nfpm's Go-style arch name; it writes amd64 into the .deb and x86_64

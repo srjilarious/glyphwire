@@ -31,6 +31,8 @@ status comes from `git status`, and if that takes longer than
 `git_timeout_ms` (250 ms) the listing is drawn without marks rather than
 late.
 
+![gw-ls -S and gw-ls -l -S in a git working tree](../images/ls-git.png)
+
 Tracked files that were deleted, and folders that are gone entirely,
 are still listed: struck through, with ✗ (yellow when the deletion
 isn't staged, green after `git rm`). They have no size or owner in
