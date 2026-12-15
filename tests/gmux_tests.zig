@@ -219,3 +219,119 @@ pub fn moveToAWindowEdgeKeepsUntouchedRatiosTest(_: std.Io, alloc: std.mem.Alloc
     try testz.expectEqual(w_col[0], 16);
     try testz.expectEqual(w_col[1], 7);
 }
+
+// ── Starting layouts ────────────────────────────────────────────────────
+
+const startlayout = gmux.startlayout;
+
+/// Three equal children along a row: the first against the other two
+/// (1:2), then those two (1:1), each new pane after the one it split.
+pub fn layoutPlanChainsEqualChildrenTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const kids = [_]startlayout.Node{
+        .{ .kind = .{ .pane = .{ .run = "a" } } },
+        .{ .kind = .{ .pane = .{ .run = "b" } } },
+        .{ .kind = .{ .pane = .{ .run = "c" } } },
+    };
+    const root: startlayout.Node = .{ .kind = .{ .split = .{ .axis = .row, .children = &kids } } };
+    const p = try startlayout.plan(alloc, &root);
+    defer p.deinit(alloc);
+
+    try testz.expectEqual(p.steps.len, 2);
+    try testz.expectEqual(p.steps[0].target, 0);
+    try testz.expectEqual(p.steps[0].made, 1);
+    try testz.expectEqual(p.steps[0].first, 1);
+    try testz.expectEqual(p.steps[0].second, 2);
+    try testz.expectEqual(p.steps[1].target, 1);
+    try testz.expectEqual(p.steps[1].made, 2);
+    try testz.expectEqual(p.steps[1].second, 1);
+    try testz.expectEqualStr(p.panes[0].run.?, "a");
+    try testz.expectEqualStr(p.panes[1].run.?, "b");
+    try testz.expectEqualStr(p.panes[2].run.?, "c");
+    try testz.expectEqual(p.focusSlot(), 0);
+}
+
+/// A nested split is laid out in the slot its parent gave it, after the
+/// parent's own split: sizes weigh in, and `focus` picks the slot.
+pub fn layoutPlanNestsAndFocusesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const right = [_]startlayout.Node{
+        .{ .kind = .{ .pane = .{ .run = "top" } } },
+        .{ .size = 2, .kind = .{ .pane = .{ .run = "bottom", .focus = true } } },
+    };
+    const kids = [_]startlayout.Node{
+        .{ .size = 3, .kind = .{ .pane = .{ .run = "left" } } },
+        .{ .kind = .{ .split = .{ .axis = .column, .children = &right } } },
+    };
+    const root: startlayout.Node = .{ .kind = .{ .split = .{ .axis = .row, .children = &kids } } };
+    const p = try startlayout.plan(alloc, &root);
+    defer p.deinit(alloc);
+
+    try testz.expectEqual(p.steps.len, 2);
+    try testz.expectTrue(p.steps[0].axis == .row);
+    try testz.expectEqual(p.steps[0].first, 3);
+    try testz.expectEqual(p.steps[0].second, 1);
+    try testz.expectTrue(p.steps[1].axis == .column);
+    try testz.expectEqual(p.steps[1].target, 1);
+    try testz.expectEqual(p.steps[1].second, 2);
+    try testz.expectEqualStr(p.panes[p.focusSlot()].run.?, "bottom");
+}
+
+pub fn layoutResolveCwdTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const home = "/home/u";
+    const base = "/work";
+    const cases = [_]struct { in: []const u8, want: ?[]const u8 }{
+        .{ .in = "~", .want = "/home/u" },
+        .{ .in = "~/notes", .want = "/home/u/notes" },
+        .{ .in = "/abs", .want = "/abs" },
+        .{ .in = "src", .want = "/work/src" },
+    };
+    for (cases) |c| {
+        const got = try startlayout.resolveCwd(alloc, c.in, home, base);
+        defer if (got) |g| alloc.free(g);
+        try testz.expectEqualStr(got.?, c.want.?);
+    }
+    try testz.expectTrue(try startlayout.resolveCwd(alloc, "~/x", null, base) == null);
+}
+
+/// `layout` and `layouts` from gmux.conf.lua: bare strings are panes,
+/// named layouts come back sorted, and a bad `split` falls back to a row.
+pub fn layoutConfigReadsLuaTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = gmux.config.loadSource(alloc,
+        \\config = {
+        \\  layout = { split = "column", "gw-ls", { run = "zoe", size = 2, focus = true, cwd = "~/src" } },
+        \\  layouts = {
+        \\    zz = { run = "gwmd" },
+        \\    aa = { split = "diagonal", {}, {} },
+        \\    empty = { split = "row" },
+        \\  },
+        \\}
+    );
+    defer cfg.deinit();
+
+    const root = cfg.layout.?;
+    const kids = root.kind.split.children;
+    try testz.expectTrue(root.kind.split.axis == .column);
+    try testz.expectEqual(kids.len, 2);
+    try testz.expectEqualStr(kids[0].kind.pane.run.?, "gw-ls");
+    try testz.expectEqual(kids[1].size, 2);
+    try testz.expectTrue(kids[1].kind.pane.focus);
+    try testz.expectEqualStr(kids[1].kind.pane.cwd.?, "~/src");
+
+    try testz.expectEqual(cfg.layouts.len, 3);
+    try testz.expectEqualStr(cfg.layouts[0].name, "aa");
+    try testz.expectEqualStr(cfg.layouts[1].name, "empty");
+    try testz.expectEqualStr(cfg.layouts[2].name, "zz");
+    try testz.expectTrue(cfg.layouts[0].root.kind.split.axis == .row);
+    // A split with no children is a plain shell.
+    try testz.expectTrue(cfg.layouts[1].root.kind == .pane);
+}
+
+/// A `--layout` file assigns a global `layout`; one that doesn't is an
+/// error gmux reports before it starts.
+pub fn layoutFromFileSourceTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const node = try gmux.config.layoutFromSource(arena.allocator(), "layout = { split = \"row\", \"a\", \"b\" }");
+    try testz.expectEqual(node.kind.split.children.len, 2);
+    try testz.expectError(gmux.config.layoutFromSource(arena.allocator(), "x = 1"), error.NoLayoutInFile);
+    try testz.expectError(gmux.config.layoutFromSource(arena.allocator(), "layout = {"), error.LayoutFileFailed);
+}

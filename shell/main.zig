@@ -322,7 +322,19 @@ pub fn main(init: std.process.Init) !void {
         try spawnOwnServer(init.io, arena, init.environ_map);
 
     if (args.len < 2) {
-        return runPrompt(init.io, alloc, socket_path, init.environ_map, null, null);
+        return runPrompt(init.io, alloc, socket_path, init.environ_map, null, null, null);
+    }
+
+    // `--type <line>`: the prompt as usual, with `line` run first as if
+    // typed at it, and the prompt kept after. What a gmux layout pane's
+    // `run` is (`gmux/startlayout.zig`): quitting the program it started
+    // leaves a shell, not a closed pane.
+    if (std.mem.eql(u8, args[1], "--type")) {
+        const line: []const u8 = if (args.len > 2) args[2] else {
+            std.debug.print("gw-shell: --type needs a command line\n", .{});
+            return error.TypeArgMissing;
+        };
+        return runPrompt(init.io, alloc, socket_path, init.environ_map, null, null, line);
     }
 
     // `--embed <context>,<layer>[,<control-fd>]`: the prompt as a panel
@@ -337,7 +349,7 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("gw-shell: --embed '{s}' isn't <context>,<layer>[,<control-fd>]\n", .{value});
             return error.EmbedArgsMalformed;
         };
-        return runPrompt(init.io, alloc, socket_path, init.environ_map, opts, null);
+        return runPrompt(init.io, alloc, socket_path, init.environ_map, opts, null, null);
     }
 
     // `--context <handle>`: the prompt on a context glyphwire-host made
@@ -353,7 +365,7 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("gw-shell: --context '{s}' isn't a context handle\n", .{value});
             return error.ContextArgMalformed;
         };
-        return runPrompt(init.io, alloc, socket_path, init.environ_map, null, handle);
+        return runPrompt(init.io, alloc, socket_path, init.environ_map, null, handle, null);
     }
 
     // `--run [--] <command> [args...]`: that one program on a terminal of
@@ -640,7 +652,8 @@ fn promptClick(prompt: *Prompt, mev: glyphwire.MouseButtonEvent) !void {
 ///
 /// The connections, the embed control pipe and the `Prompt` itself live in
 /// this frame (their `defer`s are here); the phases below do the rest:
-/// `seedPromptEnv`, `preparePrompt`, `runStartupScript`, then
+/// `seedPromptEnv`, `preparePrompt`, `runStartupScript`, the `--type`
+/// line, then
 /// `promptEventLoop` until the shell exits.
 fn runPrompt(
     io: std.Io,
@@ -650,6 +663,8 @@ fn runPrompt(
     embed_opts: ?embed.Options,
     /// `--context`: the context to draw on instead of the one on screen.
     own_context: ?glyphwire.ContextHandle,
+    /// `--type`: a line run as if typed, once the prompt is up.
+    typed: ?[]const u8,
 ) !void {
     // Before either connection: if a window manager seated this shell in a
     // pane, both the drawing `Client` and the `InputListener` below have to
@@ -705,6 +720,11 @@ fn runPrompt(
 
     try preparePrompt(&prompt, io, alloc, environ_map);
     if (runStartupScript(&prompt, io, alloc, environ_map)) return;
+    if (typed) |line| {
+        try prompt.setLine(line);
+        try prompt.submitLine();
+        if (prompt.should_exit) return;
+    }
     try promptEventLoop(&prompt, io, alloc, listener);
     // A panel's programs belong to the program hosting the panel, which
     // is not going anywhere; only a shell with a screen of its own keeps

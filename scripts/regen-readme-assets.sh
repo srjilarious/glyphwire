@@ -45,6 +45,10 @@ fi
 # one per line), and view draws the logo inline below a listing. Scenes name gw-ls rather than ls, which is
 # /usr/bin/ls without an alias. ls-git lists a throwaway repository built
 # below (@GIT@) so every status mark shows whatever state this one is in.
+# gmux runs no commands at the prompt: it is the window's default_program,
+# started on a layout (see scene_gmux_conf below) of zoe, gw-ls,
+# salacommander and gwmd in that same repository, zoe focused so the
+# other three are dimmed.
 declare -A scenes=(
     [ls-grid]='gw-ls'
     [ls-table]='gw-ls -l -S scripts'
@@ -58,6 +62,40 @@ declare -A scenes=(
     [shell]=$'cd docs\ngw-ls -S\ngit log --oneline -4\nfalse'
     [view]=$'gw-ls -S assets\ngw-view assets/glyphwire_icon.png'
     [ls-git]=$'cd @GIT@\nclear\ngw-ls -S\ngw-ls -l -S'
+    [gmux]='# started by default_program'
+)
+
+# The gmux scene's gmux.conf.lua (@GIT@ is the fixture repository).
+scene_gmux_conf='config = {
+    layout = {
+        split = "row",
+        { split = "column", size = 11,
+            { run = "zoe --line 126 src/layout.zig", cwd = "@GIT@", size = 3, focus = true },
+            { run = "gw-ls -l -S", cwd = "@GIT@", size = 2 },
+        },
+        { split = "column", size = 9,
+            { run = "salacommander . src", cwd = "@GIT@" },
+            { run = "gwmd README.md", cwd = "@GIT@" },
+        },
+    },
+}'
+
+# scene name -> host.conf.lua lines that differ from the defaults below:
+# the gmux scene needs a bigger grid for four panes, gmux itself as the
+# default program, and only the unfocused panes dimmed (a shot's window
+# may never get the keyboard, which would dim the focused pane too).
+declare -A scene_host=(
+    [gmux]='    font_size = 20.0,
+    grid_cols = 170,
+    grid_rows = 50,
+    default_program = "gmux",
+    pane_dim_unfocused_window = false,'
+)
+
+# scene name -> screenshot delay in ms, for scenes slower to settle than
+# GLYPHWIRE_SHOT_DELAY_MS.
+declare -A scene_delay=(
+    [gmux]=9000
 )
 
 # scene name -> built-in theme name for a scene shot in a theme other than
@@ -68,7 +106,7 @@ declare -A scene_themes=(
 
 wanted=("$@")
 if [[ ${#wanted[@]} -eq 0 ]]; then
-    wanted=(ls-grid ls-table demo zoe salacommander gwmd grep zoe-split gwmd-light shell view ls-git)
+    wanted=(ls-grid ls-table demo zoe salacommander gwmd grep zoe-split gwmd-light shell view ls-git gmux)
 fi
 
 echo "==> building (zig build)"
@@ -97,7 +135,8 @@ WS
 # The ls-git fixture: one file for each mark gw-ls draws (modified,
 # staged, renamed, untracked, deleted, ignored) and a directory that rolls
 # up the worst mark inside it. Dates are pinned so the long listing's
-# times don't change from run to run.
+# times don't change from run to run. src/layout.zig (gmux's own layout
+# reader) and the README give the gmux scene's zoe and gwmd real text.
 # It sits at a fixed, short path because the prompt shows it.
 git_dir="${TMPDIR:-/tmp}/glyphwire-demo"
 if [[ -e "$git_dir" ]]; then
@@ -113,7 +152,28 @@ mkdir -p "$git_dir/src" "$git_dir/docs" "$git_dir/build"
     export GIT_AUTHOR_DATE="2026-12-01T10:00:00" GIT_COMMITTER_DATE="2026-12-01T10:00:00"
     git init -q -b main
     printf 'build/\n*.log\n' > .gitignore
-    printf '# demo\n' > README.md
+    cp "$repo_root/gmux/startlayout.zig" src/layout.zig
+    cat > README.md <<'MD'
+# demo
+
+A small project to show **glyphwire** with. Every pane in this window is
+its own program, and gmux only decides where each one goes.
+
+## Layout
+
+| Pane | Program | Shows |
+|---|---|---|
+| Top left | zoe | the code |
+| Bottom left | gw-ls | git status |
+| Right | salacommander | the same, as a file manager |
+
+## Building
+
+```sh
+zig build
+zig build test
+```
+MD
     printf 'const std = @import("std");\n' > src/main.zig
     printf 'pub fn parse() void {}\n' > src/parser.zig
     printf 'pub fn old() void {}\n' > src/legacy.zig
@@ -123,7 +183,8 @@ mkdir -p "$git_dir/src" "$git_dir/docs" "$git_dir/build"
     printf '## 0.1.0\n' > CHANGELOG.md
     printf 'all:\n' > Makefile
     git add -A && git commit -q -m init
-    printf '\nModified in the working tree.\n' >> README.md
+    printf '\n- Modified in the working tree.\n' >> README.md
+    sed -i 's/max_panes: usize = 64/max_panes: usize = 96/' src/layout.zig
     printf 'pub fn lex() void {}\n' >> src/parser.zig
     printf 'staged\n' >> Makefile && git add Makefile
     git mv LICENSE LICENSE.md
@@ -156,7 +217,9 @@ for scene in "${wanted[@]}"; do
     # the temp dir too, so a run leaves no trace in your own.
     cfg="$tmp_dir/config-$scene"
     mkdir -p "$cfg"
-    cat > "$cfg/host.conf.lua" <<'HOST'
+    # Lua takes the last of a key given twice, so a scene's own lines
+    # (scene_host) go after the defaults and win.
+    cat > "$cfg/host.conf.lua" <<HOST
 config = {
     font_face = "DejaVuSansM Nerd Font Mono",
     font_size = 22.0,
@@ -166,8 +229,14 @@ config = {
     -- A bare shell in one pane: no gmux, no systemd scopes around it.
     default_program = false,
     pane_scopes = false,
+${scene_host[$scene]:-}
 }
 HOST
+    if [[ "$scene" == gmux ]]; then
+        printf '%s\n' "${scene_gmux_conf//@GIT@/$git_dir}" > "$cfg/gmux.conf.lua"
+        # The whitespace dots read as noise at hero size.
+        printf 'config = { show_whitespace = false }\n' > "$cfg/zoe.conf.lua"
+    fi
     theme="${scene_themes[$scene]:-}"
     if [[ -n "$theme" ]]; then
         printf 'config = { theme = "%s" }\n' "$theme" > "$cfg/theme.lua"
@@ -188,12 +257,13 @@ HOST
         -u GLYPHWIRE_RESULT_FD \
         "${scene_env[@]}" GLYPHWIRE_SHELL_SCRIPT="$tmp_script" \
         timeout "$host_timeout" ./zig-out/bin/glyphwire \
-        --screenshot "$png" --screenshot-delay-ms "$delay_ms" \
+        --screenshot "$png" --screenshot-delay-ms "${scene_delay[$scene]:-$delay_ms}" \
         || echo "warning: host exited non-zero for '$scene'" >&2
 
     # The host exits itself once the shot is taken; the spawned shell and
     # any command it ran get orphaned, so clean them up before the next run.
     pkill -f 'zig-out/bin/gw-shell' 2>/dev/null || true
+    pkill -f 'zig-out/bin/gmux' 2>/dev/null || true
     pkill -f 'zig-out/bin/gw-demo' 2>/dev/null || true
     pkill -f 'zig-out/bin/gw-ls' 2>/dev/null || true
     pkill -f 'zig-out/bin/zoe' 2>/dev/null || true

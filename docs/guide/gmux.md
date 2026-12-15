@@ -10,7 +10,7 @@ host draws the dividers and gives each pane a real terminal of exactly
 its size, so a program in a pane (zoe, gw-view, plain vim) draws exactly
 as it would full-window, images included.
 
-This page covers `gmux` 0.16.0.
+This page covers `gmux` 0.17.0.
 
 ## Starting it
 
@@ -24,8 +24,9 @@ keystroke. To get the bare shell instead, set in `host.conf.lua`:
 
 ```lua
 config = { default_program = false }
-``` Closing
-the last pane (or Ctrl+B q) closes the window. See
+```
+
+Closing the last pane (or Ctrl+B q) closes the window. See
 [The window](glyphwire.md#starting-in-gmux-or-anything-else).
 
 ## The prefix key
@@ -46,6 +47,7 @@ Every gmux command is the prefix, **Ctrl+B**, then a key:
 | `m` | Layout mode |
 | `!` | Move the focused pane to a new window of its own |
 | `M` | Move the focused pane to the next window |
+| `w` | Open one of your named layouts in a new window |
 | `q` | Quit gmux |
 | Ctrl+B | Send one Ctrl+B to the program in the pane |
 
@@ -104,6 +106,64 @@ see [glyphwire's Closing windows](glyphwire.md#closing-windows). When
 the main window's last pane closes, the next window's panes move into
 it.
 
+## Starting layouts
+
+gmux can open with a set of panes already split and running, instead of
+one shell. Describe it as `layout` in `gmux.conf.lua`:
+
+```lua
+config = {
+    layout = {
+        split = "row",                                   -- side by side
+        { run = "zoe .", size = 3, focus = true },
+        { split = "column",                              -- stacked
+            "gw-ls -l",                                  -- same as { run = "gw-ls -l" }
+            { run = "gwmd README.md", cwd = "~/notes" },
+            {},                                          -- just a shell
+        },
+    },
+}
+```
+
+A table with `split` is a split: `"row"` puts its children side by
+side, `"column"` stacks them, and it can have any number of children,
+each taking a share of the space by its `size` (1 if not given), so the
+layout above gives zoe three quarters of the width. Anything else is a
+pane:
+
+| Key | What it does |
+|---|---|
+| `run` | A command line typed into the pane's shell as it starts. The shell keeps its prompt after, so quitting zoe leaves a shell in the pane, and `gw-ls` output stays above a prompt |
+| `cwd` | Where the pane's shell starts: an absolute path, `~/...`, or relative to where gmux was started. One that doesn't exist is logged, and the shell starts where gmux did |
+| `focus` | `true` on the pane that should have the keyboard |
+| `size` | Its share of the split against its siblings |
+
+A bare string is a pane with that `run`, and `{}` is a plain shell. With
+a `shell` other than gw-shell, `run` is passed to it with `-c`, so the
+pane closes when the command ends.
+
+**Named layouts** go under `layouts`, and `gmux --layout <name>` starts
+from one of them. `gmux --layout <file>` takes a Lua file instead, one
+that assigns a global `layout` table in the same form:
+
+```lua
+config = {
+    layouts = {
+        notes = { split = "row", { run = "zoe todo.md", cwd = "~/notes" }, "gwmd ~/notes/index.md" },
+        review = { split = "column", { run = "gw-grep TODO src", size = 2 }, "git status" },
+    },
+}
+```
+
+To have every window open in one, give the host's `default_program` the
+argument: `default_program = { "gmux", "--layout", "notes" }` in
+`host.conf.lua`.
+
+**Ctrl+B w** lists your named layouts while gmux runs, and opens the one
+you pick in a new window, the same size as the main one. Nothing already
+running is touched; Ctrl+B M or the close prompt's `m` brings panes back
+together afterwards.
+
 ## Each pane
 
 Each pane keeps its own scrollback, scrolled with the wheel over that
@@ -153,7 +213,9 @@ The command names for `keys` are `focusLeft`, `focusRight`, `focusUp`,
 `focusDown`, `splitBelow`, `splitRight`, `killPane`, `zoom`,
 `resizeLeft`, `resizeRight`, `resizeUp`, `resizeDown`, `rotateForward`,
 `rotateBackward`, `quit`, `commandPalette`, `layoutMode`, `joinPane`,
-`breakPane`, `movePaneToWindow` and `sendPrefix`.
+`breakPane`, `movePaneToWindow`, `openLayoutWindow` and `sendPrefix`.
+`layout` and `layouts` are described in
+[Starting layouts](#starting-layouts).
 A punctuation character or uppercase letter means that character as your
 keyboard layout types it; anything else is a chord (`"left"`,
 `"ctrl+x"`).
@@ -166,8 +228,9 @@ pixel lines), `pane_divider_chars`, `pane_focus_highlight` and
 
 ## Not there yet
 
-- The starting pane layout is not configurable: gmux always starts with
-  one pane.
+- A layout describes one window; it can't open several windows at once,
+  and Ctrl+B w can't put a layout into the window you are in.
+- There is no command to save the current panes as a layout.
 - The scrollback's style is not configurable.
 - gmux has no detach and reattach; its panes live as long as the window.
 - A pane can't be dragged from one window to another yet, and

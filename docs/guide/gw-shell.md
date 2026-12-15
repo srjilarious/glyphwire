@@ -8,7 +8,7 @@ like `gw-ls` and `gw-grep` draw tables and outlines into its scrollback
 that stay interactive after they exit. It is configured, and scripted, in
 Lua.
 
-This page covers `gw-shell` 0.20.0.
+This page covers `gw-shell` 0.21.0.
 
 ![gw-shell with the example powerline prompt, a gw-ls listing, git output and a failed command](../images/shell.png)
 
@@ -37,6 +37,10 @@ program on a terminal screen of its own, stacked over whatever started
 it, and exits with the program's status when it does. A glyphwire
 program that has no terminal (salacommander's terminal open actions) uses
 it to start vim, less or htop.
+
+`gw-shell --type "<command line>"` is the ordinary prompt with that
+line run first, as if you had typed it, and the prompt kept after. It is
+how a [gmux layout](gmux.md#starting-layouts) pane runs its `run`.
 
 ## Keys at the prompt
 

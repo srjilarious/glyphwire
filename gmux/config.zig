@@ -6,16 +6,18 @@
 //! `ls.conf.lua` / `shell.conf.lua` use. Deliberately tiny: the prefix
 //! key, the shell to run in a fresh pane, how much scrollback each pane's
 //! ring keeps, and `keys` to rebind the commands after the prefix (see
-//! `actions.zig`). With no file present gmux runs on Ctrl-B, `gw-shell`,
-//! 2000 rows and the default commands.
+//! `actions.zig`), plus the layouts a window can open with
+//! (`startlayout.zig`). With no file present gmux runs on Ctrl-B,
+//! `gw-shell`, 2000 rows, the default commands and one pane.
 
 const std = @import("std");
 const luaconf = @import("luaconf");
 const actions = @import("actions.zig");
+const startlayout = @import("startlayout.zig");
 
 const Lua = luaconf.Lua;
 
-const conf: luaconf.Conf = .{ .prog = "gmux", .name = "gmux.conf.lua" };
+pub const conf: luaconf.Conf = .{ .prog = "gmux", .name = "gmux.conf.lua" };
 
 pub const Config = struct {
     arena: std.heap.ArenaAllocator,
@@ -38,6 +40,12 @@ pub const Config = struct {
     /// `config.keys`: prefix commands rebound by name (`actions.zig`),
     /// validated, in the arena.
     keys: []const actions.Override = &.{},
+    /// `config.layout`: the panes every gmux start opens with, unless
+    /// `--layout` names another. Null for one shell.
+    layout: ?startlayout.Node = null,
+    /// `config.layouts`: named layouts, sorted by name, for `--layout
+    /// <name>` and for Ctrl+B w, which opens one in a new window.
+    layouts: []const startlayout.Named = &.{},
 
     pub fn deinit(self: *Config) void {
         self.arena.deinit();
@@ -58,11 +66,52 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
     return cfg;
 }
 
+/// `load` from source text rather than the config dir: what the tests
+/// use.
+pub fn loadSource(gpa: std.mem.Allocator, src: [:0]const u8) Config {
+    var cfg = Config{ .arena = std.heap.ArenaAllocator.init(gpa) };
+    conf.runLogged(gpa, src, &cfg, apply);
+    return cfg;
+}
+
 fn apply(cfg: *Config, lua: *Lua) void {
     cfg.prefix_key = readPrefixKey(lua, cfg.prefix_key);
     if (conf.string(lua, "shell")) |s| cfg.shell = cfg.arena.allocator().dupe(u8, s) catch null;
     if (conf.uint(lua, usize, "scrollback_rows", .{})) |v| cfg.scrollback_rows = v;
     cfg.keys = conf.keys(lua, cfg.arena.allocator(), actions.Action);
+    const arena = cfg.arena.allocator();
+    _ = lua.getField(-1, "layout");
+    if (lua.typeOf(-1) != .nil) cfg.layout = startlayout.read(conf, lua, arena, "layout");
+    lua.pop(1);
+    cfg.layouts = startlayout.readNamed(conf, lua, arena);
+}
+
+/// The layout `gmux --layout <arg>` asks for: a name in `layouts`, else
+/// a Lua file assigning a global `layout` table. Kept in `cfg`'s arena.
+/// An error says what was wrong, for gmux to print before it starts.
+pub fn chooseLayout(cfg: *Config, io: std.Io, arg: []const u8) LayoutError!startlayout.Node {
+    for (cfg.layouts) |l| if (std.mem.eql(u8, l.name, arg)) return l.root;
+    const arena = cfg.arena.allocator();
+    const src = std.Io.Dir.cwd().readFileAllocOptions(io, arg, arena, .limited(luaconf.max_source_bytes), .of(u8), 0) catch
+        return error.NoSuchLayout;
+    return layoutFromSource(arena, src);
+}
+
+pub const LayoutError = error{ NoSuchLayout, LayoutFileFailed, NoLayoutInFile };
+
+/// A layout file's `layout` global, read into `arena`.
+pub fn layoutFromSource(arena: std.mem.Allocator, src: [:0]const u8) LayoutError!startlayout.Node {
+    const lua = Lua.init(arena) catch return error.LayoutFileFailed;
+    defer lua.deinit();
+    lua.openLibs();
+    lua.doString(src) catch {
+        conf.logRunError(lua.toString(-1) catch "unknown Lua error");
+        return error.LayoutFileFailed;
+    };
+    _ = lua.getGlobal("layout") catch return error.NoLayoutInFile;
+    defer lua.pop(1);
+    if (lua.typeOf(-1) == .nil) return error.NoLayoutInFile;
+    return startlayout.read(conf, lua, arena, "layout") orelse error.NoLayoutInFile;
 }
 
 /// `config.prefix_key = "a"` -- a single lowercase ASCII letter. Anything

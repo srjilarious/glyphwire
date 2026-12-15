@@ -5,6 +5,7 @@
 
 pub const layout = @import("layout.zig");
 pub const config = @import("config.zig");
+pub const startlayout = @import("startlayout.zig");
 pub const actions = @import("actions.zig");
 pub const arrange = @import("arrange.zig");
 pub const ui = @import("ui.zig");

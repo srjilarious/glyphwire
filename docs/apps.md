@@ -179,6 +179,11 @@ raised over the window only while the palette or layout mode is open.
   choose which panes, how far and toward what.
 - The first pane starts where gmux was started, and a split starts in
   the directory of the shell in the pane it was split from.
+- A starting layout (`layout` in `gmux.conf.lua`, or `gmux --layout
+  <name|file>`) opens the window already split, with any number of panes
+  per row or column, relative sizes, a directory and a command typed
+  into each pane's shell, and the pane to focus. `Ctrl-B w` opens one of
+  the named `layouts` in a new window.
 - Every window opens in gmux by default (`default_program`);
   `default_program = false` in `host.conf.lua` gives the bare shell.
 

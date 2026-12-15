@@ -85,7 +85,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-shell",
-        .version = "0.20.0",
+        .version = "0.21.0",
         .root = "shell/main.zig",
         .imports = &.{ "glyphwire", "shell_support", "applib", "ziglua", "themeconf" },
         .lua = true,
@@ -199,9 +199,9 @@ const apps = [_]App{
     },
     .{
         .name = "gmux",
-        .version = "0.16.0",
+        .version = "0.17.0",
         .root = "gmux/main.zig",
-        .imports = &.{ "glyphwire", "applib", "gmux_support" },
+        .imports = &.{ "glyphwire", "applib", "zargunaught", "gmux_support" },
         .lua = true,
         .shipped = true,
         .step = "gmux",

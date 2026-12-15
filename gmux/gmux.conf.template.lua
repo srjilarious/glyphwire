@@ -18,8 +18,7 @@
 -- wrong type is logged and the default stands. Any parse error is logged
 -- and whatever parsed before it is kept.
 --
--- Scrollback style and the starting pane layout are not configurable
--- yet. How the lines between panes
+-- Scrollback style is not configurable yet. How the lines between panes
 -- look is the host's to draw: see `pane_divider_style` in host.conf.lua.
 
 -- config = {
@@ -40,7 +39,9 @@
 --     -- two, or onto a window edge for a full-height column or
 --     -- full-width row; Esc or Enter finishes), j then an arrow joins
 --     -- the focused pane's programs into the pane that way (the way
---     -- back from the context switcher's v/h split-out), and the prefix again
+--     -- back from the context switcher's v/h split-out), w lists the
+--     -- named `layouts` below and opens the one picked in a new window,
+--     -- and the prefix again
 --     -- (Ctrl-B Ctrl-B) sends one Ctrl-B on to the focused program --
 --     -- zoe's sidebar toggle, say.
 --     prefix_key = "b",
@@ -71,9 +72,37 @@
 --     --   resizeLeft H, resizeRight L, resizeUp K, resizeDown J,
 --     --   rotateForward }, rotateBackward {, quit q,
 --     --   commandPalette P, layoutMode m, joinPane j,
---     --   breakPane !, movePaneToWindow M,
+--     --   breakPane !, movePaneToWindow M, openLayoutWindow w,
 --     --   sendPrefix ctrl+<prefix_key>
 --     keys = {
 --         -- ["-"] = "splitBelow", ["|"] = "splitRight",
+--     },
+--
+--     -- The panes every gmux start opens with, and what each runs. Left
+--     -- out, gmux starts with one shell. A table with `split` is a split:
+--     -- "row" puts its children side by side, "column" stacks them, and
+--     -- there can be any number of them. Anything else is a pane:
+--     --   run   = a command line typed into the pane's shell, which keeps
+--     --           its prompt after (quit the program and the shell is
+--     --           still there). With a `shell` other than gw-shell it is
+--     --           run with `-c` instead, and the pane closes when it ends.
+--     --   cwd   = where the shell starts: absolute, "~/...", or relative
+--     --           to the directory gmux started in
+--     --   focus = true for the pane that gets the keyboard
+--     --   size  = its share against its siblings (default 1)
+--     -- A bare string is { run = "..." }, and {} a plain shell.
+--     -- `gmux --layout <name>` starts from one of `layouts` instead, and
+--     -- `gmux --layout <file>` from a Lua file assigning `layout = {...}`.
+--     layout = {
+--         split = "row",
+--         { run = "zoe .", size = 3, focus = true },
+--         { split = "column", "gw-ls -l", "git log --oneline -20" },
+--     },
+--
+--     -- Named layouts, for `gmux --layout <name>` and for Ctrl-B w,
+--     -- which opens the one you pick in a new window (nothing already
+--     -- running is touched).
+--     layouts = {
+--         -- notes = { split = "row", { run = "zoe notes.md", cwd = "~/notes" }, "gwmd ~/notes/todo.md" },
 --     },
 -- }

@@ -49,6 +49,14 @@
 //! session that routes that input, by focus, so gmux sees keystrokes only
 //! while its own pane has them.
 //!
+//! **A window can start from a layout.** `startlayout.zig` reads one
+//! from `gmux.conf.lua` (or a `--layout` file) and plans it as a series of
+//! ordinary pane splits, each with the weights its sizes ask for; the
+//! programs start once every pane is placed, so each reads its real size
+//! (`buildLayout`). Ctrl+B w opens a named one in a new window, which is
+//! how a layout is applied while gmux runs: nothing already running is
+//! touched.
+//!
 //! **Programs move between panes; their panes don't follow.** The host's
 //! context switcher can ask for a program (a context in some pane's
 //! stack) to get a pane of its own (`split_context_request`, its `v` /
@@ -69,6 +77,7 @@ const actions = @import("actions.zig");
 const keybind = @import("applib").keybind;
 const palette = @import("applib").palette;
 const config = @import("config.zig");
+const startlayout = @import("startlayout.zig");
 const arrange = @import("arrange.zig");
 
 const Client = glyphwire.Client;
@@ -90,6 +99,10 @@ const Direction = splittree.Direction;
 /// What the raised overlay is for, if anything. `join` only holds the
 /// keyboard until an arrow picks the pane to join into.
 const Mode = enum { none, palette, layout, join };
+
+/// Palette ids at and above this are rows of `config.layouts` (Ctrl+B w,
+/// and the same rows in Ctrl+B P), not actions.
+const layout_row_base: u32 = 0x10000;
 
 /// What darkens the pane being dragged: translucent black rather than a
 /// theme role, since a light theme's background over a pane would lighten
@@ -172,6 +185,11 @@ pub const Ui = struct {
     /// starts, and where a split's does when the host can't read the
     /// split pane's shell's directory. Owned; null if it couldn't be read.
     start_cwd: ?[]const u8 = null,
+    /// `$HOME`, for a layout pane's `cwd = "~/..."`. Borrowed from the
+    /// environment, which outlives gmux's run.
+    home: ?[]const u8 = null,
+    /// `config.layouts`, for Ctrl+B w. Borrowed from the config's arena.
+    layouts: []const startlayout.Named = &.{},
     /// Every prefix command: `actions.defaults` with the config's `keys`
     /// over them.
     keymap: actions.Keymap = .{},
@@ -209,6 +227,10 @@ pub const Ui = struct {
         client: *Client,
         listener: *InputListener,
         cfg: *const config.Config,
+        /// The panes the main window starts with (`--layout`, else
+        /// `config.layout`); null for one shell.
+        start: ?*const startlayout.Node,
+        home: ?[]const u8,
     ) !*Ui {
         // Before anything else: only one multiplexer per window. Answered
         // rather than thrown by the server, so this is a clean message to
@@ -231,6 +253,8 @@ pub const Ui = struct {
             .scrollback_rows = cfg.scrollback_rows,
             .shell_cmd = config.shellCommand(cfg),
             .start_cwd = currentDir(alloc, io),
+            .home = home,
+            .layouts = cfg.layouts,
             .prefix_chord = actions.sendPrefixChord(cfg.prefix_key),
         };
         errdefer if (self.start_cwd) |d| alloc.free(d);
@@ -277,6 +301,10 @@ pub const Ui = struct {
         }
         self.focused = first.pane;
 
+        if (start) |node| {
+            try self.buildLayout(main, first.pane, node);
+            return self;
+        }
         // Placed before spawning, so the program's first `get_property
         // "size"` already reports the pane's real dimensions rather than
         // the window's.
@@ -345,6 +373,84 @@ pub const Ui = struct {
     /// you were in.
     fn spawnIn(self: *Ui, pane: PaneId, cwd_from: ?PaneId) !void {
         _ = try self.client.spawnInPane(pane, &.{self.shell_cmd}, .{ .cwd = self.start_cwd, .cwd_from = cwd_from });
+    }
+
+    // ── Starting layouts ────────────────────────────────────────────────
+
+    /// Lays `node` out in `g` from `first`, a pane already in its tree
+    /// with nothing running yet: every split in `startlayout.plan`'s order
+    /// with the weights its sizes give, then every pane's program, then
+    /// focus on the pane the layout marks. Programs start last so each
+    /// one's first size query already sees its finished pane. One that
+    /// fails to start is logged and its pane left empty, which the host
+    /// then closes like any pane whose program has gone.
+    fn buildLayout(self: *Ui, g: *Group, first: PaneId, node: *const startlayout.Node) !void {
+        const p = try startlayout.plan(self.alloc, node);
+        defer p.deinit(self.alloc);
+        const ids = try self.alloc.alloc(PaneId, p.panes.len);
+        defer self.alloc.free(ids);
+        ids[0] = first;
+        for (p.steps) |st| {
+            const made = try self.splitPane(g, ids[st.target], st.axis);
+            ids[st.made] = made;
+            // Still two bare panes: the split was just made, and each half
+            // is split further only by a later step.
+            const split = g.tree.find(made).?.parent.?.kind.split.handle;
+            try self.client.setSplitChildren(split, &.{
+                weightedInput(.{ .pane = ids[st.target] }, st.first),
+                weightedInput(.{ .pane = made }, st.second),
+            }, pane_tree);
+        }
+        for (p.panes, ids) |pane, id| self.spawnLayoutPane(id, pane) catch |err| self.logError("start a layout pane", err);
+        self.setFocus(ids[p.focusSlot()]);
+    }
+
+    /// Starts a layout pane's shell, in its `cwd`, typing its `run` line.
+    /// gw-shell takes the line with `--type` and keeps its prompt after;
+    /// any other `config.shell` gets it with `-c`, so its pane closes when
+    /// the command ends. A `cwd` that isn't a directory is logged and the
+    /// shell starts where gmux did (the child's `chdir` would otherwise
+    /// fail silently into the host's directory).
+    fn spawnLayoutPane(self: *Ui, id: PaneId, pane: startlayout.Pane) !void {
+        const resolved: ?[]u8 = if (pane.cwd) |c| try startlayout.resolveCwd(self.alloc, c, self.home, self.start_cwd) else null;
+        defer if (resolved) |d| self.alloc.free(d);
+        var cwd = self.start_cwd;
+        if (resolved) |d| {
+            if (std.Io.Dir.cwd().access(self.io, d, .{})) {
+                cwd = d;
+            } else |_| std.log.warn("gmux: layout cwd '{s}' isn't there; starting in gmux's directory", .{d});
+        }
+        const line = pane.run orelse {
+            _ = try self.client.spawnInPane(id, &.{self.shell_cmd}, .{ .cwd = cwd });
+            return;
+        };
+        const flag: []const u8 = if (std.mem.eql(u8, std.fs.path.basename(self.shell_cmd), "gw-shell")) "--type" else "-c";
+        _ = try self.client.spawnInPane(id, &.{ self.shell_cmd, flag, line }, .{ .cwd = cwd });
+    }
+
+    /// Ctrl+B w's pick: layout `index` of `config.layouts` in a new
+    /// window, sized like the main one. Nothing already running moves.
+    fn openLayoutWindow(self: *Ui, index: usize) !void {
+        if (index >= self.layouts.len) return;
+        const first = try self.client.createPane(self.scrollback_rows);
+        errdefer self.client.destroyPane(first.pane) catch {};
+        const wrapper = try self.client.createSplit(.row, new_pane_tree_split);
+        try self.client.setSplitChildren(wrapper, &.{glyphwire.SplitChildInput.paneWeighted(first.pane, 1)}, pane_tree);
+        const wire = try self.client.createTree(wrapper);
+
+        const g = try self.alloc.create(Group);
+        errdefer self.alloc.destroy(g);
+        g.* = .{
+            .wire = wire,
+            .tree = try layout.Tree.init(self.alloc, first.pane),
+            .bounds = std.AutoHashMap(PaneId, Bounds).init(self.alloc),
+            .current_root_wire = wrapper,
+            .single_wrapper = wrapper,
+            .last_focused = first.pane,
+        };
+        try g.bounds.put(first.pane, .{});
+        try self.groups.append(self.alloc, g);
+        try self.buildLayout(g, first.pane, &self.layouts[index].root);
     }
 
     fn currentDir(alloc: std.mem.Allocator, io: std.Io) ?[]const u8 {
@@ -484,7 +590,7 @@ pub const Ui = struct {
         // A mode's own keys close it again. Any other command ends the mode
         // first: it acts on the panes, which the overlay is covering.
         if (self.mode != .none) {
-            const own = (a == .commandPalette and self.mode == .palette) or
+            const own = ((a == .commandPalette or a == .openLayoutWindow) and self.mode == .palette) or
                 (a == .layoutMode and self.mode == .layout) or
                 (a == .joinPane and self.mode == .join);
             self.endMode();
@@ -526,6 +632,10 @@ pub const Ui = struct {
             },
             .breakPane => self.breakFocused() catch |err| self.logError("break pane", err),
             .movePaneToWindow => self.moveFocusedToNextWindow() catch |err| self.logError("move pane to window", err),
+            .openLayoutWindow => self.openLayoutPicker() catch |err| {
+                self.logError("layout list", err);
+                self.endMode();
+            },
         }
     }
 
@@ -1184,12 +1294,34 @@ pub const Ui = struct {
         self.redraw();
     }
 
+    /// Ctrl+B w: `config.layouts` by name, in the palette's popup. With
+    /// none configured there is nothing to pick, and the log says why.
+    fn openLayoutPicker(self: *Ui) !void {
+        if (self.layouts.len == 0) {
+            std.log.info("gmux: no named layouts; add some under `layouts` in gmux.conf.lua", .{});
+            return;
+        }
+        try self.raise(.palette);
+        var list = palette.List.init(self.alloc);
+        {
+            errdefer list.deinit();
+            for (self.layouts, 0..) |l, i| try list.add(layout_row_base + @as(u32, @intCast(i)), l.name, l.name, null);
+        }
+        try self.palette.open(list);
+        self.redraw();
+    }
+
     /// Runs the pick as if its keys had been pressed, the overlay lowered
     /// first so the command acts on the panes with focus back where it was.
+    /// A layout row (Ctrl+B w) opens that layout's window instead.
     fn acceptPalette(self: *Ui) void {
-        const a = self.palette.selectedAs(actions.Action);
+        const id = self.palette.selected() orelse return self.endMode();
         self.endMode();
-        self.command(a);
+        if (id >= layout_row_base) {
+            self.openLayoutWindow(id - layout_row_base) catch |err| self.logError("open layout", err);
+            return;
+        }
+        self.command(@enumFromInt(id));
     }
 
     /// Across the top of the window, as wide and tall as the palette's

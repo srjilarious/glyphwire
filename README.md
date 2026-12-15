@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # glyphwire
 
-![Version Badge](https://img.shields.io/badge/Version-0.74.1-brightgreen)
+![Version Badge](https://img.shields.io/badge/Version-0.75.0-brightgreen)
 ![Zig Version Badge](https://img.shields.io/badge/Zig%20Version-0.17.0-%23f7a41d?logo=zig)
 ![Protocol Badge](https://img.shields.io/badge/Protocol-0.25.1-blueviolet)
 [![License](https://img.shields.io/badge/License-MPL--2.0%20%7C%20GPL--3.0%20%7C%20CC--BY--4.0-blue)](#license)
@@ -25,7 +25,12 @@ splits and panes back.
 - **Atomic frames.** A `batch` applies many messages under one lock, so a
   listing appears whole instead of painting a band at a time.
 
-![zoe with two editor groups side by side](docs/images/zoe-split.png)
+![gmux started from a layout: zoe, gw-ls, salacommander and gwmd in four panes, the three without focus dimmed](docs/images/gmux.png)
+
+One window, four programs: gmux started from a [layout](docs/guide/gmux.md#starting-layouts)
+with zoe (focused), `gw-ls -l`, salacommander and gwmd, the last three
+dimmed because they don't have the keyboard. gw-ls and salacommander
+both show the repository's git status.
 
 ## The protocol
 
@@ -102,9 +107,9 @@ what its config file can change.
 
 | App | Version | What it is |
 |---|---|---|
-| **`gw-shell`** | 0.20.0 | The shell `glyphwire` spawns. Pipelines, Lua config, fish-style autosuggestions, fish and Lua completions, powerline prompt, Ctrl+R / Alt+C through `gw-hist`, `gwssh`. |
+| **`gw-shell`** | 0.21.0 | The shell `glyphwire` spawns. Pipelines, Lua config, fish-style autosuggestions, fish and Lua completions, powerline prompt, Ctrl+R / Alt+C through `gw-hist`, `gwssh`. |
 | **`zoe`** | 0.37.1 | Modal editor: vim grammar with VS Code keys alongside. Split editor groups, workspaces, tree-sitter highlighting, LSP (diagnostics, hover, goto, completion), find and replace, folding, Lua extensions, unsaved-change backups. Keys in [`docs/zoe-keys.md`](docs/zoe-keys.md). |
-| **`gmux`** | 0.16.0 | Multiplexer as a window manager: it never touches a program's I/O, it only asks the server for panes. A command palette (`Ctrl-B P`) and a drag-to-rearrange layout mode (`Ctrl-B m`) draw on a pane of its own raised over the window. |
+| **`gmux`** | 0.17.0 | Multiplexer as a window manager: it never touches a program's I/O, it only asks the server for panes. Starting layouts in Lua (`gmux --layout dev`), any number of windows, a command palette (`Ctrl-B P`) and a drag-to-rearrange layout mode (`Ctrl-B m`). |
 | **`salacommander`** | 0.22.0 | Two-pane file manager: icons, tabs, git status marks, sudo operations, trash, permission editing, drag and drop within and out of the window. |
 | **`gwmd`** | 0.16.0 | Markdown reader: scaled headings, GFM tables as native tables, inline images, links, selection that copies paragraphs whole, find with fuzzy matching. |
 | **`gw-read`** | 0.15.2 | Comic and manga reader: zoom and pan, Mokuro OCR overlays, dictionary lookup, AI bubble translation, Anki mining, study-mode quizzes. |
@@ -124,6 +129,10 @@ protocol.
 salacommander, the repository on the left and `docs/` on the right:
 
 ![salacommander file manager](docs/images/salacommander.png)
+
+zoe with the file tree and two editor groups side by side:
+
+![zoe with two editor groups side by side](docs/images/zoe-split.png)
 
 `gw-grep` hits as an outline in the shell's scrollback:
 
@@ -164,7 +173,7 @@ Each program also has its own run step (`zig build zoe`, `zig build gwmd`,
 
 Every program answers `--version` (or `-V`) with its own version, the
 glyphwire release and the `git describe` it was built from, e.g. `zoe
-0.37.1 (glyphwire 0.74.1, 1b122a9)`. Each program's number is a line in
+0.37.1 (glyphwire 0.75.0, 1b122a9)`. Each program's number is a line in
 the `.version` of its row in `build.zig`'s `apps` table, bumped when that program
 changes in a release, and the release's own number is `build.zig.zon`'s
 `version`. The numbers quoted in this README, the website and the spec's
@@ -203,10 +212,10 @@ Every config file is Lua, named `*.conf.lua`, and read from
 
 | File | Configures | Reference |
 |---|---|---|
-| `host.conf.lua` | Font face, fallbacks and size, colour emoji, cursor, grid size, scrollback, the wheel step (plain and Alt), the program the window starts (`default_program`, e.g. gmux), icon theme, the context switcher (Super+F12), theme switcher (Super+F10) and fullscreen (Super+F11) chords, starting fullscreen, per-pane systemd scopes (`pane_scopes`) | `host/host.conf.template.lua` |
+| `host.conf.lua` | Font face, fallbacks and size, colour emoji, cursor, grid size, scrollback, the wheel step (plain and Alt), the program the window starts (`default_program`, e.g. gmux), icon theme, the context switcher (Super+Tab), theme switcher (Super+F10) and fullscreen (Super+F11) chords, starting fullscreen, per-pane systemd scopes (`pane_scopes`) | `host/host.conf.template.lua` |
 | `theme.lua` | The window's colour theme: a 24-slot ANSI palette and the shared roles every program paints with. Nineteen built-ins (Catppuccin, Tokyo Night, Solarized, Dracula, Nord, Gruvbox, VS Code Light and more) or your own | `host/theme.template.lua` |
 | `shell.conf.lua` | Aliases, prompt segments, `zj` directory jumping, completions, hooks | `shell/shell.conf.template.lua` |
-| `gmux.conf.lua` | Prefix key, pane shell, scrollback | `gmux/gmux.conf.template.lua` |
+| `gmux.conf.lua` | Prefix key, pane shell, scrollback, starting and named layouts | `gmux/gmux.conf.template.lua` |
 | `zoe.conf.lua` | Languages, grammar path, theme, editor options, language servers, key bindings, extensions | `zoe/zoe.conf.template.lua` |
 | `ls.conf.lua` | Icon sizes | `ls/ls.conf.template.lua` |
 | `read.conf.lua` | Reading direction, sizing, zoom, cache | `read/read.conf.template.lua` |

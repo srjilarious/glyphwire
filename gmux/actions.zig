@@ -66,6 +66,10 @@ pub const Action = enum {
     /// the pane that last had focus there. A window left with nothing in
     /// it closes.
     movePaneToWindow,
+    /// Lists `gmux.conf.lua`'s named `layouts`; the one picked opens in a
+    /// new window, its panes split and their programs started
+    /// (`startlayout.zig`). Nothing already running moves.
+    openLayoutWindow,
 
     /// Whether the command leaves a zoom in place: `zoom` toggles it
     /// itself, `quit` is about to tear everything down, `sendPrefix` is a
@@ -75,7 +79,7 @@ pub const Action = enum {
     /// so a zoom is undone first.
     pub fn keepsZoom(self: Action) bool {
         return switch (self) {
-            .zoom, .quit, .sendPrefix, .rotateForward, .rotateBackward, .commandPalette => true,
+            .zoom, .quit, .sendPrefix, .rotateForward, .rotateBackward, .commandPalette, .openLayoutWindow => true,
             else => false,
         };
     }
@@ -105,6 +109,7 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
         .joinPane => "Join Pane's Programs into Neighbor",
         .breakPane => "Move Pane to a New Window",
         .movePaneToWindow => "Move Pane to the Next Window",
+        .openLayoutWindow => "Open a Layout in a New Window",
         else => null,
     };
 }
@@ -143,4 +148,5 @@ pub const defaults = [_]keybind.Default(Action){
     .{ .chord = "j", .action = .joinPane },
     .{ .chord = "!", .action = .breakPane },
     .{ .chord = "M", .action = .movePaneToWindow },
+    .{ .chord = "w", .action = .openLayoutWindow },
 };
