@@ -69,7 +69,7 @@ JSON-RPC error response and the connection carries on.
 
 | Feature | Key messages | What it gives you |
 |---|---|---|
-| **Contexts** | `create_context`, `activate_context`, `attach_context` | Independent full-window surfaces. A generalized alt-screen: the shell's scrollback sits untouched under a full-screen app and reappears when it exits. Super+F12 switches between them. |
+| **Contexts** | `create_context`, `activate_context`, `attach_context` | Independent full-window surfaces. A generalized alt-screen: the shell's scrollback sits untouched under a full-screen app and reappears when it exits. Super+Tab switches between them. |
 | **Panes** | `create_pane`, `spawn_in_pane`, `focus_pane`, `set_window_prefix` | Window-level split tree of panes, each running its own program on a host-managed PTY. What `gmux` is built on. |
 | **Splits** | `create_split`, `set_split_children`, `replace_split_child`, `move_divider` | Layout tree of layers inside a context, with weighted or fixed children and draggable dividers that keep their ratios. Re-lays itself on window resize. |
 | **Layers** | `create_layer`, `raise_layer`, `get_property` / `set_property` | Addressable surfaces with position, size, visibility, opacity, background and drop shadow. A viewport over a larger content grid scrolls host-side, with opt-in scrollbars. |
@@ -105,10 +105,10 @@ what its config file can change.
 | **`gw-shell`** | 0.20.0 | The shell `glyphwire` spawns. Pipelines, Lua config, fish-style autosuggestions, fish and Lua completions, powerline prompt, Ctrl+R / Alt+C through `gw-hist`, `gwssh`. |
 | **`zoe`** | 0.37.1 | Modal editor: vim grammar with VS Code keys alongside. Split editor groups, workspaces, tree-sitter highlighting, LSP (diagnostics, hover, goto, completion), find and replace, folding, Lua extensions, unsaved-change backups. Keys in [`docs/zoe-keys.md`](docs/zoe-keys.md). |
 | **`gmux`** | 0.16.0 | Multiplexer as a window manager: it never touches a program's I/O, it only asks the server for panes. A command palette (`Ctrl-B P`) and a drag-to-rearrange layout mode (`Ctrl-B m`) draw on a pane of its own raised over the window. |
-| **`salacommander`** | 0.22.0 | Two-pane file manager: icons, tabs, sudo operations, trash, permission editing, drag and drop within and out of the window. |
+| **`salacommander`** | 0.22.0 | Two-pane file manager: icons, tabs, git status marks, sudo operations, trash, permission editing, drag and drop within and out of the window. |
 | **`gwmd`** | 0.16.0 | Markdown reader: scaled headings, GFM tables as native tables, inline images, links, selection that copies paragraphs whole, find with fuzzy matching. |
 | **`gw-read`** | 0.15.2 | Comic and manga reader: zoom and pan, Mokuro OCR overlays, dictionary lookup, AI bubble translation, Anki mining, study-mode quizzes. |
-| **`gw-ls`** | 0.12.1 | `ls` as an icon grid, or a long listing in a table that stays sortable after it exits. |
+| **`gw-ls`** | 0.12.1 | `ls` as an icon grid, or a long listing in a table that stays sortable after it exits. Git status marks on every entry, deleted files included. |
 | **`gw-grep`** | 0.10.1 | ripgrep hits as a collapsible, highlighted outline in the scrollback. |
 | **`gw-hist`** | 0.9.0 | Fuzzy history and frecent-directory search for `gw-shell`. |
 | **`gw-view`** | 0.12.0 | Image viewer, inline or interactive. |
@@ -132,6 +132,13 @@ salacommander, the repository on the left and `docs/` on the right:
 `gw-ls -l -S scripts`, a long listing in a server-side table:
 
 ![gw-ls table listing](docs/images/ls-table.png)
+
+`gw-ls -S` and `gw-ls -l -S` in a git working tree: ignored files dimmed,
+a mark after each changed name (● modified, ✚ staged, » renamed,
+? untracked), deleted files still listed and struck through, and each
+directory showing the worst mark inside it:
+
+![gw-ls with git status marks](docs/images/ls-git.png)
 
 gwmd reading `docs/zoe-keys.md` under the Catppuccin Latte theme:
 

@@ -142,7 +142,7 @@
       <h2>What the display can do</h2>
       <p class="section-lead">One host, one protocol. Any program in any language can use all of it.</p>
       <div class="grid features">
-        <div class="card"><h3>Contexts</h3><p>Independent full-window surfaces: a generalized alt-screen. Your shell's scrollback waits untouched under a full-screen app. Super+F12 switches between them.</p></div>
+        <div class="card"><h3>Contexts</h3><p>Independent full-window surfaces: a generalized alt-screen. Your shell's scrollback waits untouched under a full-screen app. Super+Tab switches between them.</p></div>
         <div class="card"><h3>Panes &amp; splits</h3><p>A window-level split tree of panes on host-managed PTYs, plus layer splits inside each, with draggable dividers that keep their ratios.</p></div>
         <div class="card"><h3>Layers</h3><p>Positioned surfaces with opacity, backgrounds, drop shadows and host-side scrolling over content larger than the view, with real scrollbars.</p></div>
         <div class="card"><h3>Rich text</h3><p>Truecolor styled spans, headings at 1.5&times;, 2&times; and 3&times; from re-rasterized fonts, colour emoji, and multi-script text with CJK fallback.</p></div>
@@ -150,6 +150,9 @@
         <div class="card"><h3>Drag and drop</h3><p>Alt+drag a file out of the grid into any Wayland app, even from scrollback, and accept drops onto host-highlighted targets.</p></div>
         <div class="card"><h3>Metadata</h3><p>Attach opaque JSON to cells (a path to open, a link to follow) that the host stores and returns on a click.</p></div>
         <div class="card"><h3>Selection &amp; clipboard</h3><p>Host-drawn selection per layer, multi-select highlights by id, mirrored to the OS clipboard.</p></div>
+        <div class="card"><h3>Focus you can see</h3><p>Panes you aren't using fade toward the background, the focused one gets a soft glow along its dividers, and a window without the keyboard dims all over.</p></div>
+        <div class="card"><h3>Text that rewraps</h3><p>Narrow a shell and its lines rewrap, scrollback included, instead of losing their right-hand side. Widen it and they join back up.</p></div>
+        <div class="card"><h3>Every glyph found</h3><p>A character none of your fonts has is looked up through fontconfig, so any installed font can draw it. No tofu.</p></div>
         <div class="card"><h3>Remote sessions</h3><p><code>glyphwire --ssh host</code> carries every remote client over one ssh trunk. Remote editors and image viewers draw exactly like local ones.</p></div>
       </div>
     </div>
@@ -171,6 +174,8 @@
           <p>A modal editor with vim's grammar and VS Code's keys side by side. Split editor groups, multi-folder workspaces, tree-sitter highlighting and language servers (diagnostics, hover, goto definition, completion as you type).</p>
           <ul>
             <li>VS Code style find and replace, plus <code>:s</code> over ranges</li>
+            <li>Find in files (Ctrl+Shift+F): ripgrep hits with a live preview</li>
+            <li>A real file dialog for Open, Save As and workspaces</li>
             <li>Folding, auto-indent, auto-closing pairs</li>
             <li>Unsaved changes backed up continuously: <code>:q</code> and pick up later</li>
             <li>Lua extensions and fully rebindable keys</li>
@@ -186,6 +191,9 @@
           <p>A two-pane file manager in the Norton Commander tradition, with icons, tabs, host scrollbars and modal dialogs on their own layers.</p>
           <ul>
             <li>Drag between panes, or Alt+drag out into other apps</li>
+            <li>Git status on every entry, deleted files struck through</li>
+            <li>Copies and moves queue in the background (Ctrl+J): pause, cancel or run one now</li>
+            <li>Ctrl+C / Ctrl+V files to and from your desktop file manager</li>
             <li>Sudo operations behind a masked password dialog</li>
             <li>Desktop trash, permission and owner editing</li>
             <li>Fuzzy search and a drop-down shell panel</li>
@@ -208,9 +216,10 @@
         <div class="app-text">
           <h3>gw-ls <span class="tag">listing</span></h3>
           <p>An <code>ls</code> with file-type icons, or a long listing in a real table: colour-coded sizes, striped rows, and headers you can click to re-sort whenever you like.</p>
+          <p>Inside a git working tree every entry carries its status: ignored files dimmed, modified, staged, renamed and untracked marks, and deleted files still listed, struck through, so you can see what you removed.</p>
           <p><a class="btn btn-small btn-ghost" href="guide/tools.html#gw-ls">More on gw-ls &rarr;</a></p>
         </div>
-        <figure class="window"><img src="images/ls-table.png" alt="gw-ls long listing as a server-side table" loading="lazy" width="1650" height="484"></figure>
+        <figure class="window"><img src="images/ls-git.png" alt="gw-ls listing a git working tree as a grid and as a table, with status marks after changed names and deleted files struck through" loading="lazy" width="1650" height="572"></figure>
       </div>
 
       <div class="app">
@@ -226,6 +235,7 @@
         <div class="app-text">
           <h3>gw-read <span class="tag">comics &amp; manga</span></h3>
           <p>A reader with zoom and pan, Mokuro OCR text overlays, dictionary lookup on any word in a speech bubble, AI bubble translation, and Anki card mining.</p>
+          <p>Study mode underlines the words you don't know yet and, instead of translating, asks a multiple-choice question about the bubble, then remembers what tripped you up.</p>
           <p><a class="btn btn-small btn-ghost" href="guide/gw-read.html">The gw-read guide &rarr;</a></p>
         </div>
         <figure class="window"><img src="images/gw-read.png" alt="gw-read with a word highlighted in a speech bubble and its dictionary entry" loading="lazy" width="1406" height="838"></figure>
@@ -233,7 +243,7 @@
 
       <div class="grid more-apps">
         <div class="card"><h3><a href="guide/gw-shell.html">gw-shell</a></h3><p>The default shell: pipelines, Lua config, fish-style autosuggestions and completions, a powerline prompt, and Ctrl+R history in a real UI.</p></div>
-        <div class="card"><h3><a href="guide/gmux.html">gmux</a></h3><p>A multiplexer that is a pure window manager. It asks the host for panes and places them; it never draws or relays a byte.</p></div>
+        <div class="card"><h3><a href="guide/gmux.html">gmux</a></h3><p>A multiplexer that is a pure window manager. It asks the host for panes and places them; it never draws or relays a byte. Ctrl+B ! tears a pane off into a window of its own, its program none the wiser.</p></div>
         <div class="card"><h3><a href="guide/tools.html#gw-hist">gw-hist</a></h3><p>Fuzzy history and frecent-directory search with a host-drawn scrollbar, every redraw one atomic frame.</p></div>
         <div class="card"><h3><a href="guide/tools.html#gw-view">gw-view</a></h3><p>Images inline in your scrollback, or in a context of their own with zoom and pan.</p></div>
         <div class="card"><h3><a href="guide/tools.html#gw-agent">gw-agent</a></h3><p>The far end of an ssh session. It multiplexes remote clients onto one trunk without parsing the protocol.</p></div>

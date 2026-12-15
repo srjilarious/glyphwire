@@ -145,6 +145,9 @@ clipboard (OSC 52 from ordinary terminal programs works too).
 - Colour emoji are drawn from a colour emoji font; CJK and other scripts
   come from the fallback fonts. A character none of them has is looked up
   through fontconfig, so any installed font that has it can draw it.
+- Narrowing the window (or a gmux pane) rewraps the shell's text instead
+  of cutting off the right-hand side, scrollback included, and widening
+  it joins wrapped lines back up. Copying a wrapped line gives one line.
 
 ## Panes, memory and closing
 
