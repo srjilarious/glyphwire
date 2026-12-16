@@ -552,6 +552,31 @@ pub fn setBgOverWireKeepsTextTest(io: std.Io, alloc: std.mem.Allocator) !void {
     ), error.MissingField);
 }
 
+/// `clear` leaves the scrollback alone unless `history` asks for it to
+/// go too (gw-shell's Ctrl+Alt+L and `clear`).
+pub fn clearHistoryDropsScrollbackTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 20, 3, 50);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"write_text","params":{"text":"a\nb\nc\nd\ne\nf"}}
+    );
+    try testz.expectEqual(ctx.root.history_len, 3);
+
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"clear","params":{}}
+    );
+    try testz.expectEqual(ctx.root.history_len, 3);
+    try testz.expectEqualStr("", ctx.root.cell(0, 0).grapheme());
+
+    _ = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"clear","params":{"history":true}}
+    );
+    try testz.expectEqual(ctx.root.history_len, 0);
+}
+
 /// `set_fg` is `set_bg` for the text colour: the region's foreground
 /// changes and nothing else does.
 pub fn setFgOverWireKeepsTextAndBackgroundTest(io: std.Io, alloc: std.mem.Allocator) !void {

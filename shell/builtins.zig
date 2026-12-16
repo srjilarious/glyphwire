@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! gw-shell's builtins: `cd`, `zj`, `alias`/`unalias`, `export`/`unset`/`env`,
-//! `jobs`/`fg`, `gwssh` and `reload`, plus `runBuiltin`, which dispatches
+//! `jobs`/`fg`, `clear`/`cls`, `gwssh` and `reload`, plus `runBuiltin`, which dispatches
 //! them. Each is a `Prompt` method moved out of main.zig; `Prompt` aliases
 //! them back, so `self.doCd(..)` still reads as a method call.
 
@@ -77,7 +77,8 @@ pub fn isBuiltinName(self: *Prompt, name: []const u8) bool {
         std.mem.eql(u8, name, "export") or std.mem.eql(u8, name, "unset") or
         std.mem.eql(u8, name, "zj") or std.mem.eql(u8, name, "gwssh") or
         std.mem.eql(u8, name, "reload") or std.mem.eql(u8, name, "jobs") or
-        std.mem.eql(u8, name, "fg")) return true;
+        std.mem.eql(u8, name, "fg") or std.mem.eql(u8, name, "clear") or
+        std.mem.eql(u8, name, "cls")) return true;
     if (self.script_engine) |eng| return eng.hasCommand(name);
     return false;
 }
@@ -122,6 +123,9 @@ pub fn runBuiltin(self: *Prompt, argv: []const []const u8) !u8 {
     if (std.mem.eql(u8, argv[0], "fg")) {
         return self.doFg(argv[1..]);
     }
+    if (std.mem.eql(u8, argv[0], "clear") or std.mem.eql(u8, argv[0], "cls")) {
+        return self.doClear();
+    }
     if (std.mem.eql(u8, argv[0], "alias")) {
         try self.client.writeText("alias: only supported as a standalone command", .{ .fg = err_color });
         return 2;
@@ -145,6 +149,19 @@ pub fn runScriptBuiltin(self: *Prompt, argv: []const []const u8) bool {
     self.last_dur_ms = 0;
     self.have_status = true;
     return true;
+}
+
+/// `clear` / `cls`: the screen and the scrollback, like ctrl+alt+l but
+/// between commands -- `Prompt.wipeScreen`. A builtin rather than
+/// leaving it to `/usr/bin/clear` (whose `2J 3J` the grid does honour)
+/// so `cls` works without a binary of that name, the next prompt lands
+/// on the top row instead of a row down, and the prompt's own marks
+/// and view offset are dropped with the rows they pointed at.
+/// Arguments are ignored.
+pub fn doClear(self: *Prompt) !u8 {
+    try self.wipeScreen();
+    self.cleared_to_top = true;
+    return 0;
 }
 
 /// `jobs`: one line per background job, `[n] title`, newest last.

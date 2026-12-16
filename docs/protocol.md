@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.25.1 — pre-1.0 draft.**
+**Version 0.26.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -982,7 +982,7 @@ default style); any explicit colour, black included, is opaque.
 | `insert_cells` | notification | `layer?`, `count` | — |
 | `delete_cells` | notification | `layer?`, `count` | — |
 | `move_content` | notification | `layer?`, `top?`, `bot?`, `count?` = 1, `direction?` | — |
-| `clear` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `bg?` | — |
+| `clear` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `bg?`, `history?` = false | — |
 | `set_bg` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `bg` | — |
 | `set_fg` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `fg` | — |
 | `set_underline` | notification | `layer?`, `row?` = 0, `col?` = 0, `rows?`, `cols?`, `underline`, `underline_color?` | — |
@@ -1092,6 +1092,8 @@ each piece:
   wire round trip.
 
 `clear` with `bg` leaves the region blank but opaque in that colour.
+`clear` with `history` also drops the layer's retained scrollback, as
+`ED 3` does; a shell's clear-screen sends it.
 
 `set_underline` takes the same region again and repaints only the
 underline, for a mark that goes *over* text already on the grid. An editor

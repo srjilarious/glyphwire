@@ -3454,6 +3454,7 @@ pub const Dispatcher = struct {
         const cols = p.cols orelse (if (p.col < layer.width) layer.width - p.col else 0);
         const bg = try optColorFromJson(p.bg);
         layer.clearFill(p.row, p.col, rows, cols, bg);
+        if (p.history) layer.clearHistory();
         return .{};
     }
 

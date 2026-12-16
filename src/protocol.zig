@@ -340,7 +340,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.25.1";
+pub const protocol_version = "0.26.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -1523,7 +1523,10 @@ pub const DestroyNinePatchParams = struct {
 /// `rows`/`cols` are optional: omitted means "the rest of the layer from
 /// `row`/`col`", so a bare `clear()` (every field defaulted) wipes the
 /// whole layer -- see `handleClear`. `bg` fills the cleared cells with an
-/// opaque background instead of leaving them transparent.
+/// opaque background instead of leaving them transparent. `history`
+/// also drops the layer's retained scrollback, the way a terminal's
+/// `ED 3` does (`core.Layer.clearHistory`): what a shell's clear-screen
+/// sends so the old output isn't still there to scroll back to.
 pub const ClearParams = struct {
     layer: ?core.LayerHandle = null,
     row: usize = 0,
@@ -1531,6 +1534,7 @@ pub const ClearParams = struct {
     rows: ?usize = null,
     cols: ?usize = null,
     bg: ?Color = null,
+    history: bool = false,
 };
 
 /// `set_bg` params: `ClearParams`' region, but `bg` is required -- the

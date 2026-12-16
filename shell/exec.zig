@@ -170,6 +170,8 @@ pub fn dispatchBareCommand(self: *Prompt, cmd: parse.Command) !void {
         _ = try self.doJobs();
     } else if (std.mem.eql(u8, argv[0], "fg")) {
         _ = try self.doFg(argv[1..]);
+    } else if (std.mem.eql(u8, argv[0], "clear") or std.mem.eql(u8, argv[0], "cls")) {
+        _ = try self.doClear();
     } else if (self.runScriptBuiltin(argv)) {
         // handled by the persistent Lua engine
     } else {

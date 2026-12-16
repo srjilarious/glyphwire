@@ -8,7 +8,7 @@ like `gw-ls` and `gw-grep` draw tables and outlines into its scrollback
 that stay interactive after they exit. It is configured, and scripted, in
 Lua.
 
-This page covers `gw-shell` 0.21.0.
+This page covers `gw-shell` 0.22.0.
 
 ![gw-shell with the example powerline prompt, a gw-ls listing, git output and a failed command](../images/shell.png)
 
@@ -30,7 +30,8 @@ Commands work the way they do in bash:
   breaks.
 
 Builtins: `cd`, `exit`, `alias`, `unalias`, `export`, `unset`, `zj`,
-`jobs`, `fg`, `reload` and `gwssh`, plus any you write in Lua (below).
+`jobs`, `fg`, `clear` (or `cls`), `reload` and `gwssh`, plus any you
+write in Lua (below).
 
 `gw-shell --run <command> [args...]` skips the prompt: it runs that one
 program on a terminal screen of its own, stacked over whatever started
@@ -55,6 +56,8 @@ how a [gmux layout](gmux.md#starting-layouts) pane runs its `run`.
 | Ctrl+Right | Take its next word |
 | Alt+Enter | Start another line of the same command |
 | Ctrl+Up | Browse the scrollback with a cursor (below) |
+| Ctrl+L | Clear the screen, keeping the scrollback and what is typed |
+| Ctrl+Alt+L | Clear the screen and the scrollback, like `clear` |
 | Super+Delete | Stop a foreground program that ignores Ctrl+C: SIGTERM, then SIGKILL after three seconds |
 
 **Suggestions.** After a pause in typing, the newest history line that

@@ -1234,7 +1234,10 @@ fn handlePromptKey(prompt: *Prompt, ev: glyphwire.KeyEvent) !void {
         // field has it, so the prompt may as well bind it.
         try prompt.killToEnd();
     } else if (ctrl and ev.key == .l) {
-        try prompt.clearScreen();
+        // Bash's pair: Ctrl+L clears the screen and keeps the
+        // scrollback; Ctrl+Alt+L (readline's clear-display) drops the
+        // scrollback too, like the `clear` / `cls` builtins.
+        try prompt.clearScreen(alt);
     } else if (ctrl and ev.key == .r) {
         try prompt.historySearch();
     } else if (alt and ev.key == .d) {
@@ -1389,7 +1392,7 @@ pub const CompletionPickerState = completion.CompletionPickerState;
 /// precedence comment there). Offered by Tab completion in command
 /// position alongside aliases and script builtins. `alias` is handled a
 /// step earlier than the rest but is still a name worth completing.
-pub const core_builtin_names = [_][]const u8{ "alias", "cd", "exit", "export", "fg", "gwssh", "jobs", "reload", "unalias", "unset", "zj" };
+pub const core_builtin_names = [_][]const u8{ "alias", "cd", "clear", "cls", "exit", "export", "fg", "gwssh", "jobs", "reload", "unalias", "unset", "zj" };
 
 /// Where `assets/scripts/provision_remote.lua` puts the remote-side
 /// binaries. Deliberately *not* on the remote `PATH` -- the minimal one a
@@ -1619,6 +1622,10 @@ pub const Prompt = struct {
     /// over a session; a slightly stale value just means a browse step
     /// scrolls one iteration less far before the next call corrects it.
     view_max: usize = 0,
+    /// Set by the `clear`/`cls` builtin (`doClear`), reset as each line
+    /// is dispatched: `submitLine` then puts the next prompt on the top
+    /// row instead of one blank row below the cursor.
+    cleared_to_top: bool = false,
     /// Entries the user has marked for a multi-open (Ctrl+click, or Space
     /// while browsing). Empty most of the time. A marked set changes what
     /// a plain click / browse-Enter does (run the resolved `open_actions`
@@ -2339,11 +2346,16 @@ pub const Prompt = struct {
 
     /// ctrl+l: clears the screen, redraws the whole prompt (all segment
     /// rows included) at the top, then repaints the input box with
-    /// whatever's already typed. Unlike `showPrompt`, doesn't touch
-    /// `buffer`/`cursor`.
-    pub fn clearScreen(self: *Prompt) !void {
-        try self.client.clear(.{});
-        try self.client.setCursor(0, 0, .{});
+    /// whatever's already typed. `scrollback` (ctrl+alt+l) drops the
+    /// scrollback as well (`wipeScreen`). Unlike `showPrompt`, doesn't
+    /// touch `buffer`/`cursor`.
+    pub fn clearScreen(self: *Prompt, scrollback: bool) !void {
+        if (scrollback) {
+            try self.wipeScreen();
+        } else {
+            try self.client.clear(.{});
+            try self.client.setCursor(0, 0, .{});
+        }
 
         const cur = try self.writePromptPrefix(null);
         self.line_start_row = cur.row;
@@ -2353,6 +2365,22 @@ pub const Prompt = struct {
         self.armCompletionHint();
         try self.renderInputLine();
         try self.pinPromptFloor();
+    }
+
+    /// Blanks the surface and drops its scrollback, leaving the cursor at
+    /// the top left. Shared by ctrl+alt+l and the `clear`/`cls` builtins.
+    /// The scrollback goes too, as `clear` does in a terminal: a cleared
+    /// screen with the old output still a wheel turn away isn't what
+    /// anyone asking for a clean screen wants. Marks and a browse point
+    /// at rows that no longer exist, so they end here, and the host's
+    /// view is back on the live rows (`core.Layer.clearHistory`).
+    pub fn wipeScreen(self: *Prompt) !void {
+        try self.resetMarks();
+        self.browse_pos = null;
+        try self.client.clear(.{ .history = true });
+        self.view_scroll = 0;
+        self.view_max = 0;
+        try self.client.setCursor(0, 0, .{});
     }
 
     /// Replaces the whole line -- `buffer` and on screen -- with `text`,
@@ -2662,6 +2690,7 @@ pub const Prompt = struct {
         // `shell.conf.lua` at startup can't leave a stale listing queued for
         // the first real prompt.
         self.chdir_pending_list = null;
+        self.cleared_to_top = false;
 
         try self.dispatchLine();
         self.invalidateCompletionCaches();
@@ -2689,7 +2718,10 @@ pub const Prompt = struct {
         if (self.should_exit) return;
 
         const cur = self.client.getCursor(.{}) catch glyphwire.Cursor{ .row = self.line_start_row + 1, .col = 0 };
-        try self.client.setCursor(promptrow.afterCommand(cur.row, cur.col), 0, .{});
+        // A `clear` with nothing written after it leaves the cursor at
+        // the top; the prompt goes there too rather than a row down.
+        const top = self.cleared_to_top and cur.row == 0 and cur.col == 0;
+        try self.client.setCursor(if (top) 0 else promptrow.afterCommand(cur.row, cur.col), 0, .{});
         try self.showPrompt();
     }
 
@@ -2955,6 +2987,7 @@ pub const Prompt = struct {
     pub const runBuiltin = builtins.runBuiltin;
     pub const runScriptBuiltin = builtins.runScriptBuiltin;
     pub const doJobs = builtins.doJobs;
+    pub const doClear = builtins.doClear;
     pub const doFg = builtins.doFg;
     pub const doCd = builtins.doCd;
     pub const chdir = builtins.chdir;

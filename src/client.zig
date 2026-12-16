@@ -656,6 +656,8 @@ pub const Client = struct {
         /// Paint the cleared cells this colour instead of leaving them
         /// transparent -- a solid panel or bar without writing spaces.
         bg: ?core.Color = null,
+        /// Drop the layer's scrollback as well (`ED 3`).
+        history: bool = false,
     };
 
     /// `set_bg`'s options: `ClearOpts`' region, with `bg` required --

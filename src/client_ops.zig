@@ -962,6 +962,7 @@ fn clearParams(opts: ClearOpts) protocol.ClearParams {
         .rows = opts.rows,
         .cols = opts.cols,
         .bg = colorToJson(opts.bg),
+        .history = opts.history,
     };
 }
 
