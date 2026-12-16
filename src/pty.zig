@@ -33,6 +33,27 @@ const c = std.c;
 
 pub const SpawnError = error{ OpenptyFailed, PipeFailed, ForkFailed, CommandNotFound, Unsupported };
 
+/// An opened pty not yet running anything: `Pty.openPair`, then
+/// `Pty.spawnOnPair`. Split from `spawn` for a caller that has to know
+/// the terminal's name before it builds the child's environment
+/// (gw-shell's `GLYPHWIRE_TERMINAL_TTY`).
+pub const Pair = struct {
+    master: c.fd_t,
+    slave: c.fd_t,
+    /// The slave's device path, NUL-terminated: `/dev/pts/N`.
+    name_buf: [128]u8 = @splat(0),
+
+    pub fn name(self: *const Pair) [:0]const u8 {
+        return std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&self.name_buf)), 0);
+    }
+
+    /// Closes both ends, for a pair that never reaches `spawnOnPair`.
+    pub fn close(self: *Pair) void {
+        _ = c.close(self.master);
+        _ = c.close(self.slave);
+    }
+};
+
 /// The real pty on Linux; a stub returning `error.Unsupported` from
 /// `spawn` everywhere else. Callers only ever name `Pty`.
 pub const Pty = if (builtin.os.tag == .linux) PtyLinux else PtyStub;
@@ -47,6 +68,12 @@ const PtyStub = struct {
         return error.Unsupported;
     }
     pub fn spawnIn(_: [*:null]const ?[*:0]const u8, _: u16, _: u16, _: ?[*:null]const ?[*:0]const u8, _: ?[*:0]const u8) SpawnError!PtyStub {
+        return error.Unsupported;
+    }
+    pub fn openPair(_: u16, _: u16) SpawnError!Pair {
+        return error.Unsupported;
+    }
+    pub fn spawnOnPair(_: *Pair, _: [*:null]const ?[*:0]const u8, _: ?[*:null]const ?[*:0]const u8, _: ?[*:0]const u8) SpawnError!PtyStub {
         return error.Unsupported;
     }
     pub fn resize(_: PtyStub, _: u16, _: u16) void {}
@@ -131,6 +158,7 @@ pub const session_vars = [_][]const u8{
     "GLYPHWIRE_PANE",
     "GLYPHWIRE_CTX",
     "GLYPHWIRE_TOKEN",
+    "GLYPHWIRE_TERMINAL_TTY",
     "GLYPHWIRE_LAYER",
     "GLYPHWIRE_RESULT_FD",
 };
@@ -268,10 +296,31 @@ const PtyLinux = struct {
         envp: ?[*:null]const ?[*:0]const u8,
         cwd: ?[*:0]const u8,
     ) SpawnError!PtyLinux {
-        var master: c_int = undefined;
-        var slave: c_int = undefined;
+        var pair = try openPair(cols, rows);
+        return spawnOnPair(&pair, argv, envp, cwd);
+    }
+
+    /// Allocates a pty of `cols` x `rows`, for `spawnOnPair`.
+    pub fn openPair(cols: u16, rows: u16) SpawnError!Pair {
+        var pair: Pair = .{ .master = undefined, .slave = undefined };
         const ws = Winsize{ .row = rows, .col = cols };
-        if (openpty(&master, &slave, null, null, &ws) != 0) return error.OpenptyFailed;
+        // `name_buf` is far past glibc's own ttyname limit; openpty
+        // writes the slave's path into it with no length to go by.
+        if (openpty(&pair.master, &pair.slave, &pair.name_buf, null, &ws) != 0) return error.OpenptyFailed;
+        return pair;
+    }
+
+    /// `spawnIn`'s fork and exec on a pair `openPair` made. The pair's
+    /// fds pass to the result (master) or are closed (slave), on failure
+    /// too, so the caller never closes them after this.
+    pub fn spawnOnPair(
+        pair: *Pair,
+        argv: [*:null]const ?[*:0]const u8,
+        envp: ?[*:null]const ?[*:0]const u8,
+        cwd: ?[*:0]const u8,
+    ) SpawnError!PtyLinux {
+        const master: c_int = pair.master;
+        const slave: c_int = pair.slave;
 
         var efd: [2]c_int = undefined; // exec-status pipe: [read, write]
         if (pipe2(&efd, O_CLOEXEC) != 0) {

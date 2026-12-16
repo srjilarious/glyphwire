@@ -340,7 +340,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.26.0";
+pub const protocol_version = "0.27.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -799,6 +799,15 @@ pub const CreateContextParams = struct {
     width: ?usize = null,
     height: ?usize = null,
     scrollback_rows: usize = 0,
+    /// Keep as many rows as the session's root context does (the host's
+    /// configured scrollback) instead of `scrollback_rows`: for a program
+    /// that stands in for a shell and can't know the host's setting.
+    default_scrollback: bool = false,
+    /// Make it just under the context on screen in this connection's
+    /// pane instead of on top: it is in the pane's stack (the switcher
+    /// reaches it) but takes nothing over. What a program turned away
+    /// from a terminal job's context asks for (`Client.leaveTerminal`).
+    behind: bool = false,
     /// Whether glyphwire-host draws its always-on right-edge scrollbar
     /// for this context (see `core.Context.window_scrollbar`). Default
     /// on -- a pure-TUI client passes false.

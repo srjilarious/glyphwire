@@ -1241,3 +1241,118 @@ pub fn fullscreenOpenSeatsAContextTest(io: std.Io, alloc: std.mem.Allocator) !vo
     defer session_lock.unlock();
     try testz.expectTrue(srv.session.contextPtr(opened.grant.context) == null);
 }
+
+/// Restores one environment variable the terminal check rewrites, so a
+/// later test that spawns a child doesn't hand it this one's seat.
+/// "Unset" comes back as empty, which every reader takes as unset.
+const SavedEnv = struct {
+    name: [:0]const u8,
+    value: [256:0]u8 = @splat(0),
+
+    fn save(name: [:0]const u8) SavedEnv {
+        var s: SavedEnv = .{ .name = name };
+        if (std.c.getenv(name.ptr)) |v| {
+            const span = std.mem.span(v);
+            const n = @min(span.len, s.value.len);
+            @memcpy(s.value[0..n], span[0..n]);
+        }
+        return s;
+    }
+
+    fn restore(self: *const SavedEnv) void {
+        _ = setenv(self.name.ptr, &self.value, 1);
+    }
+
+    extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+};
+
+/// The pane bug a stray program caused: a glyphwire program started by
+/// a plain terminal job, but not on its terminal (an agent's build, its
+/// output on a pipe), inherited the job's context and drew over the
+/// job. `connect` moves it onto a context of its own behind the one on
+/// screen, and a context the program then makes itself takes that one's
+/// place, behind too.
+pub fn clientOffTheJobsTerminalGetsAContextBehindTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 6, 300);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-client-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    defer glyphwire.client.noteContext(null, null);
+
+    const saved = [_]SavedEnv{ .save("GLYPHWIRE_CTX"), .save("GLYPHWIRE_TOKEN"), .save("GLYPHWIRE_LAYER"), .save(glyphwire.client.terminal_tty_env) };
+    defer for (&saved) |*s| s.restore();
+
+    var env: std.process.Environ.Map = .init(alloc);
+    defer env.deinit();
+    try helpers.putSessionEnv(&env, "unused");
+    try env.put(glyphwire.client.terminal_tty_env, "/dev/pts/glyphwire-test-no-such-terminal");
+    glyphwire.client.noteContextFromEnviron(&env);
+
+    const thread = try std.Thread.spawn(.{}, serveOne, .{ &srv, alloc });
+    defer thread.join();
+    var client = try glyphwire.Client.connect(io, alloc, socket_path);
+    defer client.deinit();
+
+    const session = &srv.session;
+    const stand_in = glyphwire.client.processContext().?;
+    try testz.expectTrue(stand_in != glyphwire.root_context_handle);
+    try testz.expectEqual(client.stand_in, stand_in);
+    // Behind: the root is still what the pane shows.
+    try client.sync();
+    try testz.expectEqual(session.focusedContextHandle(), glyphwire.root_context_handle);
+    try testz.expectEqual(session.contextPtr(stand_in).?.root.scrollback_rows, 300);
+    try testz.expectEqualStr(std.mem.span(std.c.getenv(glyphwire.client.terminal_tty_env).?), "");
+
+    // Its own context replaces the stand-in, still behind.
+    const grant = try client.createContext(null, null, 0, false);
+    try client.sync();
+    try testz.expectEqual(glyphwire.client.processContext().?, grant.context);
+    try testz.expectEqual(client.stand_in, null);
+    try testz.expectTrue(session.contextPtr(stand_in) == null);
+    try testz.expectEqual(session.focusedContextHandle(), glyphwire.root_context_handle);
+    const stack = session.paneStack(glyphwire.root_pane_handle).?;
+    try testz.expectEqual(stack[stack.len - 1], glyphwire.root_context_handle);
+}
+
+/// A program on the job's terminal (one of fds 0-2 is it) stays on the
+/// job's context and draws inline, as `gw-ls` typed into a shell does.
+/// The test's own stderr stands in for the terminal: the check compares
+/// whatever `/proc/self/fd/2` names.
+pub fn clientOnTheJobsTerminalStaysInlineTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 6, 0);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-client-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    defer glyphwire.client.noteContext(null, null);
+
+    const saved = [_]SavedEnv{ .save("GLYPHWIRE_CTX"), .save("GLYPHWIRE_TOKEN"), .save("GLYPHWIRE_LAYER"), .save(glyphwire.client.terminal_tty_env) };
+    defer for (&saved) |*s| s.restore();
+
+    var link_buf: [256]u8 = undefined;
+    const n = try std.Io.Dir.readLinkAbsolute(io, "/proc/self/fd/2", &link_buf);
+    var env: std.process.Environ.Map = .init(alloc);
+    defer env.deinit();
+    try helpers.putSessionEnv(&env, "unused");
+    try env.put(glyphwire.client.terminal_tty_env, link_buf[0..n]);
+    glyphwire.client.noteContextFromEnviron(&env);
+
+    const thread = try std.Thread.spawn(.{}, serveOne, .{ &srv, alloc });
+    defer thread.join();
+    var client = try glyphwire.Client.connect(io, alloc, socket_path);
+    defer client.deinit();
+
+    try client.sync();
+    try testz.expectEqual(glyphwire.client.processContext().?, glyphwire.root_context_handle);
+    try testz.expectEqual(client.stand_in, null);
+    try testz.expectEqual(srv.session.paneStack(glyphwire.root_pane_handle).?.len, 1);
+}

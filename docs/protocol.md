@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.26.0 — pre-1.0 draft.**
+**Version 0.27.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -63,6 +63,7 @@ connects.
 | `GLYPHWIRE_TOKEN` | host / shell / embedding program | That context's access token (section 4.2.1): 32 lowercase hex characters. Without it a connection is attached to nothing. |
 | `GLYPHWIRE_PANE` | host / multiplexer | The pane handle this process was seated in. Informational: a context lives in exactly one pane, so attaching to `GLYPHWIRE_CTX` already binds the pane. Only a window manager may bind by pane (`attach_pane`, `subscribe`'s `pane`). |
 | `GLYPHWIRE_LAYER` | an embedded shell | The layer this process should draw on: the surface an omitted `layer` resolves to. A client **SHOULD** send it as `attach_layer` immediately after connecting. Unset means the context's root layer. |
+| `GLYPHWIRE_TERMINAL_TTY` | shell | The terminal device (`/dev/pts/N`) of the plain terminal program the shell runs as a job, whose output it is drawing on `GLYPHWIRE_CTX`. Every descendant inherits that context. A client none of whose stdin, stdout and stderr is that terminal was not started on it, and drawing there would land on top of the job's output: it **SHOULD** instead `create_context` with `behind` (and `default_scrollback`) and draw there, pointing the `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` its own children get at the new context. Either way it **SHOULD** empty this variable for its children. Empty means unset. |
 | `GLYPHWIRE_REMOTE` | `gw-agent` | Set inside a remote session. |
 | `GLYPHWIRE_WIRE` | user | `json` or `msgpack`: which encoding (section 2.2) the reference client opens its connections in. Default `msgpack`. Not part of the wire protocol — a host accepts both regardless. |
 | `GLYPHWIRE_CONFIG_DIR` | user | Overrides the config directory. Not part of the wire protocol. |
@@ -756,7 +757,7 @@ Each entry gives the method, its kind, its params and its result.
 
 | Method | Kind | Params | Result |
 |---|---|---|---|
-| `create_context` | request | `width?`, `height?`, `scrollback_rows?` = 0, `window_scrollbar?` = true, `title?` | `{context, token}` |
+| `create_context` | request | `width?`, `height?`, `scrollback_rows?` = 0, `default_scrollback?` = false, `window_scrollbar?` = true, `title?`, `behind?` = false | `{context, token}` |
 | `destroy_context` | notification | `context` | — |
 | `activate_context` | notification | `context` | — |
 | `attach_context` | notification | `context`, `token?` | — |

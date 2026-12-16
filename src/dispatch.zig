@@ -1981,7 +1981,9 @@ pub const Dispatcher = struct {
         // Into *this connection's* pane. That is what makes a pane a
         // sequestered host: a full-screen program inside a pane covers the
         // pane, not the window, without knowing panes exist.
-        const new_handle = session.createContext(self.active_pane, p.width, p.height, p.scrollback_rows) catch |err| switch (err) {
+        const scrollback_rows = if (p.default_scrollback) session.rootContext().root.scrollback_rows else p.scrollback_rows;
+        const place: core.Session.StackPlace = if (p.behind) .behind else .top;
+        const new_handle = session.createContextAt(self.active_pane, p.width, p.height, scrollback_rows, place) catch |err| switch (err) {
             error.UnknownPane => return DispatchError.UnknownPane,
             else => |e| return e,
         };

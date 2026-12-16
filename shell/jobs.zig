@@ -119,13 +119,31 @@ pub fn runCommandEnd(self: *Prompt, argv: []const []const u8) !RunEnd {
     else
         null;
     defer if (layer_var) |v| alloc.free(v);
-    const envp = if (layer_var) |v|
-        try glyphwire.pty.buildEnvWith(alloc, &.{ result_fd_var, v })
-    else
-        try glyphwire.pty.buildEnvWith(alloc, &.{result_fd_var});
+    // The terminal the job runs on, named before the environment is
+    // built so the child can be told it (`terminal_tty_env`).
+    var pair_or_err = Pty.openPair(@intCast(size.cols), @intCast(size.rows));
+    const tty_var: ?[:0]u8 = if (pair_or_err) |*pair|
+        try std.fmt.allocPrintSentinel(alloc, "{s}={s}", .{ glyphwire.client.terminal_tty_env, pair.name() }, 0)
+    else |_|
+        null;
+    defer if (tty_var) |v| alloc.free(v);
+
+    var extra_buf: [3][:0]const u8 = undefined;
+    var extra: std.ArrayList([:0]const u8) = .initBuffer(&extra_buf);
+    extra.appendAssumeCapacity(result_fd_var);
+    if (layer_var) |v| extra.appendAssumeCapacity(v);
+    if (tty_var) |v| extra.appendAssumeCapacity(v);
+    const envp = glyphwire.pty.buildEnvWith(alloc, extra.items) catch |err| {
+        if (pair_or_err) |*pair| pair.close() else |_| {}
+        return err;
+    };
     defer alloc.free(envp);
 
-    const pty = Pty.spawn(argv_z.ptr, @intCast(size.cols), @intCast(size.rows), envp) catch |err| {
+    const spawned = if (pair_or_err) |*pair|
+        Pty.spawnOnPair(pair, argv_z.ptr, envp, null)
+    else |err|
+        err;
+    const pty = spawned catch |err| {
         _ = c.close(result_pipe[0]);
         _ = c.close(result_pipe[1]);
         var buf: [160]u8 = undefined;

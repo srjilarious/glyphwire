@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core.zig");
 const wire = @import("wire.zig");
 const net_read = @import("net_read.zig");
@@ -140,9 +141,25 @@ fn paneFromEnv() ?core.PaneHandle {
 var process_context: ?core.ContextHandle = null;
 var process_token: ?core.AccessToken = null;
 
-/// Records `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` from an environment map
-/// -- called by `notePaneFromEnviron`, so `connectFromEnv` picks them up
-/// too. A token of the wrong length is ignored, as if it were unset.
+/// Set by gw-shell for a plain terminal job: the job's terminal
+/// (`/dev/pts/N`), whose output the shell is copying onto the context in
+/// `GLYPHWIRE_CTX`. Every descendant inherits that context, which is
+/// how a glyphwire program typed at a terminal draws inline. One whose
+/// stdin, stdout and stderr are all elsewhere was not started on that
+/// terminal (a build an agent ran in the job, its output on a pipe), and
+/// drawing there would put two programs on one screen. `connect` moves
+/// such a program onto a context of its own, behind the one on screen
+/// (`leaveTerminal`).
+pub const terminal_tty_env = "GLYPHWIRE_TERMINAL_TTY";
+
+var process_terminal_tty_buf: [128]u8 = undefined;
+var process_terminal_tty_len: usize = 0;
+
+/// Records `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` (and
+/// `GLYPHWIRE_TERMINAL_TTY`) from an environment map -- called by
+/// `notePaneFromEnviron`, so `connectFromEnv` picks them up too. A token
+/// of the wrong length is ignored, as if it were unset, and so is a
+/// terminal name too long to keep.
 pub fn noteContextFromEnviron(environ_map: *const std.process.Environ.Map) void {
     if (environ_map.get("GLYPHWIRE_CTX")) |raw| {
         process_context = core.parseHandle(core.ContextHandle, raw);
@@ -150,6 +167,53 @@ pub fn noteContextFromEnviron(environ_map: *const std.process.Environ.Map) void 
     if (environ_map.get("GLYPHWIRE_TOKEN")) |raw| {
         if (raw.len == @sizeOf(core.AccessToken)) process_token = raw[0..@sizeOf(core.AccessToken)].*;
     }
+    process_terminal_tty_len = 0;
+    if (environ_map.get(terminal_tty_env)) |raw| {
+        if (raw.len <= process_terminal_tty_buf.len) {
+            @memcpy(process_terminal_tty_buf[0..raw.len], raw);
+            process_terminal_tty_len = raw.len;
+        }
+    }
+}
+
+/// Whether any of fds 0, 1 and 2 is the terminal `tty` names. Linux
+/// only (`/proc/self/fd`), as gw-shell's pty is; elsewhere nothing sets
+/// `GLYPHWIRE_TERMINAL_TTY` to ask.
+fn onTerminal(io: std.Io, tty: []const u8) bool {
+    const links = [_][]const u8{ "/proc/self/fd/0", "/proc/self/fd/1", "/proc/self/fd/2" };
+    for (links) |link| {
+        var buf: [256]u8 = undefined;
+        const n = std.Io.Dir.readLinkAbsolute(io, link, &buf) catch continue;
+        if (std.mem.eql(u8, buf[0..n], tty)) return true;
+    }
+    return false;
+}
+
+/// libc's `setenv`, for a program linking libc -- every one that starts
+/// others does (gw-shell, zoe, salacommander). One that doesn't has no
+/// children to tell, and `setEnv` does nothing there.
+const libc = struct {
+    extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+};
+
+fn setEnv(name: [*:0]const u8, value: [*:0]const u8) void {
+    if (builtin.link_libc) _ = libc.setenv(name, value, 1);
+}
+
+/// Points this process's own environment at `grant`, for the programs it
+/// starts: they draw where it does. `GLYPHWIRE_LAYER` is emptied rather
+/// than unset (`unsetenv` would pull entries out from under the
+/// environment array `std.Io` captured, see `pty.buildEnvWithout`); an
+/// empty one parses as no layer.
+fn exportSeat(grant: ContextGrant) void {
+    var ctx_buf: [16]u8 = undefined;
+    const ctx_z = std.fmt.bufPrintSentinel(&ctx_buf, "{d}", .{@intFromEnum(grant.context)}, 0) catch return;
+    var token_z: [@sizeOf(core.AccessToken) + 1]u8 = undefined;
+    @memcpy(token_z[0..@sizeOf(core.AccessToken)], &grant.token);
+    token_z[@sizeOf(core.AccessToken)] = 0;
+    setEnv("GLYPHWIRE_CTX", ctx_z.ptr);
+    setEnv("GLYPHWIRE_TOKEN", @ptrCast(&token_z));
+    setEnv("GLYPHWIRE_LAYER", "");
 }
 
 /// Sets the context and token every later `connect` attaches with, for a
@@ -160,6 +224,9 @@ pub fn noteContextFromEnviron(environ_map: *const std.process.Environ.Map) void 
 pub fn noteContext(context: ?core.ContextHandle, token: ?core.AccessToken) void {
     process_context = context;
     process_token = token;
+    // A seat the program chose itself isn't the inherited one the
+    // terminal check is about.
+    process_terminal_tty_len = 0;
 }
 
 /// The context this process attaches to by default, and its token.
@@ -265,6 +332,11 @@ pub const Client = struct {
     /// real round trip while still bounded; a test that wants to *assert*
     /// the timeout fires can shorten this field after `connect`.
     read_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(30_000), .clock = .awake } },
+    /// The context `leaveTerminal` made for this program, while nothing
+    /// has replaced it. A program that `createContext`s anyway gets that
+    /// context made behind too, and this one goes: it only stood in for
+    /// the terminal the program was turned away from.
+    stand_in: ?core.ContextHandle = null,
 
     /// Wire volume written on this connection since it was opened: total
     /// JSON-RPC body bytes, and how many frames they were sent in. Two
@@ -311,7 +383,41 @@ pub const Client = struct {
         client.writePreamble() catch {};
         client.attachSeat(.fromProcess());
         client.attachSurfaceFromEnv();
+        if (process_terminal_tty_len > 0) client.leaveTerminal();
         return client;
+    }
+
+    /// The check `terminal_tty_env` describes, made once per process by
+    /// its first `connect` (every program here connects its `Client`
+    /// before its `InputListener`, which then follows the seat this
+    /// settles). A program on the job's terminal stays. Any other is put
+    /// on a new context behind the one on screen in the same pane --
+    /// `create_context` with `behind` and `default_scrollback` --
+    /// and the process seat and environment follow it, so its listener
+    /// and its children land there too. Either way the variable is
+    /// emptied for the children, which are judged by their own shell.
+    ///
+    /// A program that then makes a context of its own (zoe) has that one
+    /// made behind as well, in place of this one: see `stand_in`.
+    ///
+    /// A failure leaves the program where it was, drawing inline as it
+    /// always did. An older host ignores both params and makes the
+    /// context on top, with no scrollback: shown rather than behind, but
+    /// still not drawn over the job.
+    fn leaveTerminal(self: *Client) void {
+        const tty = process_terminal_tty_buf[0..process_terminal_tty_len];
+        process_terminal_tty_len = 0;
+        setEnv(terminal_tty_env, "");
+        if (onTerminal(self.io, tty)) return;
+
+        const grant = self.createContextWith(.{ .default_scrollback = true, .behind = true }) catch |err| {
+            std.log.warn("glyphwire: not on the terminal in {s}, but no context of its own: {t}", .{ terminal_tty_env, err });
+            return;
+        };
+        self.stand_in = grant.context;
+        noteContext(grant.context, grant.token);
+        process_surface = null;
+        exportSeat(grant);
     }
 
     /// Binds this connection to where the program was started: its
@@ -989,11 +1095,49 @@ pub const Client = struct {
         scrollback_rows: usize,
         window_scrollbar: bool,
     ) !ContextGrant {
-        var parsed = try self.request(protocol.CreateContextResult, "create_context", .{
+        const stand_in = self.stand_in orelse return self.createContextWith(.{
             .width = width,
             .height = height,
             .scrollback_rows = scrollback_rows,
             .window_scrollbar = window_scrollbar,
+        });
+        // Turned away from a terminal (`leaveTerminal`): this context
+        // takes the stand-in's place behind the one on screen.
+        const grant = try self.createContextWith(.{
+            .width = width,
+            .height = height,
+            .scrollback_rows = scrollback_rows,
+            .window_scrollbar = window_scrollbar,
+            .behind = true,
+        });
+        self.stand_in = null;
+        self.destroyContext(stand_in) catch {};
+        noteContext(grant.context, grant.token);
+        exportSeat(grant);
+        return grant;
+    }
+
+    /// `create_context`'s params as `createContext` sends them, plus the
+    /// two it has no argument for: `default_scrollback` (the host's own
+    /// scrollback size, in place of `scrollback_rows`) and `behind`.
+    pub const CreateContextOpts = struct {
+        width: ?usize = null,
+        height: ?usize = null,
+        scrollback_rows: usize = 0,
+        default_scrollback: bool = false,
+        window_scrollbar: bool = true,
+        behind: bool = false,
+    };
+
+    /// `create_context` with every param -- see `createContext`.
+    pub fn createContextWith(self: *Client, opts: CreateContextOpts) !ContextGrant {
+        var parsed = try self.request(protocol.CreateContextResult, "create_context", .{
+            .width = opts.width,
+            .height = opts.height,
+            .scrollback_rows = opts.scrollback_rows,
+            .default_scrollback = opts.default_scrollback,
+            .window_scrollbar = opts.window_scrollbar,
+            .behind = opts.behind,
         });
         defer parsed.deinit();
         const r = parsed.value.result;

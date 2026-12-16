@@ -1509,3 +1509,49 @@ pub fn tableCellNeedsExactlyOneOfDisplayAndSpansTest(io: std.Io, alloc: std.mem.
         try testz.expectError(d.handle(alloc, msg), dispatch.DispatchError.InvalidSpans);
     }
 }
+
+/// `create_context` with `behind` goes under the context on screen in
+/// the pane, which stays on screen, and `default_scrollback` takes the
+/// root context's scrollback size: what a program turned away from a
+/// terminal job's context asks for (`Client.leaveTerminal`).
+pub fn createContextBehindLeavesThePaneShowingWhatItWasTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 500);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var d = try helpers.attachedConnection(&session, 7);
+
+    const result = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_context","params":{"default_scrollback":true,"behind":true}}
+    );
+    defer if (result.response) |r| alloc.free(r);
+    defer if (result.broadcast) |b| alloc.free(b.body);
+
+    const made: glyphwire.ContextHandle = @enumFromInt(1);
+    try testz.expectEqual(d.active_ctx, made);
+    try testz.expectEqual(session.focusedContextHandle(), glyphwire.root_context_handle);
+    const stack = session.paneStack(glyphwire.root_pane_handle).?;
+    try testz.expectEqual(stack.len, 2);
+    try testz.expectEqual(stack[0], made);
+    try testz.expectEqual(stack[1], glyphwire.root_context_handle);
+    try testz.expectEqual(session.contextPtr(made).?.root.scrollback_rows, 500);
+
+    // An ordinary one still goes on top, and `behind` then means under it.
+    const top = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_context","params":{"scrollback_rows":0}}
+    );
+    if (top.response) |r| alloc.free(r);
+    if (top.broadcast) |b| alloc.free(b.body);
+    const behind = try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":3,"method":"create_context","params":{"behind":true}}
+    );
+    if (behind.response) |r| alloc.free(r);
+    if (behind.broadcast) |b| alloc.free(b.body);
+    const after = session.paneStack(glyphwire.root_pane_handle).?;
+    try testz.expectEqual(after.len, 4);
+    try testz.expectEqual(after[2], @as(glyphwire.ContextHandle, @enumFromInt(3)));
+    try testz.expectEqual(after[3], @as(glyphwire.ContextHandle, @enumFromInt(2)));
+    try testz.expectEqual(session.focusedContextHandle(), @as(glyphwire.ContextHandle, @enumFromInt(2)));
+    try testz.expectEqual(session.contextPtr(@enumFromInt(3)).?.root.scrollback_rows, 0);
+}

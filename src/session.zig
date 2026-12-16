@@ -273,7 +273,9 @@ pub const Pane = struct {
     /// no tree at all.
     mapped: bool = false,
     /// This pane's own context visibility history, bottom (index 0,
-    /// always `base`) to top (what is on screen here). Per pane rather
+    /// usually `base`) to top (what is on screen here). A context made
+    /// `behind` goes just under the top, which is under `base` when the
+    /// pane shows nothing else: go by `base`, not by index. Per pane rather
     /// than session-wide: a full-screen program in this pane pushes onto *this* stack, so its
     /// context covers this pane and nothing else.
     stack: std.ArrayList(ContextHandle) = .empty,
@@ -1466,6 +1468,23 @@ pub const Session = struct {
         height: ?usize,
         scrollback_rows: usize,
     ) !ContextHandle {
+        return self.createContextAt(pane_handle, width, height, scrollback_rows, .top);
+    }
+
+    /// Where `createContextAt` puts the new context on its pane's stack:
+    /// on top, shown at once, or just under the context on screen, where
+    /// it waits in the switcher without taking the pane.
+    pub const StackPlace = enum { top, behind };
+
+    /// `createContext` at `place` on the pane's stack.
+    pub fn createContextAt(
+        self: *Session,
+        pane_handle: PaneHandle,
+        width: ?usize,
+        height: ?usize,
+        scrollback_rows: usize,
+        place: StackPlace,
+    ) !ContextHandle {
         const pane = self.panes.getPtr(pane_handle) orelse return PaneError.UnknownPane;
         const root = self.rootContext();
 
@@ -1489,8 +1508,13 @@ pub const Session = struct {
         const handle: ContextHandle = @enumFromInt(self.next_context_handle);
         try self.contexts.put(handle, ctx);
         errdefer _ = self.contexts.remove(handle);
-        // `panes` isn't rehashed here, so `pane` is still valid.
-        try pane.stack.append(self.alloc, handle);
+        // `panes` isn't rehashed here, so `pane` is still valid. The
+        // stack is never empty (`base`), so `behind` always has a top to
+        // go under -- the base itself when nothing covers it.
+        switch (place) {
+            .top => try pane.stack.append(self.alloc, handle),
+            .behind => try pane.stack.insert(self.alloc, pane.stack.items.len - 1, handle),
+        }
         self.next_context_handle += 1;
         self.republish();
         return handle;
