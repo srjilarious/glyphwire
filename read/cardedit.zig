@@ -20,6 +20,7 @@ const crop = @import("gw_yomi").crop;
 const learn = @import("gw_yomi").learn;
 const define_mod = @import("gw_yomi").define;
 const aipanel = @import("aipanel.zig");
+const dictpanel = @import("dictpanel.zig");
 const LineEdit = @import("applib").LineEdit;
 const zoom = @import("glyphwire").zoom;
 const role = glyphwire.Color.role;
@@ -97,8 +98,10 @@ pub fn captureNote(self: *Ui, o: *Ocr) !?anki.Note {
 
     if (self.lookup) |lk| {
         const hit = lk.current();
-        const start = @min(lk.source_start, sentence.len);
-        const end = @min(start + hit.source_len, sentence.len);
+        // A searched word may have no span in the bubble: an empty one.
+        const sp = lk.span() orelse dictpanel.Lookup.Span{ .start = 0, .end = 0 };
+        const start = @min(sp.start, sentence.len);
+        const end = @min(@max(sp.end, start), sentence.len);
         const answer = cachedAiAnswer(self, o, sentence[start..end]);
         defer if (answer) |a| alloc.free(a);
         return try anki.Note.create(alloc, .{

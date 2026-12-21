@@ -421,9 +421,10 @@ pub const Ui = struct {
     /// progress panel serve both, and this says which is in it.
     dict_build_is_freq: bool = false,
 
-    /// The `g` prefix (as in `gg`) and the `:` goto-page prompt. Only one
-    /// can be pending at a time, which is why they share a field.
-    pending: union(enum) { none, goto_prefix, goto_prompt: std.ArrayList(u8) } = .none,
+    /// The `g` prefix (as in `gg`), the `:` goto-page prompt and the `/`
+    /// dictionary search prompt. Only one can be pending at a time, which
+    /// is why they share a field.
+    pending: union(enum) { none, goto_prefix, goto_prompt: std.ArrayList(u8), search_prompt: std.ArrayList(u8) } = .none,
 
     help_visible: bool = false,
     quit: bool = false,
@@ -637,7 +638,7 @@ pub const Ui = struct {
         // unobserved -- there is no reader left to hand the result to.
         if (self.dict_build) |*b| b.deinit();
         switch (self.pending) {
-            .goto_prompt => |*buf| buf.deinit(alloc),
+            .goto_prompt, .search_prompt => |*buf| buf.deinit(alloc),
             else => {},
         }
         self.keymaps.deinit(alloc);
@@ -1974,6 +1975,10 @@ pub const Ui = struct {
                 const text = std.fmt.bufPrint(&buf, ":{s}_ ", .{prompt.items}) catch ":";
                 try c.writeText(text, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
             },
+            .search_prompt => |prompt| {
+                const text = std.fmt.bufPrint(&buf, "/{s}_ ", .{prompt.items}) catch "/";
+                try c.writeText(text, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
+            },
             else => if (cardedit.cropping(self)) {
                 try c.writeText(crop_hint, .{ .layer = self.status_layer, .fg = fg_warn, .bg = bg_status });
             } else if (self.message.text()) |m| {
@@ -2049,6 +2054,7 @@ pub const Ui = struct {
         "  \\                    hide the dialog",
         "  S                    cycle the dialog's text size",
         "  click a word         dictionary lookup",
+        "  /  <text> enter      search the dictionary",
         "  ] / [                focus the next / previous match",
         "  s                    cycle the lookup title size",
         "  a                    AI translation of the bubble",
@@ -2248,6 +2254,23 @@ pub const Ui = struct {
             return;
         }
 
+        // The search prompt likewise: Enter keeps its results up to move
+        // through with `]`/`[`, Escape closes it and them.
+        if (self.pending == .search_prompt) {
+            if (key == .enter or key == .kp_enter) return self.commitSearch();
+            if (key == .escape) return self.cancelSearch();
+            if (key == .backspace) {
+                var prompt = &self.pending.search_prompt;
+                // A whole character, not its last byte.
+                while (prompt.items.len > 0) {
+                    const last = prompt.pop().?;
+                    if (last & 0xC0 != 0x80) break;
+                }
+                self.searchPrompt();
+            }
+            return;
+        }
+
         // The follow-up question field, likewise: its editing keys, Enter
         // to ask, Escape to drop it. PgUp/PgDn still scroll the panel so
         // the answer above can be reread while typing.
@@ -2313,6 +2336,7 @@ pub const Ui = struct {
             },
             .toggleHelp => try self.setHelp(!self.help_visible),
             .gotoPage => self.startGoto(),
+            .searchDict => try self.startSearch(),
             .goPrefix => self.pending = .goto_prefix,
             .nextPage => self.stepPage(1),
             .prevPage => self.stepPage(-1),
@@ -2448,7 +2472,7 @@ pub const Ui = struct {
 
     /// Committed text input. Two jobs:
     ///
-    /// 1. The digits of the goto prompt.
+    /// 1. The digits of the goto prompt, and the search prompt's text.
     /// 2. Every **punctuation** command -- `:` `?` `+` `-` `[` `]`.
     ///
     /// Punctuation deliberately does *not* go through `handleKey`. A key
@@ -2461,6 +2485,11 @@ pub const Ui = struct {
     /// everywhere. Letters and named keys stay on `handleKey`, where the
     /// physical position *is* what's wanted (vim-style, same as zoe).
     fn handleText(self: *Ui, text: []const u8) !void {
+        if (self.pending == .search_prompt) {
+            try self.pending.search_prompt.appendSlice(self.alloc, text);
+            self.searchPrompt();
+            return;
+        }
         if (self.pending == .goto_prompt) {
             var prompt = &self.pending.goto_prompt;
             for (text) |ch| {
@@ -2567,6 +2596,45 @@ pub const Ui = struct {
         } else {
             try self.client.setLayerVisible(self.help_layer, false);
         }
+        self.status_dirty = true;
+    }
+
+    /// `/`: the dictionary search prompt, starting from the word the
+    /// lookup panel is about (so a word the lookup got wrong can be
+    /// edited into one it gets right), searched as it's typed.
+    fn startSearch(self: *Ui) !void {
+        if (self.dict == null) {
+            self.setMessage("no dictionary loaded", .{});
+            self.status_dirty = true;
+            return;
+        }
+        var query: std.ArrayList(u8) = .empty;
+        errdefer query.deinit(self.alloc);
+        try query.appendSlice(self.alloc, dictpanel.lookupText(self));
+        self.pending = .{ .search_prompt = query };
+        self.searchPrompt();
+    }
+
+    /// Searches for what the prompt holds now.
+    fn searchPrompt(self: *Ui) void {
+        self.status_dirty = true;
+        const query = self.pending.search_prompt.items;
+        if (std.mem.trim(u8, query, " ").len == 0) return;
+        dictpanel.searchDict(self, query);
+    }
+
+    fn commitSearch(self: *Ui) void {
+        const found = self.lookup != null;
+        self.pending.search_prompt.deinit(self.alloc);
+        self.pending = .none;
+        if (!found) self.setMessage("nothing in the dictionary near that", .{});
+        self.status_dirty = true;
+    }
+
+    fn cancelSearch(self: *Ui) void {
+        self.pending.search_prompt.deinit(self.alloc);
+        self.pending = .none;
+        if (self.lookup) |lk| if (lk.searched) dictpanel.clearLookup(self);
         self.status_dirty = true;
     }
 

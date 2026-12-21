@@ -56,6 +56,15 @@ text bubble is and what it says.
   covers no artwork). The text is re-flowed, vertically or horizontally.
 - **Click a word** in the dialog to look it up in the dictionary. The
   entry opens in a side panel.
+- **`/`** searches the dictionary for what you type, starting from the
+  word the panel is showing, so one the lookup got wrong can be edited
+  into one it gets right. Case, umlauts typed as ae/oe/ue, accents and
+  katakana don't matter; the spelling itself comes first (exactly as
+  typed before what only folds to it), then what looking it up would
+  deinflect it to (たべた is 食べる), then the words it starts, then the
+  words a typo or two away. The panel updates as you
+  type; Enter keeps the results up (`]` / `[` move through them), Escape
+  closes them.
 - Hold **`z`** to fade the dialog and read the artwork through it
   (mokuro often drops furigana); **`\`** hides it outright.
 - **`o`** outlines every bubble on the page; **`v`** cycles vertical,
@@ -150,7 +159,11 @@ commonest-first. Either can be the `.zip` as downloaded or a directory
 it was unzipped into. The first open builds an index, once: a zip is
 unpacked and indexed into `read-dicts/<zip name>/` in the config
 directory, keeping only the index, and rebuilt when a new download
-replaces it; a directory gets its index inside it.
+replaces it; a directory gets its index inside it. An index built by an
+older version is upgraded in place on the next open, behind the same
+progress panel. One too old for that is rebuilt from the zip, or from the
+JSON in a directory; a directory with no JSON left is left alone and the
+status line says to reinstall it.
 
 ```lua
 config = {

@@ -57,6 +57,7 @@ pub fn loadDict(self: *Ui) void {
     if (self.conf.dictionary.len == 0) return;
     const load = dictzip.open(self.alloc, self.client.io, self.conf.dictionary, self.config_dir) catch |err| {
         std.log.warn("gw-read: couldn't load dictionary '{s}' ({t}); lookup off", .{ self.conf.dictionary, err });
+        if (err == error.IndexOutdated) warnOutdated(self, "dictionary");
         return;
     };
     switch (load) {
@@ -84,6 +85,7 @@ pub fn loadFreqDict(self: *Ui) void {
             "gw-read: couldn't load frequency dictionary '{s}' ({t}); ranking unchanged",
             .{ self.conf.frequency_dictionary, err },
         );
+        if (err == error.IndexOutdated) warnOutdated(self, "frequency_dictionary");
         return;
     };
     switch (load) {
@@ -94,6 +96,14 @@ pub fn loadFreqDict(self: *Ui) void {
             self.dict_build_dirty = true;
         },
     }
+}
+
+/// The status line's warning for an index too old to upgrade with no bank
+/// files beside it to rebuild from: left as it is, and unused, until it's
+/// installed again.
+fn warnOutdated(self: *Ui, setting: []const u8) void {
+    self.setMessage("{s}: index too old for this version; reinstall it (point it at the zip)", .{setting});
+    self.status_dirty = true;
 }
 
 /// Tail of both `loadFreqDict` paths. A directory with no `term_meta`
@@ -341,6 +351,8 @@ pub fn renderDictBuild(self: *Ui) !void {
 
     const line1 = if (p.phase == .unpacking)
         (if (self.dict_build_is_freq) "Unpacking frequency list..." else "Unpacking dictionary...")
+    else if (p.phase == .upgrading)
+        (if (self.dict_build_is_freq) "Upgrading frequency index..." else "Upgrading dictionary index...")
     else if (self.dict_build_is_freq)
         "Building frequency index..."
     else
@@ -348,6 +360,10 @@ pub fn renderDictBuild(self: *Ui) !void {
     const line2 = if (p.phase == .unpacking) try std.fmt.allocPrint(
         self.alloc,
         "file {d} / {d}",
+        .{ p.done, p.total },
+    ) else if (p.phase == .upgrading) try std.fmt.allocPrint(
+        self.alloc,
+        "{d} / {d} entries",
         .{ p.done, p.total },
     ) else if (self.dict_build_is_freq) try std.fmt.allocPrint(
         self.alloc,
@@ -480,6 +496,45 @@ pub fn lookupSelection(self: *Ui, a: glyphwire.SelectionPoint, b: glyphwire.Sele
     setLookupFromMatch(self, m, abs_start);
 }
 
+/// The dictionary searched for `query`, typed at the `/` prompt
+/// (gw-yomi's `dict.search`: case, umlauts typed as ae/oe/ue, accents and
+/// katakana ignored; the spelling, then what a lookup of it deinflects to
+/// (たべた is 食べる), then the words it starts, then the words a typo or
+/// two away). Its words replace the lookup panel's, with
+/// no span of their own in the dialog: the one highlighted when the
+/// search began stays highlighted, and is what a card marks. Nothing
+/// found closes the panel.
+pub fn searchDict(self: *Ui, query: []const u8) void {
+    const d = &(self.dict orelse return);
+    const span = if (self.lookup) |lk| lk.span() else null;
+    const m = dict_mod.search(
+        self.alloc,
+        d,
+        if (self.freq) |*f| f else null,
+        self.conf.frequency_order,
+        // gw-read's books are Japanese.
+        .ja,
+        query,
+        .{},
+    ) catch null;
+    const match = m orelse return clearLookup(self);
+    clearLookup(self);
+    aipanel.clearAi(self);
+    self.lookup = .{ .match = match, .source_start = 0, .searched = true, .search_span = span };
+    self.side_dirty = true;
+    self.side_reset_scroll = true;
+}
+
+/// The dialog text the lookup panel is about, as `searchDict`'s starting
+/// query: the focused hit's span, or empty. Borrowed from the dialog.
+pub fn lookupText(self: *const Ui) []const u8 {
+    const lk = self.lookup orelse return "";
+    const o = self.ocr orelse return "";
+    const sp = lk.span() orelse return "";
+    if (sp.end > o.text.joined.len or sp.start >= sp.end) return "";
+    return o.text.joined[sp.start..sp.end];
+}
+
 /// Common tail of `wordLookupAt` and `lookupSelection`: keeps every
 /// ranked hit as `self.lookup`, shown one at a time via `hit` (`]`/`[`
 /// cycle through them, `cycleLookupHit`), and highlights the best
@@ -505,7 +560,8 @@ pub fn setLookupFromMatch(self: *Ui, m: ?dict_mod.Match, source_start: usize) vo
 /// on every `]`/`[` and the highlight resizes to match.
 pub fn highlightLookup(self: *Ui) void {
     const lk = self.lookup orelse return;
-    highlightSpan(self, lk.source_start, lk.source_start + lk.current().source_len);
+    const sp = lk.span() orelse return;
+    highlightSpan(self, sp.start, sp.end);
 }
 
 /// Tints bytes `[start, end)` of the dialog's text as its selection.
@@ -593,6 +649,22 @@ pub const Lookup = struct {
     /// `source_len`, which is what the dialog's highlight follows as the
     /// focused entry changes (`highlightLookup`).
     source_start: usize,
+    /// Found by `searchDict` rather than from the dialog's text: the hits
+    /// cover the typed query, not the dialog, so `source_start` and their
+    /// `source_len` mean nothing there.
+    searched: bool = false,
+    /// For a search, the dialog span the lookup it replaced was showing,
+    /// if any: still highlighted, and what a card marks.
+    search_span: ?Span = null,
+
+    pub const Span = struct { start: usize, end: usize };
+
+    /// The bytes of `Ocr.text.joined` the focused entry is about, or null
+    /// for a search begun with nothing highlighted.
+    pub fn span(self: Lookup) ?Span {
+        if (self.searched) return self.search_span;
+        return .{ .start = self.source_start, .end = self.source_start + self.current().source_len };
+    }
 
     fn group(self: Lookup) dict_mod.Group {
         return self.match.groups[self.entry];

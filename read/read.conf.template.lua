@@ -382,7 +382,8 @@
 --     -- keyboard layout types it.
 --     --
 --     -- page actions and their default keys:
---     --   quit q, back escape, toggleHelp ?, gotoPage :, goPrefix g (gg),
+--     --   quit q, back escape, toggleHelp ?, gotoPage :, searchDict /,
+--     --   goPrefix g (gg),
 --     --   nextPage space, prevPage backspace, pageDown page_down,
 --     --   pageUp page_up (both scroll a long side panel first),
 --     --   firstPage home, lastPage end / shift+g, jumpForward ],

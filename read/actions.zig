@@ -39,6 +39,8 @@ pub const Action = enum {
     toggleHelp,
     /// The `:` page-number prompt.
     gotoPage,
+    /// The `/` dictionary search prompt (`dictpanel.searchDict`).
+    searchDict,
     /// The first key of `gg` (the first page).
     goPrefix,
     nextPage,
@@ -162,6 +164,7 @@ pub const page_defaults = [_]Default{
     .{ .chord = "escape", .action = .back },
     .{ .chord = "?", .action = .toggleHelp },
     .{ .chord = ":", .action = .gotoPage },
+    .{ .chord = "/", .action = .searchDict },
     .{ .chord = "g", .action = .goPrefix },
     .{ .chord = "shift+g", .action = .lastPage },
     .{ .chord = "space", .action = .nextPage },

@@ -20,6 +20,12 @@
 //! **Both are stepped** (`Job`), so `Ui.run` keeps doing one small unit a
 //! tick behind the progress panel: a few zip entries while unpacking,
 //! then one bank file at a time through `dict.Builder`.
+//!
+//! **An index from an older gw-yomi** is brought up to date in place when
+//! gw-yomi can (`dict.Migration`, stepped the same way: a slice of rows a
+//! tick). One too old for that is rebuilt: from the bank files beside it
+//! in a directory, from the zip for an installed one. A directory with no
+//! bank files left is `error.IndexOutdated`, untouched.
 
 const std = @import("std");
 const dict = @import("gw_yomi").dict;
@@ -83,11 +89,13 @@ pub fn sourceMatches(alloc: std.mem.Allocator, json: []const u8, want: Source) b
 pub const Job = union(enum) {
     build: dict.Builder,
     install: *Install,
+    upgrade: dict.Migration,
 
     pub fn isDone(self: *const Job) bool {
         return switch (self.*) {
             .build => |*b| b.isDone(),
             .install => |i| i.phase == .done,
+            .upgrade => |*m| m.isDone(),
         };
     }
 
@@ -95,6 +103,7 @@ pub const Job = union(enum) {
         switch (self.*) {
             .build => |*b| try b.step(),
             .install => |i| try i.step(),
+            .upgrade => |*m| try m.step(),
         }
     }
 
@@ -106,6 +115,7 @@ pub const Job = union(enum) {
                 defer i.destroy();
                 return i.open();
             },
+            .upgrade => |*m| return m.finish(),
         }
     }
 
@@ -114,6 +124,7 @@ pub const Job = union(enum) {
         switch (self.*) {
             .build => |*b| b.deinit(),
             .install => |i| i.destroy(),
+            .upgrade => |*m| m.deinit(),
         }
     }
 
@@ -122,12 +133,14 @@ pub const Job = union(enum) {
         return switch (self.*) {
             .build => |*b| .{ .phase = .indexing, .done = b.file_idx, .total = b.totalFiles(), .terms = b.terms_indexed, .freqs = b.freqs_indexed },
             .install => |i| i.progress(),
+            .upgrade => |*m| .{ .phase = .upgrading, .done = m.done, .total = m.total },
         };
     }
 };
 
 pub const Progress = struct {
-    phase: Install.Phase,
+    /// `upgrading` counts rows, the others files.
+    phase: enum { unpacking, indexing, upgrading, done },
     done: usize,
     total: usize,
     terms: usize = 0,
@@ -144,6 +157,7 @@ pub const Load = union(enum) {
 pub fn open(alloc: std.mem.Allocator, io: std.Io, path: []const u8, config_dir: ?[]const u8) !Load {
     if (!isZip(path)) return switch (try dict.openOrBeginBuild(alloc, io, path)) {
         .ready => |d| .{ .ready = d },
+        .upgrading => |m| .{ .building = .{ .upgrade = m } },
         .building => |b| .{ .building = .{ .build = b } },
     };
 
@@ -152,13 +166,18 @@ pub fn open(alloc: std.mem.Allocator, io: std.Io, path: []const u8, config_dir: 
     defer alloc.free(target);
     const src = try sourceOf(io, path);
     if (installed(alloc, io, target, src)) {
-        switch (try dict.openOrBeginBuild(alloc, io, target)) {
+        if (dict.openOrBeginBuild(alloc, io, target)) |load| switch (load) {
             .ready => |d| return .{ .ready = d },
+            .upgrading => |m| return .{ .building = .{ .upgrade = m } },
             // An index whose build never completed: start over from the zip.
             .building => |b| {
                 var builder = b;
                 builder.deinit();
             },
+        } else |err| switch (err) {
+            // Too old to upgrade in place: installed again from the zip.
+            error.IndexOutdated => {},
+            else => return err,
         }
     }
     return .{ .building = .{ .install = try Install.begin(alloc, io, path, target, src) } };
@@ -298,6 +317,11 @@ pub const Install = struct {
                 opened.deinit();
                 return error.UnexpectedBuiltIndex;
             },
+            .upgrading => |m| {
+                var migration = m;
+                migration.deinit();
+                return error.UnexpectedBuiltIndex;
+            },
         }
         self.phase = .indexing;
     }
@@ -325,6 +349,12 @@ pub const Install = struct {
     fn open(self: *Install) !dict.Dict {
         return switch (try dict.openOrBeginBuild(self.alloc, self.io, self.target)) {
             .ready => |d| d,
+            // Just built at the current schema: never.
+            .upgrading => |m| {
+                var migration = m;
+                migration.deinit();
+                return error.IndexNotBuilt;
+            },
             .building => |b| {
                 var builder = b;
                 builder.deinit();

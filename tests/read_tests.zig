@@ -996,6 +996,54 @@ pub fn dictzipRebuildsWhenTheZipChangesTest(io: std.Io, alloc: std.mem.Allocator
     try testz.expectTrue(ydict.hasFrequency(&again.d));
 }
 
+/// Makes the installed index look built by an older gw-yomi: schema
+/// `schema`, and no `search` table (what schema 7 added).
+fn ageIndex(d: *ydict.Dict, comptime schema: []const u8) !void {
+    try d.db.exec("DROP TABLE search; UPDATE meta SET value = '" ++ schema ++ "' WHERE key = 'schema';");
+}
+
+pub fn dictzipUpgradesAnIndexFromAnOlderGwYomiInPlaceTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try ZipScratch.init(io, alloc, mini_dict_zip, "mini-dict.zip");
+    defer s.deinit();
+    var first = try s.openAll();
+    try ageIndex(&first.d, "6");
+    first.d.deinit();
+
+    // Migrated, not reinstalled: the job is an upgrade.
+    switch (try dictzip.open(alloc, io, s.zip, s.root)) {
+        .ready => |r| {
+            var d = r;
+            d.deinit();
+            return error.NotUpgraded;
+        },
+        .building => |j| {
+            var job = j;
+            try testz.expectTrue(job == .upgrade);
+            while (!job.isDone()) try job.step();
+            try testz.expectTrue(job.progress().phase == .upgrading);
+            var d = try job.finish();
+            defer d.deinit();
+            const m = (try ydict.search(alloc, &d, null, .rank, .ja, "タベル", .{})) orelse return error.NoMatch;
+            defer m.deinit(alloc);
+            try testz.expectEqualStr(m.hits[0].entry.term, "食べる");
+        },
+    }
+}
+
+pub fn dictzipReinstallsAnIndexTooOldToUpgradeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var s = try ZipScratch.init(io, alloc, mini_dict_zip, "mini-dict.zip");
+    defer s.deinit();
+    var first = try s.openAll();
+    try ageIndex(&first.d, "3");
+    first.d.deinit();
+
+    var again = try s.openAll();
+    defer again.d.deinit();
+    try testz.expectTrue(again.built);
+    const m = (try ydict.search(alloc, &again.d, null, .rank, .ja, "たべる", .{})) orelse return error.NoMatch;
+    defer m.deinit(alloc);
+}
+
 pub fn dictzipRefusesAZipWithNoBanksTest(io: std.Io, alloc: std.mem.Allocator) !void {
     // probe.cbz-shaped: a zip, but not a dictionary. An empty zip is the
     // 22-byte end-of-central-directory record alone.
