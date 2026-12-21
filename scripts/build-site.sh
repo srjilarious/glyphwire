@@ -5,10 +5,13 @@
 # site/ holds the hand-written pages and the app guides' frame
 # (guide.template.html); the guides themselves are Markdown in docs/guide/,
 # rendered into guide/ by scripts/build-guides.py so the same text reads
-# on GitHub and in gwmd. The screenshots and logo are not
+# on GitHub and in gwmd. The screenshots and app icon are not
 # copied into it but taken from docs/images/ and assets/ here, so the
 # README and the site always show the same images and
-# scripts/regen-readme-assets.sh refreshes both at once.
+# scripts/regen-readme-assets.sh refreshes both at once. The site's own
+# logo, site/images/glyphwire_logo.svg, is an amber recolour of the app
+# icon to match the gruvbox palette in style.css; the screenshot window
+# frames keep the real (green) app icon.
 #
 # .github/workflows/pages.yml runs this and publishes the result. To
 # preview locally:
