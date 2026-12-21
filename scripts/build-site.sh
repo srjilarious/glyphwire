@@ -10,8 +10,8 @@
 # README and the site always show the same images and
 # scripts/regen-readme-assets.sh refreshes both at once. The site's own
 # logo, site/images/glyphwire_logo.svg, is an amber recolour of the app
-# icon to match the gruvbox palette in style.css; the screenshot window
-# frames keep the real (green) app icon.
+# icon to match the gruvbox palette in style.css, used everywhere on the
+# site including the screenshot window frames.
 #
 # .github/workflows/pages.yml runs this and publishes the result. To
 # preview locally:
