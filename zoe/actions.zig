@@ -74,6 +74,16 @@ pub const Action = enum {
     /// it was hidden, its folders opened down to the file and the cursor
     /// put on it. The keyboard stays where it was.
     revealInTree,
+    /// The sidebar entry under the cursor in the program its extension
+    /// is associated with (`open_actions`, `applib/openaction.zig`):
+    /// images in gw-view, Markdown in gwmd. One nothing claims goes to
+    /// `xdg-open`, and a folder just opens or closes. Only with the
+    /// keyboard in the sidebar (`zoe/openwith.zig`).
+    openAssociated,
+    /// The sidebar entry under the cursor to `xdg-open`, whatever
+    /// `open_actions` says: the desktop's application for a file, its
+    /// file manager for a folder. Only from the sidebar too.
+    openSystem,
     toggleShell,
     nextTab,
     prevTab,
@@ -241,6 +251,8 @@ pub const Action = enum {
             .toggleShell => "Toggle Shell Panel",
             .toggleTree => "Toggle File Tree",
             .revealInTree => "Reveal Active File in Tree",
+            .openAssociated => "Open Tree Entry in Associated Program",
+            .openSystem => "Open Tree Entry in Desktop Application",
             .focusLeft => "Focus Group Left",
             .focusRight => "Focus Group Right",
             .focusUp => "Focus Group Above",
@@ -315,6 +327,10 @@ pub const global_defaults = [_]Default{
     // Ctrl+H is VS Code's replace; hidden files moved off it to Alt+H.
     .{ .chord = "alt+h", .action = .toggleHidden },
     .{ .chord = "ctrl+shift+e", .action = .revealInTree },
+    // The keyboard's `tree_click_defaults`. Only the sidebar answers
+    // these two; in a buffer the key goes on as if unbound.
+    .{ .chord = "alt+enter", .action = .openAssociated },
+    .{ .chord = "super+enter", .action = .openSystem },
     .{ .chord = "ctrl+f", .action = .find },
     .{ .chord = "ctrl+h", .action = .replace },
     .{ .chord = "ctrl+grave_accent", .action = .toggleShell },
@@ -429,6 +445,34 @@ pub const insert_defaults = [_]Default{
     .{ .chord = "ctrl+space", .action = .complete },
 };
 
+/// What a click with these modifiers held does to a sidebar entry, once
+/// the cursor is on it. `.none` is the plain click: open it here.
+pub const TreeClick = struct { mods: keybind.Mods, action: Action };
+
+/// Two chords each. Alt+click and Super+click are the plain pair, but
+/// desktops take Super+click to move the window (KDE's default) and some
+/// take Alt+click, before zoe can see it; the Ctrl pair always arrives.
+pub const tree_click_defaults = [_]TreeClick{
+    .{ .mods = .{ .ctrl = true }, .action = .openAssociated },
+    .{ .mods = .{ .alt = true }, .action = .openAssociated },
+    .{ .mods = .{ .ctrl = true, .alt = true }, .action = .openSystem },
+    .{ .mods = .{ .super = true }, .action = .openSystem },
+};
+
+/// The action for a sidebar click with `mods` held: the last matching
+/// `user` entry (`config.tree_clicks`), else a default, else `.none`.
+/// The modifiers match exactly, as a key chord's do.
+pub fn treeClickAction(user: []const TreeClick, mods: keybind.Mods) Action {
+    var i = user.len;
+    while (i > 0) {
+        i -= 1;
+        if (std.meta.eql(user[i].mods, mods)) return user[i].action;
+    }
+    for (tree_click_defaults) |d| {
+        if (std.meta.eql(d.mods, mods)) return d.action;
+    }
+    return .none;
+}
 
 /// One `zoe.conf.lua` `keys` entry, already validated (`luaconf.scopedKeys`).
 /// A null `action` (`false`) binds `.none` in its table.

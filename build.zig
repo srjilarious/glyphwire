@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.37.2",
+        .version = "0.38.0",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,
@@ -382,6 +382,15 @@ pub fn build(b: *std.Build) void {
     });
     dividerconf_mod.addImport("glyphwire", glyphwire_mod);
 
+    // applib/openactionconf.zig: a program's `open_actions` table
+    // (`applib/openaction.zig`). Its own module since it reads Lua
+    // through `luaconf`.
+    const openactionconf_mod = b.addModule("openactionconf", .{
+        .root_source_file = b.path("applib/openactionconf.zig"),
+    });
+    openactionconf_mod.addImport("applib", applib_mod);
+    openactionconf_mod.addImport("luaconf", luaconf_mod);
+
     // `host_eng` is added below, once the engine module exists.
     const host_support_mod = b.addModule("host_support", .{
         .root_source_file = b.path("host/support.zig"),
@@ -545,6 +554,9 @@ pub fn build(b: *std.Build) void {
     md_support_mod.addImport("themeconf", themeconf_mod);
     // The programs whose own config can override the host's divider style.
     salacommander_support_mod.addImport("dividerconf", dividerconf_mod);
+    // The programs with an `open_actions` table.
+    salacommander_support_mod.addImport("openactionconf", openactionconf_mod);
+    zoe_support_mod.addImport("openactionconf", openactionconf_mod);
 
     // ── syntax highlighting (zoe, gw-grep) ──
     //
@@ -641,6 +653,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "themeconf", .module = themeconf_mod },
         .{ .name = "luaconf", .module = luaconf_mod },
         .{ .name = "dividerconf", .module = dividerconf_mod },
+        .{ .name = "openactionconf", .module = openactionconf_mod },
         .{ .name = "ziglua", .module = ziglua_mod },
         .{ .name = "zargunaught", .module = zargunaught_mod },
         .{ .name = "host_eng", .module = host_eng_mod },

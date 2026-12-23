@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.37.2. Every key is in the
+This page covers `zoe` 0.38.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -122,6 +122,8 @@ and read the key off the right-hand column.
 |---|---|
 | `j` / `k`, arrows, `g` / `G` | Move |
 | Enter, Space, `l` | Open the file or folder |
+| Alt+Enter, Ctrl+click, Alt+click | Open in the associated program: images in `gw-view`, Markdown in `gwmd` |
+| Super+Enter, Ctrl+Alt+click, Super+click | Open with the desktop's application (`xdg-open`) |
 | `a` (or Shift+F4) | New file; a name ending in `/` makes a folder, and `sub/new.zig` makes `sub` too |
 | F7 | New folder |
 | `r` (or F2) | Rename in place |
@@ -305,6 +307,28 @@ To find an action's name, look it up in the palette (the names are in
 keys). Unmodified letters in normal and visual mode (`dd`, `gg`) are vim's
 grammar and are not rebindable, nor are Escape, the `:` line's editing
 keys, the tree's keys and the key after Ctrl+W.
+
+### Opening files in other programs
+
+```lua
+config = {
+    -- What Ctrl+click in the tree runs, by extension. {sel} is the
+    -- file's path. Anything without an entry goes to xdg-open.
+    open_actions = {
+        pdf = "zathura",         -- path appended
+        png = false,             -- xdg-open instead of gw-view
+        log = { "less +F {sel}", terminal = true },
+    },
+    -- The modified clicks themselves; false makes one a plain click.
+    tree_clicks = {
+        ["alt+click"] = false,
+        ["ctrl+shift+click"] = "openSystem",
+    },
+}
+```
+
+KDE and some other desktops use Super+click to move the window, so zoe
+never sees it there. Ctrl+Alt+click does the same.
 
 ### Languages and language servers
 

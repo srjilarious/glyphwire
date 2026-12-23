@@ -61,7 +61,9 @@ A modal text editor: vim's grammar with VS Code's keys alongside it.
   arrows at its ends, and Ctrl+Shift+E finds the current file in the tree.
 - The tree manages files in place, nvim-tree style: `a` new, `r` rename,
   `d` to the trash (`D` for good) after a `y`/`n`, `c` / `x` / `p` copy,
-  cut and paste, Ctrl+Shift+C the entry's path.
+  cut and paste, Ctrl+Shift+C the entry's path. Ctrl+click opens a file in
+  its associated program (images in `gw-view`, Markdown in `gwmd`;
+  `open_actions`), Ctrl+Alt+click or Super+click with `xdg-open`.
 - Ctrl+` drops a `gw-shell` into a panel over the bottom of the window for
   builds and tests. Drag its top edge to resize it; clicking the tree or a
   buffer takes the keyboard back with the panel still up.

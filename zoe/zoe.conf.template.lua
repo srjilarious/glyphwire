@@ -314,6 +314,37 @@
 --         },
 --     },
 --
+--     ---- Opening files in other programs --------------------------
+--
+--     -- What Ctrl+click, Alt+click or Alt+Enter on a file in the
+--     -- sidebar runs (`openAssociated`), by extension. {sel} is the
+--     -- file's path, appended when the command doesn't name it. These
+--     -- apply over the built-in defaults below; anything without an
+--     -- entry, or set to false, goes to xdg-open. The same table as
+--     -- salacommander.conf.lua's, set separately.
+--     open_actions = {
+--         md   = "gwmd {sel}",
+--         cbz  = "gw-read {sel}",
+--         cbr  = "gw-read {sel}",
+--         png  = "gw-view --interactive {sel}",
+--         jpg  = "gw-view --interactive {sel}",
+--         jpeg = "gw-view --interactive {sel}",
+--         -- pdf = "zathura",
+--         -- A plain terminal program needs a screen of its own:
+--         -- log = { "less +F {sel}", terminal = true },
+--     },
+--
+--     -- What a click with a modifier held does to a sidebar entry: the
+--     -- name of a window action, or false for the plain click. KDE and
+--     -- others use Super+click to move the window, and then zoe never
+--     -- sees it; Ctrl+Alt+click does the same thing.
+--     tree_clicks = {
+--         ["ctrl+click"]     = "openAssociated",
+--         ["alt+click"]      = "openAssociated",
+--         ["ctrl+alt+click"] = "openSystem",      -- xdg-open
+--         ["super+click"]    = "openSystem",
+--     },
+--
 --     ---- Theme --------------------------------------------------------
 --
 --     -- zoe's own theme, overriding the window's (theme.lua) for the

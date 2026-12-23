@@ -12,8 +12,8 @@
 //! `tab_width`, `expand_tab`, `show_whitespace`, `wrap`,
 //! `auto_indent`, `auto_close`, `fold_column`, `start_mode`,
 //! `tab_tooltip_delay_ms`), `workspace_autosave`, `session_memory`,
-//! `backups`, `file_watch` and
-//! `unignore`.
+//! `backups`, `file_watch`, `unignore`, `open_actions` and
+//! `tree_clicks`.
 //! With no file present
 //! zoe runs on the built-in languages, the `default` theme, injection
 //! enabled, and a 4-cell expanding Tab.
@@ -29,6 +29,9 @@ const syntax = @import("applib").syntax;
 const themes = @import("applib").theme;
 const themeconf = @import("themeconf");
 const dividerconf = @import("dividerconf");
+const openactionconf = @import("openactionconf");
+const openaction = @import("applib").openaction;
+const keybind = @import("applib").keybind;
 const homepath = @import("applib").homepath;
 const shellpanel = @import("applib").shellpanel;
 const actions = @import("actions.zig");
@@ -287,6 +290,13 @@ pub const Config = struct {
     /// excludes them. The repository's own linked worktrees need no entry
     /// (`gitignore.Rescue`). In the arena.
     unignore: []const []const u8 = &.{},
+    /// `config.open_actions` -- the program each file extension opens in
+    /// from the sidebar (`openAssociated`), over `openaction.defaults`.
+    /// The same table salacommander's config has. In the arena.
+    open_actions: []const openaction.Action = &.{},
+    /// `config.tree_clicks` -- what a modified click on a sidebar entry
+    /// does, over `actions.tree_click_defaults`. In the arena.
+    tree_clicks: []const actions.TreeClick = &.{},
     /// `config.lsp.enabled` -- the master switch. False stops every
     /// language server from starting, whatever `lsp_servers` says.
     lsp_enabled: bool = true,
@@ -434,6 +444,8 @@ const Apply = struct {
         if (conf.uint(lua, u8, "shell_float_percent", float_percent)) |v| cfg.shell_float_percent = v;
         if (conf.enumValue(lua, inotify.Mode, "file_watch")) |v| cfg.file_watch = v;
         if (conf.stringList(lua, a, "unignore")) |v| cfg.unignore = v;
+        cfg.open_actions = openactionconf.read(conf, lua, a) catch &.{};
+        cfg.tree_clicks = readTreeClicks(lua, a);
         readLsp(lua, a, cfg);
         // Per-mode tables (`global`, `normal`, `visual`, `insert`; see
         // `actions.zig`). `false` binds `.none`, which also hides the
@@ -444,6 +456,64 @@ const Apply = struct {
         cfg.command_keys = named.toOwnedSlice(a) catch &.{};
     }
 };
+
+/// `config.tree_clicks`: a click chord (`"ctrl+click"`) to the name of a
+/// window-level action, or to `false` for the plain click. An entry that
+/// is neither is logged and skipped.
+fn readTreeClicks(lua: *Lua, a: std.mem.Allocator) []const actions.TreeClick {
+    const t = lua.getField(-1, "tree_clicks");
+    defer lua.pop(1);
+    if (t != .table) {
+        if (t != .nil) conf.warn("`tree_clicks` is not a table; ignored", .{});
+        return &.{};
+    }
+    var out: std.ArrayList(actions.TreeClick) = .empty;
+    lua.pushNil();
+    while (lua.next(-2)) {
+        // Key at -2, value at -1; `toString` on a number key would
+        // convert it in place and break `next`.
+        defer lua.pop(1);
+        if (lua.typeOf(-2) != .string) {
+            conf.warn("`tree_clicks` entry with a non-string key; ignored", .{});
+            continue;
+        }
+        const chord = lua.toString(-2) catch continue;
+        const mods = clickMods(chord) orelse {
+            conf.warn("tree_clicks[\"{s}\"] is not a modified click (\"ctrl+click\"); ignored", .{chord});
+            continue;
+        };
+        const action: actions.Action = switch (lua.typeOf(-1)) {
+            .string => blk: {
+                const name = lua.toString(-1) catch continue;
+                const found = std.meta.stringToEnum(actions.Action, name);
+                if (found == null or !found.?.isUi()) {
+                    conf.warn("tree_clicks[\"{s}\"] = \"{s}\": not a window action; ignored", .{ chord, name });
+                    continue;
+                }
+                break :blk found.?;
+            },
+            .boolean => if (lua.toBoolean(-1)) {
+                conf.warn("tree_clicks[\"{s}\"] = true means nothing; use an action name or false", .{chord});
+                continue;
+            } else .none,
+            else => {
+                conf.warn("tree_clicks[\"{s}\"] must be an action name or false; ignored", .{chord});
+                continue;
+            },
+        };
+        out.append(a, .{ .mods = mods, .action = action }) catch return &.{};
+    }
+    return out.items;
+}
+
+/// The modifiers of `"ctrl+alt+click"`, or null when it isn't a click
+/// with at least one (the plain click always opens the entry here).
+fn clickMods(chord: []const u8) ?keybind.Mods {
+    const plus = std.mem.lastIndexOfScalar(u8, chord, '+') orelse return null;
+    const button = std.mem.trim(u8, chord[plus + 1 ..], " \t");
+    if (!std.ascii.eqlIgnoreCase(button, "click")) return null;
+    return keybind.parseMods(chord[0..plus]) catch null;
+}
 
 /// `config.line_numbers`: `false` -> off, `true` -> absolute,
 /// `"off"` / `"absolute"` / `"relative"` -> that style. Absent, or a

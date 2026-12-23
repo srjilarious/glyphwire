@@ -19,7 +19,8 @@ const Lua = luaconf.Lua;
 const pane_mod = @import("pane.zig");
 const actions = @import("actions.zig");
 const keybind = @import("applib").keybind;
-const openaction = @import("openaction.zig");
+const openaction = @import("applib").openaction;
+const openactionconf = @import("openactionconf");
 const glyphwire = @import("glyphwire");
 const dividerconf = @import("dividerconf");
 const themeconf = @import("themeconf");
@@ -33,16 +34,6 @@ const conf: luaconf.Conf = .{ .prog = "salacommander", .name = conf_name };
 /// One `keys` entry, validated: a chord and its action, or null to unbind
 /// the chord (`false`).
 pub const KeyOverride = keybind.Override(actions.Action);
-
-/// One `open_actions` entry, owned: the extension key (lowercased,
-/// no leading dot) and the command template, or null for the `false`
-/// spelling that puts the extension back on the desktop opener.
-pub const OpenAction = struct {
-    ext: []u8,
-    command: ?[]u8,
-    /// The table form's `terminal = true`: see `openaction.Action`.
-    terminal: bool = false,
-};
 
 /// F4's editor when the config names none.
 pub const default_editor = "zoe";
@@ -74,8 +65,8 @@ pub const Config = struct {
     /// in the same shape as `keys`.
     menu_keys: []KeyOverride = &.{},
     /// Applied over `openaction.defaults`; a later entry for the same
-    /// extension wins, as `openaction.resolve` scans last-match.
-    open_actions: []OpenAction = &.{},
+    /// extension wins, as `openaction.resolve` scans last-match. Owned.
+    open_actions: []openaction.Action = &.{},
     /// F4's command template, owned, or null for `default_editor`. Same
     /// rules as an `open_actions` command (`{sel}`, or the path
     /// appended), including the table form: `{ "vim {sel}", terminal =
@@ -129,11 +120,7 @@ pub const Config = struct {
         self.keys = &.{};
         alloc.free(self.menu_keys);
         self.menu_keys = &.{};
-        for (self.open_actions) |o| {
-            alloc.free(o.ext);
-            if (o.command) |c| alloc.free(c);
-        }
-        alloc.free(self.open_actions);
+        openactionconf.free(alloc, self.open_actions);
         self.open_actions = &.{};
         if (self.editor) |e| alloc.free(e);
         self.editor = null;
@@ -144,14 +131,6 @@ pub const Config = struct {
     /// The template F4 runs. Borrowed from the config.
     pub fn editorCommand(self: *const Config) []const u8 {
         return self.editor orelse default_editor;
-    }
-
-    /// `open_actions` as `openaction.resolve` wants it. Borrowed from the
-    /// config; the caller frees only the slice.
-    pub fn openActions(self: *const Config, alloc: std.mem.Allocator) ![]openaction.Action {
-        const out = try alloc.alloc(openaction.Action, self.open_actions.len);
-        for (self.open_actions, out) |o, *a| a.* = .{ .ext = o.ext, .command = o.command, .terminal = o.terminal };
-        return out;
     }
 };
 
@@ -210,7 +189,7 @@ const Apply = struct {
         if (conf.uint(lua, usize, "page_lines", .{ .min = 1 })) |v| cfg.page_lines = v;
         cfg.keys = conf.keys(lua, self.alloc, actions.Action);
         cfg.menu_keys = conf.keysNamed(lua, self.alloc, "menu_keys", actions.Action);
-        cfg.open_actions = readOpenActions(self.alloc, lua) catch &.{};
+        cfg.open_actions = openactionconf.read(conf, lua, self.alloc) catch &.{};
         cfg.divider_style = dividerconf.read(lua, conf_name);
         cfg.theme = themeconf.Owned.read(lua, self.alloc, conf_name);
         if (conf.enumValue(lua, shellpanel.Position, "shell_position")) |v| cfg.shell_position = v;
@@ -236,10 +215,10 @@ const Apply = struct {
     fn readEditor(self: *Apply, lua: *Lua) void {
         _ = lua.getField(-1, "editor");
         defer lua.pop(1);
-        const cmd: CommandEntry = switch (lua.typeOf(-1)) {
+        const cmd: openactionconf.Command = switch (lua.typeOf(-1)) {
             .nil => return,
             .string => .{ .command = lua.toString(-1) catch return },
-            .table => readCommandTable(lua, "editor") orelse return,
+            .table => openactionconf.readCommandTable(conf, lua, "editor") orelse return,
             else => {
                 conf.warn("`editor` must be a command or a table; ignored", .{});
                 return;
@@ -254,38 +233,6 @@ const Apply = struct {
     }
 };
 
-/// A command in either spelling: a bare string, or a table.
-const CommandEntry = struct {
-    command: []const u8,
-    terminal: bool = false,
-};
-
-/// The table at the top of the stack as a command: its first array item
-/// or its `command` field, and an optional `terminal` boolean. `what`
-/// names it in warnings. Null (warned) when there's no command in it.
-/// Borrowed from Lua.
-fn readCommandTable(lua: *Lua, what: []const u8) ?CommandEntry {
-    var command: ?[]const u8 = null;
-    if (lua.rawGetIndex(-1, 1) == .string) command = lua.toString(-1) catch null;
-    lua.pop(1);
-    if (command == null) {
-        if (lua.getField(-1, "command") == .string) command = lua.toString(-1) catch null;
-        lua.pop(1);
-    }
-    var terminal = false;
-    switch (lua.getField(-1, "terminal")) {
-        .nil => {},
-        .boolean => terminal = lua.toBoolean(-1),
-        else => conf.warn("{s}: `terminal` is not true/false; ignored", .{what}),
-    }
-    lua.pop(1);
-    const c = command orelse {
-        conf.warn("{s}: the table names no command; ignored", .{what});
-        return null;
-    };
-    return .{ .command = c, .terminal = terminal };
-}
-
 /// `load`, reading the file from glyphwire's config directory. A missing
 /// file is the normal case: defaults, nothing logged.
 pub fn loadFromDir(alloc: std.mem.Allocator, io: std.Io, config_dir: []const u8) Config {
@@ -299,87 +246,4 @@ pub fn loadFromDir(alloc: std.mem.Allocator, io: std.Io, config_dir: []const u8)
         result.err = null;
     }
     return result.config;
-}
-
-/// Reads `config.open_actions`, a table of extension -> command template
-/// / false. Assumes the `config` table is on top of the stack. Keys are
-/// normalized the way `openaction.extensionKey` normalizes a file's
-/// extension, so `".MD"`, `"*.md"` and `"md"` are one key.
-fn readOpenActions(alloc: std.mem.Allocator, lua: *Lua) ![]OpenAction {
-    _ = lua.getField(-1, "open_actions");
-    defer lua.pop(1);
-    if (!lua.isTable(-1)) {
-        if (!lua.isNil(-1)) conf.warn("`open_actions` is not a table; ignored", .{});
-        return &.{};
-    }
-
-    var out: std.ArrayList(OpenAction) = .empty;
-    errdefer {
-        for (out.items) |o| {
-            alloc.free(o.ext);
-            if (o.command) |c| alloc.free(c);
-        }
-        out.deinit(alloc);
-    }
-
-    lua.pushNil();
-    while (lua.next(-2)) {
-        // Key at -2, value at -1; only `toString` an actual string key:
-        // it would convert a number key in place and break `next`.
-        defer lua.pop(1);
-        if (lua.typeOf(-2) != .string) {
-            conf.warn("`open_actions` entry with a non-string key; ignored", .{});
-            continue;
-        }
-        const raw = lua.toString(-2) catch continue;
-        var terminal = false;
-        const command: ?[]const u8 = switch (lua.typeOf(-1)) {
-            .string => lua.toString(-1) catch continue,
-            .table => blk: {
-                var what_buf: [96]u8 = undefined;
-                const what = std.fmt.bufPrint(&what_buf, "open_actions[\"{s}\"]", .{raw}) catch "open_actions";
-                const entry = readCommandTable(lua, what) orelse continue;
-                terminal = entry.terminal;
-                break :blk entry.command;
-            },
-            .boolean => if (lua.toBoolean(-1)) {
-                conf.warn("open_actions[\"{s}\"] = true means nothing; use a command or false", .{raw});
-                continue;
-            } else null,
-            else => {
-                conf.warn("open_actions[\"{s}\"] must be a command, a table or false; ignored", .{raw});
-                continue;
-            },
-        };
-        const ext = (normalizeExt(alloc, raw) catch continue) orelse {
-            conf.warn("open_actions[\"{s}\"] is not a file extension; ignored", .{raw});
-            continue;
-        };
-        errdefer alloc.free(ext);
-        const command_copy: ?[]u8 = if (command) |c| try alloc.dupe(u8, c) else null;
-        try out.append(alloc, .{ .ext = ext, .command = command_copy, .terminal = terminal });
-    }
-    // Lua's table order is unspecified and a later entry for the same
-    // extension wins, so sort for a stable outcome, as `luaconf.keys` does.
-    std.mem.sort(OpenAction, out.items, {}, struct {
-        fn lessThan(_: void, a: OpenAction, b: OpenAction) bool {
-            return std.mem.lessThan(u8, a.ext, b.ext);
-        }
-    }.lessThan);
-    return out.toOwnedSlice(alloc);
-}
-
-/// An `open_actions` key as an extension: lowercased, with a leading dot
-/// (`".md"`) or a whole glob (`"*.md"`) accepted and stripped. Null when
-/// nothing is left, or when what remains still holds a dot, a separator
-/// or a `*` -- those aren't extensions and would never match.
-fn normalizeExt(alloc: std.mem.Allocator, raw: []const u8) !?[]u8 {
-    var key = std.mem.trim(u8, raw, " ");
-    if (std.mem.startsWith(u8, key, "*")) key = key[1..];
-    if (std.mem.startsWith(u8, key, ".")) key = key[1..];
-    if (key.len == 0) return null;
-    if (std.mem.indexOfAny(u8, key, "./\\*") != null) return null;
-    const out = try alloc.alloc(u8, key.len);
-    for (key, out) |c, *o| o.* = std.ascii.toLower(c);
-    return out;
 }

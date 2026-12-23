@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Handing a link or a path to the desktop's opener (`xdg-open`): gwmd's
-//! links, salacommander's Alt+double-click (`openSystem`).
+//! links, `openSystem` in salacommander (Alt+double-click) and in zoe's
+//! sidebar (Super+click).
 //!
 //! The opener runs whatever the desktop has registered for a target, and
 //! a target can come from a document someone else wrote. So the policy

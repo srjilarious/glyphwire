@@ -1155,6 +1155,8 @@ pub const Editor = struct {
             .toggleTree,
             .toggleHidden,
             .revealInTree,
+            .openAssociated,
+            .openSystem,
             .toggleShell,
             .nextTab,
             .prevTab,

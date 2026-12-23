@@ -90,7 +90,12 @@
 //!                time-boxed `git status` (gw-ls, salacommander)
 //!   `openexternal` handing a link or path to `xdg-open`, behind one
 //!                scheme policy (gwmd's links, salacommander's
-//!                Alt+double-click)
+//!                Alt+double-click, zoe's sidebar)
+//!   `openaction` which program opens a file, by extension
+//!                (salacommander, zoe's sidebar); the Lua half is the
+//!                separate `openactionconf` module
+//!   `childexit`  noticing a started program's exit without waiting for
+//!                it (salacommander, zoe)
 //!   `interrupt`  keeping Ctrl+C from killing an interactive program
 //!                (zoe, gw-hist, salacommander, gmux)
 //!   `rg`         parsing `rg --json` output into per-file hits
@@ -101,14 +106,17 @@
 //!                own (zoe, gw-grep); the Lua half is the separate
 //!                `themeconf` module, see applib/themeconf.zig
 //!
-//! Three Lua-dependent pieces sit in this directory but are separate
+//! Four Lua-dependent pieces sit in this directory but are separate
 //! build modules, so a program without Lua doesn't link it: `luaconf`
 //! (reading and running a `*.conf.lua`, typed field readers; every
-//! program with a config), `themeconf` and `dividerconf`.
+//! program with a config), `themeconf`, `dividerconf` and
+//! `openactionconf`.
 
 pub const lineedit = @import("lineedit.zig");
 pub const interrupt = @import("interrupt.zig");
 pub const openexternal = @import("openexternal.zig");
+pub const openaction = @import("openaction.zig");
+pub const childexit = @import("childexit.zig");
 pub const inotify = @import("inotify.zig");
 pub const gitstatus = @import("gitstatus.zig");
 pub const keybind = @import("keybind");

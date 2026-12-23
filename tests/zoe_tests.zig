@@ -2676,6 +2676,29 @@ pub fn keymapsLookInTheModeTableFirstTest(_: std.Io, alloc: std.mem.Allocator) !
     try testz.expectFalse(actions.Action.none.isUi());
 }
 
+/// The sidebar's open-elsewhere pair: bound for every mode, answered by
+/// the window, listed in the palette.
+pub fn keymapsOpenAssociatedAndSystemTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var km = try actions.Keymaps.initDefaults(alloc, actions.defaults);
+    defer km.deinit(alloc);
+    try testz.expectEqual(km.lookup(.global, .enter, .{ .alt = true }).?, .openAssociated);
+    try testz.expectEqual(km.lookup(.global, .enter, .{ .super = true }).?, .openSystem);
+    for ([_]actions.Action{ .openAssociated, .openSystem }) |a| {
+        try testz.expectTrue(a.isUi());
+        try testz.expectTrue(a.inPalette());
+    }
+}
+
+pub fn treeClickDefaultsTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqual(actions.treeClickAction(&.{}, .{}), .none);
+    try testz.expectEqual(actions.treeClickAction(&.{}, .{ .ctrl = true }), .openAssociated);
+    try testz.expectEqual(actions.treeClickAction(&.{}, .{ .alt = true }), .openAssociated);
+    try testz.expectEqual(actions.treeClickAction(&.{}, .{ .super = true }), .openSystem);
+    try testz.expectEqual(actions.treeClickAction(&.{}, .{ .ctrl = true, .alt = true }), .openSystem);
+    // Exact modifiers: an unbound combination is the plain click.
+    try testz.expectEqual(actions.treeClickAction(&.{}, .{ .alt = true, .shift = true }), .none);
+}
+
 /// Ctrl+arrows (and their Shift and Backspace / Delete forms) go by word
 /// part; whole words are on Alt.
 pub fn keymapsWordPartsOnCtrlWholeWordsOnAltTest(_: std.Io, alloc: std.mem.Allocator) !void {

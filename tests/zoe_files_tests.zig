@@ -1412,6 +1412,49 @@ pub fn workspaceSidebarIsClampedAndOptionalTest(_: std.Io, alloc: std.mem.Alloca
 
 const session = zoe.session;
 
+/// `tree_clicks` applies over the defaults: `false` makes a chord the
+/// plain click, and entries that name no click or no window action are
+/// dropped.
+pub fn configReadsTreeClicksTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var cfg = try parseConf(alloc,
+        \\config = { tree_clicks = {
+        \\  ["alt+click"] = false,
+        \\  ["Ctrl+Shift+Click"] = "openSystem",
+        \\  ["click"] = "openSystem",
+        \\  ["hyper+click"] = "openSystem",
+        \\  ["ctrl+enter"] = "openSystem",
+        \\  ["shift+click"] = "undo",
+        \\  ["super+click"] = true,
+        \\} }
+    );
+    defer cfg.deinit();
+    const actions = zoe.actions;
+    try testz.expectEqual(cfg.tree_clicks.len, 2);
+    try testz.expectEqual(actions.treeClickAction(cfg.tree_clicks, .{ .alt = true }), .none);
+    try testz.expectEqual(actions.treeClickAction(cfg.tree_clicks, .{ .ctrl = true, .shift = true }), .openSystem);
+    // Untouched chords keep their defaults.
+    try testz.expectEqual(actions.treeClickAction(cfg.tree_clicks, .{ .ctrl = true }), .openAssociated);
+    try testz.expectEqual(actions.treeClickAction(cfg.tree_clicks, .{ .super = true }), .openSystem);
+}
+
+pub fn configReadsZoeOpenActionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const openaction = @import("applib").openaction;
+    var cfg = try parseConf(alloc,
+        \\config = { open_actions = {
+        \\  [".PDF"] = "zathura",
+        \\  png = false,
+        \\  log = { "less {sel}", terminal = true },
+        \\} }
+    );
+    defer cfg.deinit();
+    try testz.expectEqualStr(openaction.resolve(cfg.open_actions, "/x/a.pdf").?, "zathura");
+    try testz.expectTrue(openaction.resolve(cfg.open_actions, "/x/a.png") == null);
+    try testz.expectTrue(openaction.resolveAction(cfg.open_actions, "/x/a.log").?.terminal);
+    // The built-in associations stay under it.
+    try testz.expectEqualStr(openaction.resolve(cfg.open_actions, "/x/a.md").?, "gwmd {sel}");
+    try testz.expectEqualStr(openaction.resolve(cfg.open_actions, "/x/a.jpg").?, "gw-view --interactive {sel}");
+}
+
 pub fn sessionMemoryDefaultsToGlobalTest(_: std.Io, alloc: std.mem.Allocator) !void {
     {
         var cfg = try parseConf(alloc, "config = {}");

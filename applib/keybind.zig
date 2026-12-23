@@ -49,6 +49,28 @@ pub const ParseError = error{
     UnknownKey,
 };
 
+/// The modifiers of a chord on their own: `"ctrl+alt"`. For a chord
+/// whose last part isn't a key (zoe's `tree_clicks`, `"ctrl+click"`).
+pub fn parseMods(text: []const u8) error{UnknownModifier}!Mods {
+    var mods: Mods = .{};
+    var it = std.mem.splitScalar(u8, text, '+');
+    while (it.next()) |raw| {
+        const m = std.mem.trim(u8, raw, " \t");
+        if (eqlAny(m, &.{ "ctrl", "control" })) {
+            mods.ctrl = true;
+        } else if (eqlAny(m, &.{ "alt", "meta", "opt", "option" })) {
+            mods.alt = true;
+        } else if (eqlAny(m, &.{"shift"})) {
+            mods.shift = true;
+        } else if (eqlAny(m, &.{ "super", "cmd", "win" })) {
+            mods.super = true;
+        } else {
+            return error.UnknownModifier;
+        }
+    }
+    return mods;
+}
+
 pub const Chord = struct {
     /// The key, for a key chord. `unknown` for a `text` chord.
     key: Key = .unknown,
@@ -90,21 +112,7 @@ pub const Chord = struct {
         // as an empty key); spell it `kp_add` or `shift+equal`.
         if (std.mem.lastIndexOfScalar(u8, trimmed, '+')) |last| {
             key_part = trimmed[last + 1 ..];
-            var mods_it = std.mem.splitScalar(u8, trimmed[0..last], '+');
-            while (mods_it.next()) |raw| {
-                const m = std.mem.trim(u8, raw, " \t");
-                if (eqlAny(m, &.{ "ctrl", "control" })) {
-                    chord.mods.ctrl = true;
-                } else if (eqlAny(m, &.{ "alt", "meta", "opt", "option" })) {
-                    chord.mods.alt = true;
-                } else if (eqlAny(m, &.{"shift"})) {
-                    chord.mods.shift = true;
-                } else if (eqlAny(m, &.{ "super", "cmd", "win" })) {
-                    chord.mods.super = true;
-                } else {
-                    return error.UnknownModifier;
-                }
-            }
+            chord.mods = try parseMods(trimmed[0..last]);
         }
         key_part = std.mem.trim(u8, key_part, " \t");
         if (key_part.len == 0) return error.EmptyChord;

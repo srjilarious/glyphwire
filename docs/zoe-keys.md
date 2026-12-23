@@ -51,6 +51,8 @@ tree's keys, the key after Ctrl+W, and the completion popup's keys.
 | `selectSyntax` | (unbound; `:syntax`) | Every language the buffer could be put in: Auto Detect (with what it detects), each configured and bundled language with the extensions and file names that claim it (so `sh` finds bash), and Plain Text. The highlighted one is shown as the cursor moves; Enter sets it by hand, for highlighting, Ctrl+/, indent and the language servers, and remembers it for the file; Escape puts back the one from before |
 | `toggleTree` | Ctrl+B, Ctrl+N | Show / hide the file tree. Ctrl+B is VS Code's chord; under gmux it is the prefix, so use Ctrl+N or gmux's Ctrl+B Ctrl+B |
 | `revealInTree` | Ctrl+Shift+E | Find the focused group's file in the tree: shows the tree if hidden, opens the folders down to it and puts the cursor on it. The keyboard stays where it was |
+| `openAssociated` | Alt+Enter, in the tree | The entry under the tree's cursor in the program its extension maps to: images in `gw-view`, `.md` in `gwmd`, `.cbz` / `.cbr` in `gw-read`, or whatever `open_actions` in `zoe.conf.lua` says. A file nothing claims goes to `xdg-open`; a folder opens or closes. Ctrl+click or Alt+click too |
+| `openSystem` | Super+Enter, in the tree | The entry to `xdg-open`: the desktop's application for a file, its file manager for a folder. Ctrl+Alt+click or Super+click too |
 | `toggleHidden` | Alt+H | Dotfiles and `.gitignore`d paths in the tree; dotfiles only in the finder and `/` search. Was Ctrl+H, which is now replace |
 | `toggleShell` | Ctrl+\` | Shell panel (`gw-shell`) |
 | `nextTab` / `prevTab` | Ctrl+Tab / Ctrl+Shift+Tab | Walk the tab strip |
@@ -425,6 +427,8 @@ Escape back to the buffer.
 
 | Key | Action |
 |---|---|
+| Alt+Enter, Ctrl+click, Alt+click | Open in the associated program (`openAssociated`) |
+| Super+Enter, Ctrl+Alt+click, Super+click | Open with `xdg-open` (`openSystem`). KDE and some other desktops keep Super+click for moving the window |
 | `a` / Shift+F4 | New file in the folder under the cursor (or the cursor file's folder). End the name with `/` for a folder; `sub/new.zig` makes `sub` too. A new file opens in a tab. |
 | F7 | New folder there |
 | `r` / F2 | Rename in place, caret before the extension |
@@ -507,6 +511,10 @@ folder.
 - A folder's header can't be renamed from the tree.
 
 ### Mouse
+
+In the file tree a click opens the entry, and a modified click does what
+`tree_clicks` in `zoe.conf.lua` binds it to (the defaults are in the table
+above).
 
 Click to place the cursor and focus a group; drag to select (enters
 visual mode); double-click selects a word (vim's `iw` run: identifier,

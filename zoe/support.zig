@@ -22,6 +22,7 @@ pub const filetype = @import("applib").filetype;
 pub const ui = @import("ui.zig");
 pub const render = @import("render.zig");
 pub const treepane = @import("treepane.zig");
+pub const openwith = @import("openwith.zig");
 pub const hoverui = @import("hoverui.zig");
 pub const remoteglue = @import("remoteglue.zig");
 pub const tabs = @import("tabs.zig");

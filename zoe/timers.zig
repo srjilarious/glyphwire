@@ -36,6 +36,9 @@ pub const Timer = enum {
     /// Find in files waiting for the pattern to sit still
     /// (`grepsearch.debounce_ms`) before running ripgrep.
     grep,
+    /// The next look at whether a program opened from the sidebar has
+    /// exited (`openwith.zig`), while any is still running.
+    opened,
 };
 
 pub const Timers = struct {

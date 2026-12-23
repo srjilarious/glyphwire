@@ -97,7 +97,7 @@ const attrdialog = @import("attrdialog.zig");
 const form_mod = @import("form.zig");
 const dialog_mod = @import("dialog.zig");
 const config_mod = @import("config.zig");
-const openaction = @import("openaction.zig");
+const openaction = @import("applib").openaction;
 const drag_mod = @import("drag.zig");
 const Press = drag_mod.Press;
 const Drag = drag_mod.Drag;
@@ -1295,12 +1295,10 @@ pub const Ui = struct {
     }
 
     /// Opens a file with whatever `open_actions` says (see
-    /// `openaction.zig`): a glyphwire client runs here in the session,
+    /// `applib/openaction.zig`): a glyphwire client runs here in the session,
     /// anything unclaimed goes to the desktop opener.
     fn openFile(self: *Ui, path: []const u8) !void {
-        const user = try self.cfg.openActions(self.alloc);
-        defer self.alloc.free(user);
-        const action = openaction.resolveAction(user, path) orelse return self.openExternal(path);
+        const action = openaction.resolveAction(self.cfg.open_actions, path) orelse return self.openExternal(path);
 
         var arena: std.heap.ArenaAllocator = .init(self.alloc);
         defer arena.deinit();

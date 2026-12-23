@@ -19,7 +19,7 @@
 //! F5-F8 does the same as root through sudo (see `sudo.zig`).
 //! Every key is an action that `salacommander.conf.lua` can rebind (see
 //! `actions.zig`), and what Enter opens a file with is its `open_actions`
-//! table (see `openaction.zig`). It needs a glyphwire session; there is
+//! table (see `applib/openaction.zig`). It needs a glyphwire session; there is
 //! no text-mode fallback.
 //!
 //! `salacommander [LEFT [RIGHT]]` -- both sides reopen the tabs the last

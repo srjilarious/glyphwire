@@ -160,6 +160,7 @@ const lineedit = @import("applib").lineedit;
 const treepane = @import("treepane.zig");
 const lspglue = @import("lspglue.zig");
 const timers_mod = @import("timers.zig");
+const openwith = @import("openwith.zig");
 const popup_mod = @import("popup.zig");
 const completionui = @import("completionui.zig");
 const cmdline = @import("cmdline.zig");
@@ -817,6 +818,8 @@ pub const Ui = struct {
     /// The disk check, under `file_watch = "poll"`, is the one that runs
     /// with nothing else going on.
     timers: timers_mod.Timers = .{},
+    /// Programs opened from the sidebar, until they exit (`zoe/openwith.zig`).
+    opened: openwith.Opened = .{},
     /// The single-layer floats: hover, completion, path menu, find
     /// widget and tab tooltip (`zoe/popup.zig`).
     popups: popup_mod.Popups,
@@ -1549,6 +1552,7 @@ pub const Ui = struct {
         // and this is what tells it to leave.
         self.shell.deinit();
         self.overwrite.deinit(self.alloc);
+        self.opened.deinit(self.alloc);
         // Each server gets `shutdown`/`exit` and then, if it has not gone,
         // a kill -- bounded, so quitting zoe never waits on a language
         // server that has stopped listening. See `lsp.Server.deinit`.
@@ -1685,6 +1689,14 @@ pub const Ui = struct {
             // session-wide question, not a sidebar-local one.
             .toggleHidden => try treepane.toggleHidden(self),
             .revealInTree => try treepane.revealInTree(self),
+            // The sidebar's alone. Not over a name being typed or a
+            // delete question, which own Enter; a search ends on the
+            // entry it found, as its own Enter would.
+            .openAssociated, .openSystem => {
+                if (self.focus != .tree or self.side.edit != null or self.side.ask != null) return false;
+                treepane.cancelFind(self);
+                if (action == .openAssociated) try openwith.openAssociated(self) else try openwith.openSystem(self);
+            },
             .zoomGroup => try groupops.zoomToggle(self),
             .toggleShell => self.toggleShell(),
             .nextTab => self.stepBuffer(true),
@@ -1948,6 +1960,7 @@ pub const Ui = struct {
             }
             if (self.timers.take(self.io, .backup)) _ = backupglue.syncBackups(self);
             if (self.timers.take(self.io, .grep)) grepglue.runGrep(self);
+            if (self.timers.take(self.io, .opened)) openwith.reap(self);
             // After the events, before the frame they produced: a mode
             // change in that batch retimes the host's key repeat before
             // the user can hold anything down in the new mode.

@@ -15,12 +15,13 @@
 //! processes, and what to say about one that failed (`exitMessage`).
 
 const std = @import("std");
+const childexit = @import("applib").childexit;
 const sudo = @import("sudo.zig");
 
 /// How long the loop waits for an event while a launched program is
 /// still running, so one that exits with nothing else happening is
 /// still noticed (and the panes reread) without a keystroke.
-pub const poll_ms = 250;
+pub const poll_ms = childexit.poll_ms;
 
 /// Shift+F4's new file, which only exists once the editor has saved it:
 /// when the editor exits, pane `pane` lands on `path` if it never left
@@ -142,24 +143,9 @@ pub const Launcher = struct {
         var why_buf: [512]u8 = undefined;
         const why = if (l.complaint) |c| c.last(self.io, &why_buf) else "";
         if (why.len > 0) return std.fmt.bufPrint(buf, "{s}: {s}", .{ l.name, why }) catch l.name;
-        return switch (done.term) {
-            .exited => |code| std.fmt.bufPrint(buf, "{s} exited with {d}", .{ l.name, code }) catch l.name,
-            .unknown => null,
-            else => std.fmt.bufPrint(buf, "{s} was killed", .{l.name}) catch l.name,
-        };
+        return childexit.message(done.term, l.name, buf);
     }
 };
 
-/// `pid`'s exit status if it has exited (and is now reaped), null while
-/// it's still running. Never waits. A pid waitpid no longer knows
-/// (ECHILD) counts as gone, with nothing to say about how.
-pub fn pollExit(pid: std.posix.pid_t) ?std.process.Child.Term {
-    var status: c_int = 0;
-    const r = std.c.waitpid(pid, &status, std.c.W.NOHANG);
-    if (r == 0) return null;
-    if (r < 0) return .{ .unknown = 0 };
-    const st: u32 = @bitCast(status);
-    if (std.c.W.IFEXITED(st)) return .{ .exited = std.c.W.EXITSTATUS(st) };
-    if (std.c.W.IFSIGNALED(st)) return .{ .signal = std.c.W.TERMSIG(st) };
-    return .{ .unknown = st };
-}
+/// `childexit.poll`, under the name the tests and `takeExited` use.
+pub const pollExit = childexit.poll;

@@ -1968,8 +1968,7 @@ pub fn configReadsOpenActionsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     // lowercase extensions.
     try testz.expectEqual(r.config.open_actions.len, 4);
 
-    const user = try r.config.openActions(alloc);
-    defer alloc.free(user);
+    const user = r.config.open_actions;
     try testz.expectEqualStr(openaction.resolve(user, "/tmp/x.md").?, "zoe {sel}");
     try testz.expectEqualStr(openaction.resolve(user, "/tmp/x.cbz").?, "gw-read {sel}");
     try testz.expectEqualStr(openaction.resolve(user, "/tmp/x.pdf").?, "zathura");
@@ -1995,8 +1994,7 @@ pub fn configReadsTerminalOpenActionsTest(_: std.Io, alloc: std.mem.Allocator) !
     try testz.expectTrue(r.err == null);
     // `txt` names no command and is dropped.
     try testz.expectEqual(r.config.open_actions.len, 2);
-    const user = try r.config.openActions(alloc);
-    defer alloc.free(user);
+    const user = r.config.open_actions;
     const nfo = openaction.resolveAction(user, "/tmp/x.nfo").?;
     try testz.expectEqualStr(nfo.command, "less {sel}");
     try testz.expectTrue(nfo.terminal);

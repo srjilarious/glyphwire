@@ -18,6 +18,7 @@
 const std = @import("std");
 const glyphwire = @import("glyphwire");
 
+const actions = @import("actions.zig");
 const completionui = @import("completionui.zig");
 const display = @import("display.zig");
 const extglue = @import("extglue.zig");
@@ -530,6 +531,14 @@ pub fn handleTreeClick(self: *Ui, ev: glyphwire.MouseButtonEvent) !void {
     treepane.cancelFind(self);
     self.setFocus(.tree);
     treepane.treeGoto(self, index);
-    try treepane.treeActivate(self);
     self.status_dirty = true;
+    // With a modifier held, whatever `tree_clicks` binds it to -- once,
+    // so a double click doesn't start the program twice.
+    const user: []const actions.TreeClick = if (self.config) |cfg| cfg.tree_clicks else &.{};
+    const action = actions.treeClickAction(user, ev.mods);
+    if (action != .none) {
+        if (ev.clicks <= 1) _ = try self.performUi(action);
+        return;
+    }
+    try treepane.treeActivate(self);
 }

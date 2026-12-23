@@ -1,38 +1,38 @@
 // Copyright (c) 2026 Jeff DeWall
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 
-//! What runs when a file is activated in a pane. The shell has its own
-//! answer to this question (`shell/openaction.zig`), keyed by the
-//! mimetype `gw-ls` reports; a file pane has no such metadata to hand and
-//! several of the types worth opening in-session can't be told apart by
-//! mimetype anyway -- a `.cbz` is an `application/zip` like any other --
-//! so the key here is the file's extension:
+//! Which program opens a file: salacommander's Enter, and zoe's
+//! `openAssociated` in the sidebar. The shell has its own answer to this
+//! question (`shell/openaction.zig`), keyed by the mimetype `gw-ls`
+//! reports; a file pane has no such metadata to hand and several of the
+//! types worth opening in-session can't be told apart by mimetype anyway
+//! -- a `.cbz` is an `application/zip` like any other -- so the key here
+//! is the file's extension:
 //!
 //!     lowercased, no leading dot:  "md", "cbz", "png"
 //!
-//! `defaults` covers the glyphwire readers; `salacommander.conf.lua`'s
-//! `open_actions` table overrides any of them per extension, or maps one
-//! to `false` to get the desktop opener back. `resolve` returns the
-//! command template for a path, or null when nothing matches -- the
-//! caller then falls back to `xdg-open`, which is what every file did
-//! before this table existed.
+//! `defaults` covers the glyphwire readers; each program's own
+//! `open_actions` table (read by `openactionconf`) overrides any of them
+//! per extension, or maps one to `false` to get the desktop opener back.
+//! `resolve` returns the command template for a path, or null when
+//! nothing matches -- the caller then falls back to `xdg-open`.
 //!
 //! A template is a plain command, split into words with gw-shell's
 //! quoting rules (there is no shell here, so no pipes and no `$`): the
-//! word `{sel}` becomes the activated file's absolute path, and a
+//! word `{sel}` becomes the opened file's absolute path, and a
 //! template without one gets the path appended as its last argument.
 //!
 //! A glyphwire client opens its own context when it connects, so it
 //! needs nothing from us but a start. A plain terminal program (vim,
-//! less, htop) needs a terminal, which salacommander doesn't have to
-//! give -- its stdout is the shell's screen underneath it. Such an
+//! less, htop) needs a terminal, which a full-screen client doesn't have
+//! to give -- its stdout is the shell's screen underneath it. Such an
 //! action is marked `terminal`, and runs on a fresh PTY-backed context
 //! the host makes in this pane (`spawn_terminal`), which goes away when
 //! the program exits. There is no telling the two apart before running
 //! one, hence the flag.
 
 const std = @import("std");
-const wordsplit = @import("applib").wordsplit;
+const wordsplit = @import("wordsplit.zig");
 
 /// One `open_actions` mapping.
 pub const Action = struct {
@@ -53,9 +53,9 @@ pub const Resolved = struct {
     terminal: bool,
 };
 
-/// Shipped defaults, each overridable by a `salacommander.conf.lua`
+/// Shipped defaults, each overridable by a config's
 /// `open_actions` entry for the same extension. Kept to the glyphwire
-/// clients: these open in the session, next to the file manager, where
+/// clients: these open in the session, next to the program that opened them, where
 /// `xdg-open` would put them in some other window entirely.
 pub const defaults = [_]Action{
     .{ .ext = "md", .command = "gwmd {sel}" },
