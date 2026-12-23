@@ -24,8 +24,11 @@ const Engine = app_mod.Engine;
 /// program out into a pane of its own beside this one: `v` to the right
 /// (a vertical split), `h` below. The host only asks
 /// (`split_context_request`); the manager makes the pane and moves the
-/// context into it. The pane's base can't leave it, so on that row the
-/// keys do nothing, and the footer only offers them while a manager is
+/// context into it. `m` moves the program into a pane that already
+/// exists instead (`move_context_request`): the list closes and the
+/// manager has the user pick which. Either way the rest of the stack
+/// stays put. The pane's base can't leave it, so on that row the keys do
+/// nothing, and the footer only offers them while a manager is
 /// there to answer.
 ///
 /// Below the programs is a pinned "+ new shell" row (also `n`): a fresh
@@ -41,7 +44,7 @@ const Engine = app_mod.Engine;
 /// Keys while open are `modal_list.readAction`'s: Up/Down move (held,
 /// they keep moving), Enter switches, a row's label (1..9, then letters)
 /// switches straight to that row, Escape closes; plus `n`
-/// for a new shell, `v` / `h` to split one out and `x` to kill the
+/// for a new shell, `v` / `h` to split one out, `m` to move one and `x` to kill the
 /// selected program (`context_kill`). Drawn by `overlays.drawListDialog` from `view`, like
 /// the theme switcher. It opens with the *second* program selected, so
 /// the chord then Enter flips between the two most recent programs.
@@ -72,13 +75,13 @@ pub const Switcher = struct {
 
     pub const max_entries = 32;
     pub const foot_plain = "Enter switch  n new shell  x kill  Esc close";
-    pub const foot_split = "Enter switch  v/h split out  n new shell  x kill  Esc close";
+    pub const foot_split = "Enter switch  v/h split out  m move  n new shell  x kill  Esc close";
     pub const max_title = glyphwire.Context.max_title_len;
     pub const new_shell_text = "+ new shell";
 
     pub const Entry = struct {
         context: glyphwire.ContextHandle,
-        /// The pane's base: it can't be split out.
+        /// The pane's base: it can't be split out or moved.
         base: bool = false,
         title_buf: [max_title]u8 = undefined,
         title_len: usize = 0,
@@ -118,6 +121,10 @@ pub const Switcher = struct {
         }
         if ((kb.pressed(.v) or kb.pressed(.h)) and plain) {
             self.splitOut(if (kb.pressed(.v)) .row else .column);
+            return true;
+        }
+        if (kb.pressed(.m) and plain) {
+            self.moveOut();
             return true;
         }
         if (kb.pressed(.x) and plain) {
@@ -248,6 +255,19 @@ pub const Switcher = struct {
         self.close();
         self.app.server.requestContextSplit(self.app.alloc, self.pane, entry.context, axis) catch |err| {
             std.log.err("glyphwire-host: asking to split a context out failed: {t}", .{err});
+        };
+    }
+
+    /// `m`: asks the window manager to move the selected program into
+    /// another pane, which the user picks there. Does nothing where
+    /// `splitOut` wouldn't.
+    fn moveOut(self: *Switcher) void {
+        if (self.selected >= self.len) return;
+        const entry = self.entries[self.selected];
+        if (entry.base or !self.hasManager()) return;
+        self.close();
+        self.app.server.requestContextMove(self.app.alloc, self.pane, entry.context) catch |err| {
+            std.log.err("glyphwire-host: asking to move a context failed: {t}", .{err});
         };
     }
 

@@ -1097,7 +1097,7 @@ pub fn sessionJoinPaneKeepsStackOrderTest(io: std.Io, alloc: std.mem.Allocator) 
     const second = try session.createContext(a.pane, null, null, 0);
 
     var buf: [8]glyphwire.ContextHandle = undefined;
-    const moved = try session.joinPane(a.pane, b.pane, &buf);
+    const moved = try session.joinPane(a.pane, b.pane, false, &buf);
     try testz.expectEqual(moved.len, 2);
     const stack = session.paneStack(b.pane).?;
     try testz.expectEqual(stack.len, 3);
@@ -1105,7 +1105,34 @@ pub fn sessionJoinPaneKeepsStackOrderTest(io: std.Io, alloc: std.mem.Allocator) 
     try testz.expectEqual(stack[2], second);
     try testz.expectEqual(session.paneStack(a.pane).?.len, 1);
     // Joining into itself moves nothing.
-    try testz.expectEqual((try session.joinPane(b.pane, b.pane, &buf)).len, 0);
+    try testz.expectEqual((try session.joinPane(b.pane, b.pane, false, &buf)).len, 0);
+}
+
+/// With `top_only`, only the context on screen moves: the programs under
+/// it stay, and with the base on screen nothing moves, whatever is
+/// behind it.
+pub fn sessionJoinPaneTopOnlyTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+
+    const a = try session.createPane(1, 0);
+    const b = try session.createPane(1, 0);
+    const editor = try session.createContext(a.pane, null, null, 0);
+    const viewer = try session.createContext(a.pane, null, null, 0);
+
+    var buf: [8]glyphwire.ContextHandle = undefined;
+    const moved = try session.joinPane(a.pane, b.pane, true, &buf);
+    try testz.expectEqual(moved.len, 1);
+    try testz.expectEqual(moved[0], viewer);
+    try testz.expectEqual(session.panePtr(b.pane).?.top(), viewer);
+    try testz.expectEqual(session.panePtr(a.pane).?.top(), editor);
+
+    try session.activateContext(a.context);
+    try testz.expectEqual((try session.joinPane(a.pane, b.pane, true, &buf)).len, 0);
+    try testz.expectEqual(session.paneStack(a.pane).?.len, 2);
 }
 
 pub fn sessionRootPaneAndBaseContextsCannotBeDestroyedTest(io: std.Io, alloc: std.mem.Allocator) !void {

@@ -342,6 +342,8 @@ pub const Context = struct {
     /// null for one that never moved. What `list_contexts`' `moved_out`
     /// tells the shells left behind there: a job whose screen was split
     /// out into a pane of its own went to the background, it didn't exit.
+    /// Set at all, it is also `list_contexts`' `moved_in`: no shell in the
+    /// pane it now lives in started it.
     moved_from: ?PaneHandle = null,
     /// This context's top-left cell within the window, mirrored from its
     /// pane's rect by `Session.layoutPanes`.

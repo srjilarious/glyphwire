@@ -320,6 +320,11 @@ pub const ContextEntry = struct {
     /// context for that job's screen. Absent (false) from a host older
     /// than protocol 0.9.0.
     shell: bool = false,
+    /// Whether the window manager moved it here from another pane
+    /// (`move_context` / `join_pane`), so nothing this pane's shell runs
+    /// opened it: like `shell`, never taken for a job's screen. Absent
+    /// (false) from a host older than protocol 0.28.0.
+    moved_in: bool = false,
 };
 
 /// The `list_contexts` response body: the issuing connection's pane
@@ -340,7 +345,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.27.0";
+pub const protocol_version = "0.28.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -926,9 +931,12 @@ pub const MoveContextParams = struct {
 };
 
 /// `join_pane`: every context above `pane`'s base onto `into`'s stack.
+/// With `top_only`, just the one on screen in `pane`, and none at all
+/// when that is the base.
 pub const JoinPaneParams = struct {
     pane: core.PaneHandle,
     into: core.PaneHandle,
+    top_only: bool = false,
 };
 
 /// `join_pane`'s result: how many contexts moved.
@@ -1875,6 +1883,16 @@ pub const SplitContextRequestParams = struct {
     pane: core.PaneHandle,
     context: core.ContextHandle,
     axis: []const u8,
+};
+
+/// `move_context_request` params: the user asked (glyphwire-host's
+/// context switcher, `m`) for `context`, now in `pane`'s stack, to go to
+/// another pane that already exists. Which one is the window manager's to
+/// ask, since it is the one that knows the layout; it answers with
+/// `move_context`, or ignores it.
+pub const MoveContextRequestParams = struct {
+    pane: core.PaneHandle,
+    context: core.ContextHandle,
 };
 
 /// `close_tree_request` params: the user closed the window showing

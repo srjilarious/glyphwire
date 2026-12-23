@@ -1086,6 +1086,7 @@ pub const Server = struct {
     pub const reportPaneFocusIfChanged = host_api.reportPaneFocusIfChanged;
     pub const hasWindowManager = host_api.hasWindowManager;
     pub const requestContextSplit = host_api.requestContextSplit;
+    pub const requestContextMove = host_api.requestContextMove;
     pub const requestTreeClose = host_api.requestTreeClose;
     pub const setPointerTree = host_api.setPointerTree;
     pub const activateContext = host_api.activateContext;

@@ -698,6 +698,14 @@ pub fn moveContextFollowsTheProgramsConnectionTest(io: std.Io, alloc: std.mem.Al
     var want: [64]u8 = undefined;
     try testz.expectTrue(std.mem.indexOf(u8, listed.response.?, try std.fmt.bufPrint(&want, "\"moved_out\":[{d}]", .{ctx})) != null);
 
+    // Listed in the pane it went to, it is flagged as a visitor there, and
+    // the pane's own base is not.
+    const arrived = try prog.handle(alloc,
+        \\{"jsonrpc":"2.0","id":4,"method":"list_contexts"}
+    );
+    defer if (arrived.response) |r| alloc.free(r);
+    try testz.expectEqual(std.mem.count(u8, arrived.response.?, "\"moved_in\":true"), 1);
+
     // The program's next context goes into the pane it was moved to.
     const again = try prog.handle(alloc,
         \\{"jsonrpc":"2.0","id":3,"method":"create_context","params":{"scrollback_rows":0}}

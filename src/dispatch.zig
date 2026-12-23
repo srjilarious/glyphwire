@@ -502,6 +502,7 @@ pub const PushEvent = enum {
     pane_exit,
     pane_focus,
     split_context_request,
+    move_context_request,
     close_tree_request,
     window_key_down,
     window_key_up,
@@ -555,6 +556,8 @@ pub const PushEvent = enum {
             // A request to the manager, which is the one connection that
             // can answer it (`Server.requestContextSplit`).
             .split_context_request => .{ .stream = .panes, .delivery = .window_manager },
+            // The same (`Server.requestContextMove`).
+            .move_context_request => .{ .stream = .panes, .delivery = .window_manager },
             // The same: only the manager can close or merge its tree
             // (`Server.requestTreeClose`).
             .close_tree_request => .{ .stream = .panes, .delivery = .window_manager },
@@ -2256,7 +2259,7 @@ pub const Dispatcher = struct {
         for (entries, 0..) |*e, i| {
             const h = stack[stack.len - 1 - i];
             const ctx = session.contextPtr(h).?;
-            e.* = .{ .context = h, .title = ctx.title.items, .visible = i == 0, .shell = session.isShellContext(h) };
+            e.* = .{ .context = h, .title = ctx.title.items, .visible = i == 0, .shell = session.isShellContext(h), .moved_in = ctx.moved_from != null };
         }
         var moved_buf: [32]core.ContextHandle = undefined;
         return self.reply(alloc, req, protocol.ListContextsResult{
@@ -2476,7 +2479,8 @@ pub const Dispatcher = struct {
     }
 
     /// `join_pane`: every context above `pane`'s base onto `into`'s
-    /// stack, in order (`Session.joinPane`). Answers how many moved, so a
+    /// stack, in order, or only the one on screen with `top_only`
+    /// (`Session.joinPane`). Answers how many moved, so a
     /// manager can tell a pane that held nothing to join.
     fn handleJoinPane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
@@ -2484,7 +2488,7 @@ pub const Dispatcher = struct {
         defer parsed.deinit();
         const p = parsed.value;
         var buf: [64]core.ContextHandle = undefined;
-        const moved = session.joinPane(p.pane, p.into, &buf) catch |err| return switch (err) {
+        const moved = session.joinPane(p.pane, p.into, p.top_only, &buf) catch |err| return switch (err) {
             error.UnknownContext => DispatchError.UnknownContext,
             error.UnknownPane => DispatchError.UnknownPane,
             error.BaseContextImmovable => DispatchError.BaseContextImmovable,

@@ -1159,18 +1159,19 @@ pub const Client = struct {
         return .init(t);
     }
 
-    /// `list_contexts` -- a request. This connection's pane stack, top
-    /// (on screen) first, and which of them is this connection's own
-    /// active context. Caller `deinit`s the result.
     /// `join_pane` -- a request (window manager only). Every context
     /// above `pane`'s base moves onto `into`'s stack, the one on screen
-    /// in `pane` ending on top. Returns how many moved.
-    pub fn joinPane(self: *Client, pane: core.PaneHandle, into: core.PaneHandle) !usize {
-        const parsed = try self.request(protocol.JoinPaneResult, "join_pane", .{ .pane = pane, .into = into });
+    /// in `pane` ending on top; with `top_only`, just that one. Returns
+    /// how many moved.
+    pub fn joinPane(self: *Client, pane: core.PaneHandle, into: core.PaneHandle, opts: struct { top_only: bool = false }) !usize {
+        const parsed = try self.request(protocol.JoinPaneResult, "join_pane", .{ .pane = pane, .into = into, .top_only = opts.top_only });
         defer parsed.deinit();
         return parsed.value.result.moved;
     }
 
+    /// `list_contexts` -- a request. This connection's pane stack, top
+    /// (on screen) first, and which of them is this connection's own
+    /// active context. Caller `deinit`s the result.
     pub fn listContexts(self: *Client) !ContextList {
         const parsed = try self.request(protocol.ListContextsResult, "list_contexts", .{});
         return .{ .parsed = parsed };
@@ -2970,6 +2971,15 @@ pub const SplitContextRequestEvent = struct {
     axis: core.SplitAxis,
 };
 
+/// A queued `move_context_request`: glyphwire-host's context switcher
+/// asks the window manager to move `context`, now in `pane`'s stack, to
+/// another existing pane, which the manager has the user pick. Owns no
+/// memory.
+pub const MoveContextRequestEvent = struct {
+    pane: core.PaneHandle,
+    context: core.ContextHandle,
+};
+
 /// A queued `close_tree_request`: the user closed the glyphwire-host
 /// window showing `tree`. With `merge` they chose to keep its programs
 /// (move its panes into the root tree), otherwise to close them. Owns no
@@ -3105,6 +3115,7 @@ pub const Event = union(enum) {
     pane_exit: PaneExitEvent,
     pane_focus: PaneFocusEvent,
     split_context_request: SplitContextRequestEvent,
+    move_context_request: MoveContextRequestEvent,
     close_tree_request: CloseTreeRequestEvent,
     remote_exit: RemoteExitEvent,
     context: ContextEvent,
@@ -3119,7 +3130,7 @@ pub const Event = union(enum) {
             .terminal_reply => |b| alloc.free(b),
             .layout => |l| l.deinit(alloc),
             .pane_layout => |l| l.deinit(alloc),
-            .key, .window_key, .mouse_button, .copy_request, .shutdown, .focus, .mouse_move, .resize, .scroll, .scroll_offset, .layer_resize, .pane_exit, .pane_focus, .split_context_request, .close_tree_request, .remote_exit, .context, .theme => {},
+            .key, .window_key, .mouse_button, .copy_request, .shutdown, .focus, .mouse_move, .resize, .scroll, .scroll_offset, .layer_resize, .pane_exit, .pane_focus, .split_context_request, .move_context_request, .close_tree_request, .remote_exit, .context, .theme => {},
         }
     }
 
@@ -3756,6 +3767,11 @@ pub const InputListener = struct {
                 // An axis this build doesn't know is a newer host's; skip it.
                 const axis = std.meta.stringToEnum(core.SplitAxis, p.value.axis) orelse return;
                 try self.enqueue(.{ .split_context_request = .{ .pane = p.value.pane, .context = p.value.context, .axis = axis } });
+            },
+            .move_context_request => {
+                const p = try self.parseParams(protocol.MoveContextRequestParams, params);
+                defer p.deinit();
+                try self.enqueue(.{ .move_context_request = .{ .pane = p.value.pane, .context = p.value.context } });
             },
             .close_tree_request => {
                 const p = try self.parseParams(protocol.CloseTreeRequestParams, params);

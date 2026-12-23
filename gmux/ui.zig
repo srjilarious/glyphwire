@@ -61,9 +61,12 @@
 //! context switcher can ask for a program (a context in some pane's
 //! stack) to get a pane of its own (`split_context_request`, its `v` /
 //! `h`): gmux splits that pane without starting anything in the new one
-//! and `move_context`s the program there. `joinPane` (Ctrl+B j, then an
-//! arrow) is the way back: every program above the focused pane's own
-//! base joins the neighbour's stack (`join_pane`). A pane holding only
+//! and `move_context`s the program there. It can also ask for one to go
+//! to a pane that already exists (`move_context_request`, its `m`), which
+//! gmux has the user pick in join mode. `joinPane` (Ctrl+B j) is the same
+//! mode for whatever is on screen in the focused pane, or, with Shift on
+//! the pick, for every program above that pane's own base (`join_pane`):
+//! the way back from a split-out. A pane holding only
 //! moved programs has nothing of its own to keep it open, so the host
 //! reports `pane_exit` for it once they have all gone -- moved away or
 //! exited -- and it closes like any other.
@@ -97,7 +100,7 @@ const Bounds = splittree.Rect;
 const Direction = splittree.Direction;
 
 /// What the raised overlay is for, if anything. `join` only holds the
-/// keyboard until an arrow picks the pane to join into.
+/// keyboard and mouse until a pane is picked to move a program into.
 const Mode = enum { none, palette, layout, join };
 
 /// Palette ids at and above this are rows of `config.layouts` (Ctrl+B w,
@@ -112,8 +115,16 @@ const shade_color: glyphwire.Color = .{ .r = 0, .g = 0, .b = 0, .a = 115 };
 /// Layout mode's note across the top of the window.
 const layout_hint = " Layout: drag a pane onto another's edge to move it there, onto its middle to swap  \u{00b7}  Esc to finish ";
 
-/// Join mode's note.
-const join_hint = " Join: an arrow picks the pane to move this one's programs into  \u{00b7}  Esc to cancel ";
+/// Join mode's note, for what is on screen in the focused pane.
+const join_hint = " Move program: arrow or click a pane, M next window  \u{00b7}  Shift moves them all  \u{00b7}  Esc to cancel ";
+
+/// The same for one program named by the context switcher, where Shift
+/// has nothing to add.
+const move_hint = " Move program: arrow or click a pane, M next window  \u{00b7}  Esc to cancel ";
+
+/// The same with nowhere to move it. Said rather than doing nothing,
+/// since the switcher offers `m` without knowing what gmux has open.
+const join_alone_hint = " No other pane to move this program into  \u{00b7}  Esc to close ";
 
 pub const Error = error{
     /// Another connection already holds the window-manager role -- there is
@@ -218,6 +229,10 @@ pub const Ui = struct {
     shade_layer: glyphwire.LayerHandle = glyphwire.root_layer_handle,
     /// The pane being dragged in layout mode, and where it would land.
     drag: ?struct { pane: PaneId, drop: ?arrange.Drop = null } = null,
+    /// Join mode's source: the pane, and the one context to move out of it
+    /// when the context switcher named one (null: what is on screen there,
+    /// or all of it with Shift). Set exactly while `mode` is `.join`.
+    join: ?struct { from: PaneId, context: ?glyphwire.ContextHandle } = null,
 
     quit: bool = false,
 
@@ -524,6 +539,11 @@ pub const Ui = struct {
                 },
                 // The host's context switcher, `v` / `h` on a program.
                 .split_context_request => |r| self.splitOutContext(r) catch |err| self.logError("split out", err),
+                // The same, `m`.
+                .move_context_request => |r| self.openMove(r) catch |err| {
+                    self.logError("move program", err);
+                    self.endMode();
+                },
                 // The close button of one of the host's windows.
                 .close_tree_request => |r| self.closeTree(r) catch |err| self.logError("close window", err),
                 // The overlay's own input: only ever while it is raised and
@@ -838,6 +858,8 @@ pub const Ui = struct {
     /// just after an `x` for the same pane is harmless.
     fn removePane(self: *Ui, id: PaneId) !void {
         const g = self.groupOf(id) orelse return;
+        // Nothing left to move out of it. Ended before focus passes on.
+        if (self.join) |j| if (j.from == id) self.endMode();
         // The zoomed pane itself going away (its program exited) ends the
         // zoom: there is nothing left to show full-window. Any other pane
         // goes quietly, underneath it.
@@ -941,12 +963,17 @@ pub const Ui = struct {
     /// Ctrl+B M: the focused pane into the next window, beside the pane
     /// that last had focus there. With one window there is nowhere to go.
     fn moveFocusedToNextWindow(self: *Ui) !void {
-        if (self.groups.items.len < 2) return;
         const id = self.focused;
         const from = self.groupOf(id) orelse return;
-        const at = std.mem.indexOfScalar(*Group, self.groups.items, from) orelse return;
-        const to = self.groups.items[(at + 1) % self.groups.items.len];
-        try self.moveToGroup(id, from, to);
+        try self.moveToGroup(id, from, self.nextGroup(from) orelse return);
+    }
+
+    /// The window after `g` in the order they opened, wrapping back to the
+    /// main one; null when `g` is the only one.
+    fn nextGroup(self: *const Ui, g: *Group) ?*Group {
+        if (self.groups.items.len < 2) return null;
+        const at = std.mem.indexOfScalar(*Group, self.groups.items, g) orelse return null;
+        return self.groups.items[(at + 1) % self.groups.items.len];
     }
 
     /// Moves pane `id` from `from` into `to`, beside `to`'s last focused
@@ -1167,6 +1194,7 @@ pub const Ui = struct {
         self.mode = .none;
         self.mode_group = null;
         self.drag = null;
+        self.join = null;
         if (self.palette.isOpen()) self.palette.close();
         self.client.setLayerVisible(self.hint_layer, false) catch {};
         self.client.setLayerVisible(self.shade_layer, false) catch {};
@@ -1188,8 +1216,12 @@ pub const Ui = struct {
                 }
             },
             .join => {
-                self.renderHint(join_hint) catch |err| self.logError("draw join hint", err);
-                self.showShadeOn(self.focused);
+                const j = self.join orelse return;
+                const g = self.mode_group orelse return;
+                const alone = g.tree.count() < 2 and self.groups.items.len < 2;
+                const hint = if (alone) join_alone_hint else if (j.context != null) move_hint else join_hint;
+                self.renderHint(hint) catch |err| self.logError("draw join hint", err);
+                self.showShadeOn(j.from);
             },
         }
     }
@@ -1220,16 +1252,19 @@ pub const Ui = struct {
             .layout => if (k.key == .escape or k.key == .enter) self.endMode(),
             .join => switch (k.key) {
                 .escape => self.endMode(),
-                .left => self.joinToward(.left),
-                .right => self.joinToward(.right),
-                .up => self.joinToward(.up),
-                .down => self.joinToward(.down),
+                .left => self.joinToward(.left, k.mods.shift),
+                .right => self.joinToward(.right, k.mods.shift),
+                .up => self.joinToward(.up, k.mods.shift),
+                .down => self.joinToward(.down, k.mods.shift),
                 else => {},
             },
         }
     }
 
     fn modeText(self: *Ui, text: []const u8) void {
+        // Uppercase only: a held `m` from the context switcher repeats as
+        // text here once the overlay has the keyboard.
+        if (self.mode == .join and std.mem.eql(u8, text, "M")) return self.joinNextWindow();
         if (self.mode != .palette) return;
         self.palette.text(text) catch |err| self.logError("palette", err);
         if (self.palette.dirty) self.redraw();
@@ -1245,8 +1280,7 @@ pub const Ui = struct {
                 .handled => {},
             },
             .layout => if (m.pressed) self.startDrag(m.cell) else self.endDrag(),
-            // A click anywhere cancels: the arrows are the whole interface.
-            .join => if (m.pressed) self.endMode(),
+            .join => if (m.pressed) self.joinAt(m.cell, m.mods.shift),
         }
     }
 
@@ -1336,26 +1370,71 @@ pub const Ui = struct {
 
     // ── Join mode ───────────────────────────────────────────────────────
 
-    /// Ctrl+B j: the focused pane is shaded and the next arrow picks the
-    /// neighbour its programs join. Nothing to join into with one pane in
-    /// the window.
+    /// Ctrl+B j: the focused pane is shaded and the next arrow, click or
+    /// `M` picks the pane its program moves into.
     fn openJoin(self: *Ui) !void {
-        if (self.focusedGroup().tree.count() < 2) return;
         try self.raise(.join);
+        self.join = .{ .from = self.focused, .context = null };
         self.redraw();
     }
 
-    /// Every program above the focused pane's base onto the stack of the
-    /// pane facing it in `dir` (`join_pane`), and focus with them. No pane
-    /// that way keeps the mode up for another arrow. The pane left behind
-    /// closes by itself if it ran nothing of its own (see the module doc).
-    fn joinToward(self: *Ui, dir: Direction) void {
-        const g = self.mode_group orelse return;
-        const into = self.neighbor(g, dir) orelse return;
-        const from = self.focused;
+    /// `move_context_request`: the same for `r.context` alone, picked in
+    /// the host's context switcher, wherever it is in `r.pane`'s stack. A
+    /// pane gmux doesn't know is ignored, as in `splitOutContext`.
+    fn openMove(self: *Ui, r: glyphwire.MoveContextRequestEvent) !void {
+        const g = self.groupOf(r.pane) orelse return;
         self.endMode();
-        const moved = self.client.joinPane(from, into) catch |err| return self.logError("join pane", err);
-        if (moved > 0) self.setFocus(into);
+        try self.unzoom(g);
+        self.setFocus(r.pane);
+        try self.raise(.join);
+        self.join = .{ .from = r.pane, .context = r.context };
+        self.redraw();
+    }
+
+    /// Into the pane facing the source in `dir`. No pane that way keeps
+    /// the mode up for another try.
+    fn joinToward(self: *Ui, dir: Direction, all: bool) void {
+        const g = self.mode_group orelse return;
+        self.joinInto(self.neighbor(g, dir) orelse return, all);
+    }
+
+    /// Into the pane under a click. The source itself, or a divider,
+    /// cancels.
+    fn joinAt(self: *Ui, cell: glyphwire.CellPos, all: bool) void {
+        const g = self.mode_group orelse return;
+        const j = self.join orelse return;
+        const into = paneAt(g, cell) orelse return self.endMode();
+        if (into == j.from) return self.endMode();
+        self.joinInto(into, all);
+    }
+
+    /// Into the pane that last had focus in the next window, the one
+    /// Ctrl+B M would move the whole pane to.
+    fn joinNextWindow(self: *Ui) void {
+        const g = self.mode_group orelse return;
+        const to = self.nextGroup(g) orelse return;
+        // A zoom there may be hiding the pane.
+        if (to.zoomed) |z| if (z.pane != to.last_focused) {
+            self.unzoom(to) catch |err| return self.logError("unzoom", err);
+        };
+        self.joinInto(to.last_focused, false);
+    }
+
+    /// Ends the mode by moving its program onto `into`'s stack, and focus
+    /// with it: the one context the switcher named (`move_context`), else
+    /// what is on screen in the source, or with `all` everything above its
+    /// base (`join_pane`). The pane left behind closes by itself if it ran
+    /// nothing of its own (see the module doc).
+    fn joinInto(self: *Ui, into: PaneId, all: bool) void {
+        const j = self.join orelse return;
+        self.endMode();
+        if (j.context) |ctx| {
+            self.client.moveContext(ctx, into) catch |err| return self.logError("move program", err);
+        } else {
+            const moved = self.client.joinPane(j.from, into, .{ .top_only = !all }) catch |err| return self.logError("join pane", err);
+            if (moved == 0) return;
+        }
+        self.setFocus(into);
     }
 
     // ── Layout mode ─────────────────────────────────────────────────────
@@ -1392,15 +1471,18 @@ pub const Ui = struct {
     /// band picks up nothing.
     fn startDrag(self: *Ui, cell: glyphwire.CellPos) void {
         const g = self.mode_group orelse return;
+        self.drag = .{ .pane = paneAt(g, cell) orelse return };
+        self.showShade();
+    }
+
+    /// The pane of `g` whose rect holds `cell`; null on a divider.
+    fn paneAt(g: *const Group, cell: glyphwire.CellPos) ?PaneId {
         var it = g.bounds.iterator();
         while (it.next()) |e| {
             const r = e.value_ptr.*;
-            if (cell.row >= r.row and cell.row < r.row + r.rows and cell.col >= r.col and cell.col < r.col + r.cols) {
-                self.drag = .{ .pane = e.key_ptr.* };
-                self.showShade();
-                return;
-            }
+            if (cell.row >= r.row and cell.row < r.row + r.rows and cell.col >= r.col and cell.col < r.col + r.cols) return e.key_ptr.*;
         }
+        return null;
     }
 
     /// Darkens the pane being dragged (`shade_layer`), so it reads as the

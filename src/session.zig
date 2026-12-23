@@ -1665,18 +1665,20 @@ pub const Session = struct {
     /// `join_pane`: every context in `from`'s stack above its base moves
     /// onto `into`'s, keeping their order, so the one on screen in `from`
     /// is on screen in `into` afterwards. Returns the ones that moved, in
-    /// `out` (copied out first, since each move edits `from`'s stack; a
+    /// `out`. With `top_only`, only the context on screen in `from` moves,
+    /// and nothing when that is its base (copied out first, since each move edits `from`'s stack; a
     /// stack taller than `out` leaves the rest behind). `from` is left
     /// showing its base; closing it, if nothing runs there, is the
     /// manager's call (the host reports `pane_exit` for a pane with no
     /// program of its own once nothing holds it open).
-    pub fn joinPane(self: *Session, from: PaneHandle, into: PaneHandle, out: []ContextHandle) ![]ContextHandle {
+    pub fn joinPane(self: *Session, from: PaneHandle, into: PaneHandle, top_only: bool, out: []ContextHandle) ![]ContextHandle {
         const src = self.panes.getPtr(from) orelse return MoveContextError.UnknownPane;
         if (!self.panes.contains(into)) return MoveContextError.UnknownPane;
         if (from == into) return out[0..0];
         var n: usize = 0;
         for (src.stack.items) |h| {
             if (h == src.base) continue;
+            if (top_only and h != src.top()) continue;
             if (n == out.len) break;
             out[n] = h;
             n += 1;

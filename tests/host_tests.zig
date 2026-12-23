@@ -94,10 +94,10 @@ pub fn modalListLabelsRunDigitsThenFreeLettersTest(_: std.Io, _: std.mem.Allocat
     try testz.expectEqual(modal_list.label(0).?, '1');
     try testz.expectEqual(modal_list.label(8).?, '9');
     try testz.expectEqual(modal_list.label(9).?, 'a');
-    // j, k and n already mean something in the dialogs, h and v too (the
-    // context switcher's split-out).
+    // j, k and n already mean something in the dialogs, h, v and m too (the
+    // context switcher's split-out and move).
     for (modal_list.labels) |c| {
-        try testz.expectTrue(c != 'j' and c != 'k' and c != 'n' and c != 'h' and c != 'v');
+        try testz.expectTrue(c != 'j' and c != 'k' and c != 'n' and c != 'h' and c != 'v' and c != 'm');
     }
     try testz.expectTrue(modal_list.label(modal_list.labels.len) == null);
 }
@@ -108,7 +108,8 @@ pub fn modalListReadActionPicksByLabelTest(_: std.Io, _: std.mem.Allocator) !voi
     try expectAction(.{ .down = &.{"a"} }, .{ .pick = 9 });
     // l follows i: j and k are skipped, and h before them.
     try expectAction(.{ .down = &.{"l"} }, .{ .pick = 17 });
-    // h and v split a program out instead.
+    // m moves a program to another pane, h and v split one out.
+    try expectAction(.{ .down = &.{"m"} }, .none);
     try expectAction(.{ .down = &.{"h"} }, .none);
     try expectAction(.{ .down = &.{"z"} }, .{ .pick = modal_list.labels.len - 1 });
     // j still moves rather than picking.

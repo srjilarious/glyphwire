@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.37.0.
+This page covers `glyphwire` 0.38.0.
 
 ![gw-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -58,10 +58,11 @@ down the list, and Super+Shift+Tab moves up.
 | Key | In the switcher |
 |---|---|
 | Up / Down, `j` / `k` | Move (held keys repeat) |
-| `1`..`9`, then `a`..`z` | Jump straight to that row (letters skip `h`, `j`, `k`, `n`, `v` and `x`) |
+| `1`..`9`, then `a`..`z` | Jump straight to that row (letters skip `h`, `j`, `k`, `m`, `n`, `v` and `x`) |
 | Enter | Switch to it |
 | `n`, or the `+ new shell` row | A fresh shell in a context of its own |
 | `v` / `h` | Split the selected program out into a pane of its own, to the right (`v`) or below (`h`). Only with a window manager running ([gmux](gmux.md)) |
+| `m` | Move the selected program into another pane you already have open, picked next with an arrow or a click. Also only with gmux |
 | `x` | Kill the selected program: a hangup first, so it can clean up (zoe keeps its backups), then a forced kill if it is still there two seconds later. Killing a pane's last program closes the pane, and a window's last pane closes the window |
 | Escape | Close |
 

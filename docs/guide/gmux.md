@@ -10,7 +10,7 @@ host draws the dividers and gives each pane a real terminal of exactly
 its size, so a program in a pane (zoe, gw-view, plain vim) draws exactly
 as it would full-window, images included.
 
-This page covers `gmux` 0.17.0.
+This page covers `gmux` 0.18.0.
 
 ## Starting it
 
@@ -45,6 +45,7 @@ Every gmux command is the prefix, **Ctrl+B**, then a key:
 | `}` / `{` | Rotate every pane one slot forward / back |
 | `P` | The command palette |
 | `m` | Layout mode |
+| `j` | Move the program on screen into another pane |
 | `!` | Move the focused pane to a new window of its own |
 | `M` | Move the focused pane to the next window |
 | `w` | Open one of your named layouts in a new window |
@@ -171,19 +172,36 @@ pane. Selection, copy and paste are the window's (Ctrl+Shift+C / V), and
 the context switcher (Super+Tab) lists the programs the focused pane
 holds.
 
-## Splitting a program out, and joining it back
+## Moving programs between panes
 
-In the context switcher, **`v`** on a program gives it a pane of its
-own to the right of the one it was in, and **`h`** one below. The new
-pane runs nothing else: when that program exits (or moves on), the pane
-closes. A shell that was waiting on the program gets its prompt back,
-with the program as a background job. A pane's own shell can't be split
-out of it.
+A pane can hold several programs at once, one on screen and the rest
+behind it: open a Markdown file from zoe's sidebar and gwmd comes up over
+zoe in the same pane. Any of them can go to a pane of its own, or to
+another pane you already have, while the others stay where they are.
 
-**Ctrl+B j**, then an arrow, is the way back: every program in the
-focused pane's stack, apart from the pane's own shell, joins the stack
-of the pane that way, and focus goes with them. A pane that held only
-programs split out into it closes once they have gone. Escape cancels.
+**Into a new pane.** In the context switcher (Super+Tab), **`v`** on a
+program gives it a pane of its own to the right of the one it was in,
+and **`h`** one below.
+
+**Into a pane that is already there.** Press **`m`** on the program in
+the context switcher, or **Ctrl+B j** for the one on screen. The pane it
+is leaving darkens, and you pick where it goes:
+
+| Key | Where the program goes |
+|---|---|
+| An arrow | The pane that way |
+| A click | The pane clicked |
+| `M` | The next window, on the pane that last had focus there |
+| Escape, or a click on the pane it is in | Nowhere |
+
+It comes up on top of whatever that pane was showing, and focus goes
+with it. After Ctrl+B j, holding **Shift** with the arrow or the click
+moves every program in the pane instead of just the one on screen.
+
+A pane's own shell always stays in its pane. A shell that was waiting on
+a program that left gets its prompt back, with the program as a
+background job. A pane made with `v` or `h` runs nothing else, so it
+closes when the last program in it exits or moves on.
 
 ## gmux.conf.lua
 

@@ -62,11 +62,11 @@ pub const Layout = struct {
 
 /// The keys that pick a row straight away, in row order: the digits,
 /// then the letters the dialogs don't already use -- j and k move, n is
-/// the context switcher's new shell, h / v its split-out and x its
-/// kill. Fixed per entry, not per screen:
+/// the context switcher's new shell, h / v its split-out, m its
+/// move and x its kill. Fixed per entry, not per screen:
 /// row 10 is always `a`, however far the list has scrolled, and rows past
 /// the last label have none.
-pub const labels = "123456789abcdefgilmopqrstuwyz";
+pub const labels = "123456789abcdefgilopqrstuwyz";
 
 /// Row `index`'s label key, or null past the end of `labels`.
 pub fn label(index: usize) ?u8 {
@@ -158,7 +158,7 @@ const label_keys = .{
     .{ .one, .kp_1 },   .{ .two, .kp_2 },   .{ .three, .kp_3 },
     .{ .four, .kp_4 },  .{ .five, .kp_5 },  .{ .six, .kp_6 },
     .{ .seven, .kp_7 }, .{ .eight, .kp_8 }, .{ .nine, .kp_9 },
-    .{.a}, .{.b}, .{.c}, .{.d}, .{.e}, .{.f}, .{.g}, .{.i}, .{.l}, .{.m}, .{.o},
+    .{.a}, .{.b}, .{.c}, .{.d}, .{.e}, .{.f}, .{.g}, .{.i}, .{.l}, .{.o},
     .{.p}, .{.q}, .{.r}, .{.s}, .{.t}, .{.u}, .{.w}, .{.y}, .{.z},
 };
 

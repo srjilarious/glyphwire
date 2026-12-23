@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.37.0",
+        .version = "0.38.0",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `listcursor` and
         // `keybind` come in on their own rather than through `applib`.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-server",
-        .version = "0.25.0",
+        .version = "0.26.0",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -85,7 +85,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-shell",
-        .version = "0.23.0",
+        .version = "0.23.1",
         .root = "shell/main.zig",
         .imports = &.{ "glyphwire", "shell_support", "applib", "ziglua", "themeconf" },
         .lua = true,
@@ -199,7 +199,7 @@ const apps = [_]App{
     },
     .{
         .name = "gmux",
-        .version = "0.17.0",
+        .version = "0.18.0",
         .root = "gmux/main.zig",
         .imports = &.{ "glyphwire", "applib", "zargunaught", "gmux_support" },
         .lua = true,

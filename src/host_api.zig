@@ -512,6 +512,15 @@ pub fn requestContextSplit(self: *Server, alloc: std.mem.Allocator, pane: core.P
     self.broadcast(null, .split_context_request, body);
 }
 
+/// Asks the window manager to move `context`, in `pane`'s stack, to
+/// another pane, which the user picks there (`move_context_request`). The
+/// host's context switcher's `m`. Nothing happens without a manager.
+pub fn requestContextMove(self: *Server, alloc: std.mem.Allocator, pane: core.PaneHandle, context: core.ContextHandle) !void {
+    const body = try rpc.moveContextRequestNotification(alloc, pane, context);
+    defer alloc.free(body);
+    self.broadcast(null, .move_context_request, body);
+}
+
 /// Tells every `remote`-subscribed connection that the remote session
 /// `session` has ended. Broadcast rather than addressed: the waiter is
 /// the requesting program's `InputListener`, a different connection

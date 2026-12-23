@@ -51,10 +51,12 @@ pub const Action = enum {
     /// edge for a full-height column or full-width row (`arrange.zig`).
     /// Stays on for more moves until Escape, Enter or these keys again.
     layoutMode,
-    /// Moves every program in the focused pane's stack (all but the pane's
-    /// own base) into a neighbour's, the one the next arrow points at: the
-    /// way back from the host switcher's split-out (`v` / `h`). A pane that
-    /// ran nothing of its own closes once emptied. Esc cancels.
+    /// Moves the program on screen in the focused pane into another pane:
+    /// the neighbour the next arrow points at, the pane clicked, or with
+    /// `M` the next window's. With Shift the arrow or click takes every
+    /// program in the stack (all but the pane's own base), the way back
+    /// from the host switcher's split-out (`v` / `h`). A pane that ran
+    /// nothing of its own closes once emptied. Esc cancels.
     joinPane,
     /// Takes the focused pane out of its window into a new window of its
     /// own (tmux's `break-pane`), on the host's next frame: what puts a
@@ -106,7 +108,7 @@ pub fn paletteLabel(action: Action) ?[]const u8 {
         .quit => "Quit gmux",
         .sendPrefix => "Send Prefix to Pane",
         .layoutMode => "Arrange Panes (Layout Mode)",
-        .joinPane => "Join Pane's Programs into Neighbor",
+        .joinPane => "Move Program to Another Pane",
         .breakPane => "Move Pane to a New Window",
         .movePaneToWindow => "Move Pane to the Next Window",
         .openLayoutWindow => "Open a Layout in a New Window",

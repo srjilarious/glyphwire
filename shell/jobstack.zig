@@ -36,6 +36,11 @@ pub const Reading = union(enum) {
 /// so it coming up on top means the user switched shells, not that the
 /// job opened a screen of its own. Claiming it would make switching back
 /// to this shell look like the job being backgrounded.
+///
+/// Nor is one flagged `moved_in`: the user moved it here from another
+/// pane, so it is no screen of this shell's job either, and claiming it
+/// would background the job (a build, say) as soon as the user switched
+/// away from the visitor or moved it on.
 pub fn read(entries: []const ContextEntry, current: ContextHandle, job_context: ?ContextHandle, moved_out: []const ContextHandle) Reading {
     if (job_context) |ctx| {
         for (moved_out) |h| {
@@ -45,7 +50,7 @@ pub fn read(entries: []const ContextEntry, current: ContextHandle, job_context: 
     if (entries.len == 0) return .none;
     const top = entries[0];
     if (top.context != current) {
-        if (job_context == null and !top.shell) return .{ .claim = top.context };
+        if (job_context == null and !top.shell and !top.moved_in) return .{ .claim = top.context };
         return .none;
     }
     // Back on top, but only a switch away if the job's screen is still

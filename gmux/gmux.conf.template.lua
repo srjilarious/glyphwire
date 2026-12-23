@@ -37,9 +37,11 @@
 --     -- with its keys), m starts layout mode (drag a pane onto
 --     -- another's edge to move it there, onto its middle to swap the
 --     -- two, or onto a window edge for a full-height column or
---     -- full-width row; Esc or Enter finishes), j then an arrow joins
---     -- the focused pane's programs into the pane that way (the way
---     -- back from the context switcher's v/h split-out), w lists the
+--     -- full-width row; Esc or Enter finishes), j then an arrow (or
+--     -- a click, or M for the next window) moves the program on screen
+--     -- into that pane, or with Shift every program in the focused
+--     -- pane (the way back from the context switcher's v/h split-out),
+--     -- w lists the
 --     -- named `layouts` below and opens the one picked in a new window,
 --     -- and the prefix again
 --     -- (Ctrl-B Ctrl-B) sends one Ctrl-B on to the focused program --

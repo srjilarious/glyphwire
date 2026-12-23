@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # glyphwire
 
-![Version Badge](https://img.shields.io/badge/Version-0.78.0-brightgreen)
+![Version Badge](https://img.shields.io/badge/Version-0.79.0-brightgreen)
 ![Zig Version Badge](https://img.shields.io/badge/Zig%20Version-0.17.0-%23f7a41d?logo=zig)
-![Protocol Badge](https://img.shields.io/badge/Protocol-0.27.0-blueviolet)
+![Protocol Badge](https://img.shields.io/badge/Protocol-0.28.0-blueviolet)
 [![License](https://img.shields.io/badge/License-MPL--2.0%20%7C%20GPL--3.0%20%7C%20CC--BY--4.0-blue)](#license)
 
 A 2D-grid terminal replacement. Programs talk to the display over a local
@@ -34,7 +34,7 @@ both show the repository's git status.
 
 ## The protocol
 
-The wire protocol is at **version 0.27.0**, a pre-1.0 draft.
+The wire protocol is at **version 0.28.0**, a pre-1.0 draft.
 [`docs/protocol.md`](docs/protocol.md) is the normative specification
 (CC-BY-4.0), enough to write a client or a host in any language without
 reading the Zig. [`docs/api.md`](docs/api.md) is the annotated message
@@ -107,9 +107,9 @@ what its config file can change.
 
 | App | Version | What it is |
 |---|---|---|
-| **`gw-shell`** | 0.23.0 | The shell `glyphwire` spawns. Pipelines, Lua config, fish-style autosuggestions, fish and Lua completions, powerline prompt, Ctrl+R / Alt+C through `gw-hist`, `gwssh`. |
+| **`gw-shell`** | 0.23.1 | The shell `glyphwire` spawns. Pipelines, Lua config, fish-style autosuggestions, fish and Lua completions, powerline prompt, Ctrl+R / Alt+C through `gw-hist`, `gwssh`. |
 | **`zoe`** | 0.38.0 | Modal editor: vim grammar with VS Code keys alongside. Split editor groups, workspaces, tree-sitter highlighting, LSP (diagnostics, hover, goto, completion), find and replace, folding, Lua extensions, unsaved-change backups. Keys in [`docs/zoe-keys.md`](docs/zoe-keys.md). |
-| **`gmux`** | 0.17.0 | Multiplexer as a window manager: it never touches a program's I/O, it only asks the server for panes. Starting layouts in Lua (`gmux --layout dev`), any number of windows, a command palette (`Ctrl-B P`) and a drag-to-rearrange layout mode (`Ctrl-B m`). |
+| **`gmux`** | 0.18.0 | Multiplexer as a window manager: it never touches a program's I/O, it only asks the server for panes. Starting layouts in Lua (`gmux --layout dev`), any number of windows, a command palette (`Ctrl-B P`) and a drag-to-rearrange layout mode (`Ctrl-B m`). |
 | **`salacommander`** | 0.22.1 | Two-pane file manager: icons, tabs, git status marks, sudo operations, trash, permission editing, drag and drop within and out of the window. |
 | **`gwmd`** | 0.16.0 | Markdown reader: scaled headings, GFM tables as native tables, inline images, links, selection that copies paragraphs whole, find with fuzzy matching. |
 | **`gw-read`** | 0.15.2 | Comic and manga reader: zoom and pan, Mokuro OCR overlays, dictionary lookup, AI bubble translation, Anki mining, study-mode quizzes. |
@@ -173,7 +173,7 @@ Each program also has its own run step (`zig build zoe`, `zig build gwmd`,
 
 Every program answers `--version` (or `-V`) with its own version, the
 glyphwire release and the `git describe` it was built from, e.g. `zoe
-0.38.0 (glyphwire 0.78.0, 1b122a9)`. Each program's number is a line in
+0.38.0 (glyphwire 0.79.0, 1b122a9)`. Each program's number is a line in
 the `.version` of its row in `build.zig`'s `apps` table, bumped when that program
 changes in a release, and the release's own number is `build.zig.zon`'s
 `version`. The numbers quoted in this README, the website and the spec's

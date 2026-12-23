@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.27.0 — pre-1.0 draft.**
+**Version 0.28.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -527,15 +527,19 @@ is on top.
 
 **Moving a program between panes.** The window manager can move a
 context to another pane's stack (`move_context`; `join_pane` moves every
-one above a pane's base). The program on it isn't told, beyond a `resize`:
+one above a pane's base, or with `top_only` just the one on screen). The program on it isn't told, beyond a `resize`:
 its connections follow the context, and what it creates afterwards lands
 in the new pane. The host switcher's `v` / `h` ask the manager for a pane
-of its own for one (`split_context_request`); a pane made that way holds
+of its own for one (`split_context_request`), and its `m` for a move to a
+pane that already exists, which the manager picks or has the user pick
+(`move_context_request`); a pane made by a split made that way holds
 nothing of its own, and gets its `pane_exit` once nothing is left above
 its base. A shell waiting on a job whose screen moved away finds it in
 `list_contexts`' `moved_out` and **SHOULD** put the job in the background
 rather than keep waiting: it can't show that program any more, and the
-program hasn't exited.
+program hasn't exited. In the pane it arrives in, the context is flagged
+`moved_in`, and a shell there waiting on a child **MUST NOT** take it for
+that child's screen, for the same reason as a `shell` context.
 
 A pane whose own program exits stays open while anything is left above
 its base context: a spawned shell, or a program's own screen. The host
@@ -767,7 +771,7 @@ Each entry gives the method, its kind, its params and its result.
 | `set_theme` | notification | `name?`, `theme?` | — |
 | `get_theme` | request | — | `{name, dark, panel_style, own, slots, roles}` |
 | `set_divider_style` | notification | `style?`, `chars?` | — |
-| `list_contexts` | request | — | `{current, contexts: [{context, title, visible, shell}]}` |
+| `list_contexts` | request | — | `{current, contexts: [{context, title, visible, shell, moved_in}], moved_out}` |
 | `set_window_scrollbar` | notification | `visible` | — |
 | `set_caret_layer` | notification | `layer?` | — |
 | `set_caret_visible` | notification | `visible` | — |
@@ -1645,7 +1649,7 @@ gets `NotWindowManager`.
 | `create_tree` | request | `split?` | `{tree}` |
 | `destroy_tree` | notification | `tree` | — |
 | `move_context` | notification | `context`, `pane` | — |
-| `join_pane` | request | `pane`, `into` | `{moved}` |
+| `join_pane` | request | `pane`, `into`, `top_only?` = false | `{moved}` |
 | `spawn_in_pane` | request | `pane`, `argv`, `cols?`, `rows?`, `cwd?`, `cwd_from?` | `{pid}` |
 | `set_window_prefix` | notification | `key?`, `ctrl?` = true, `alt?` = false, `shift?` = false | — |
 | `send_window_prefix` | notification | — | — |
@@ -1933,7 +1937,7 @@ documented it.
 | terminal | `terminal_reply` | `terminal`, `terminal_reply` |
 | context | `context` | `context` |
 | theme | `theme` | `theme` |
-| panes | `pane_layout`, `pane_exit`, `pane_focus`, `close_tree_request` | `panes`, `pane_layout`, `pane_exit`, `pane_focus` |
+| panes | `pane_layout`, `pane_exit`, `pane_focus`, `split_context_request`, `move_context_request`, `close_tree_request` | `panes`, `pane_layout`, `pane_exit`, `pane_focus` |
 | window_keys | `window_key_down`, `window_key_up`, `window_text` | `window_keys`, `window_key_down`, `window_key_up`, `window_key`, `window_text` |
 | remote | `remote_exit` | `remote`, `remote_exit` |
 | error | *(nothing — see below)* | `error` |
@@ -1961,6 +1965,8 @@ the client drains with `get_errors`.
 | `context` | `{context, cols, rows}` |
 | `theme` | `{name, dark, panel_style}` |
 | `pane_layout` | `{panes: [{pane, tree, row, col, cols, rows}]}` |
+| `split_context_request` | `{pane, context, axis}` |
+| `move_context_request` | `{pane, context}` |
 | `close_tree_request` | `{tree, merge}` |
 | `pane_exit` | `{pane, status}` |
 | `pane_focus` | `{pane}` |

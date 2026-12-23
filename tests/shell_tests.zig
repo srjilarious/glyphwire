@@ -1464,6 +1464,16 @@ pub fn jobstackNeverClaimsAnotherShellsScreenTest(_: std.Io, _: std.mem.Allocato
     try testz.expectTrue(std.meta.eql(jobstack.read(&back, @enumFromInt(0), null, &.{}), jobstack.Reading.none));
 }
 
+pub fn jobstackNeverClaimsAScreenMovedInTest(_: std.Io, _: std.mem.Allocator) !void {
+    // gwmd was moved here from another pane while this shell waits on a
+    // plain program (`make`).
+    const entries = [_]ContextEntry{
+        .{ .context = @enumFromInt(4), .title = "gwmd", .visible = true, .moved_in = true },
+        .{ .context = @enumFromInt(0), .title = "make", .visible = false, .shell = true },
+    };
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}), jobstack.Reading.none));
+}
+
 pub fn jobstackBackOnTopWithTheJobBehindIsBackgroundedTest(_: std.Io, _: std.mem.Allocator) !void {
     const entries = [_]ContextEntry{
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = true, .shell = true },

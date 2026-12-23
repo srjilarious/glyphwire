@@ -67,6 +67,7 @@ pub const PaneCreated = client.PaneCreated;
 pub const PaneLayoutEvent = client.PaneLayoutEvent;
 pub const PaneExitEvent = client.PaneExitEvent;
 pub const SplitContextRequestEvent = client.SplitContextRequestEvent;
+pub const MoveContextRequestEvent = client.MoveContextRequestEvent;
 pub const CloseTreeRequestEvent = client.CloseTreeRequestEvent;
 pub const RemoteExitEvent = client.RemoteExitEvent;
 pub const notePaneFromEnviron = client.notePaneFromEnviron;
