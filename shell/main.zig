@@ -780,6 +780,8 @@ fn runOnce(
         std.log.err("gw-shell --run: attach_context: {t}", .{err});
         return 1;
     };
+    // The program, and what it starts in turn, live on this context.
+    glyphwire.client.exportSeat(grant);
 
     var prompt: Prompt = .{ .client = &client, .environ_map = environ_map, .listener = listener };
     seedPromptEnv(&prompt, io, alloc) catch return 1;

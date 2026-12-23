@@ -205,7 +205,12 @@ fn setEnv(name: [*:0]const u8, value: [*:0]const u8) void {
 /// than unset (`unsetenv` would pull entries out from under the
 /// environment array `std.Io` captured, see `pty.buildEnvWithout`); an
 /// empty one parses as no layer.
-fn exportSeat(grant: ContextGrant) void {
+///
+/// Reaches only children started from libc's live environment (gw-shell's
+/// jobs). `std.Io` spawns with the array it captured at startup, which
+/// this stops editing once it adds a variable: a program spawning that
+/// way passes an environment of its own (`applib`'s `Panel.childEnv`).
+pub fn exportSeat(grant: ContextGrant) void {
     var ctx_buf: [16]u8 = undefined;
     const ctx_z = std.fmt.bufPrintSentinel(&ctx_buf, "{d}", .{@intFromEnum(grant.context)}, 0) catch return;
     var token_z: [@sizeOf(core.AccessToken) + 1]u8 = undefined;

@@ -27,7 +27,13 @@ pub fn editAsRoot(self: *Ui, template: []const u8, path: []const u8, land: ?Land
     if (!try sudoAuthorize(self)) return;
     var arena: std.heap.ArenaAllocator = .init(self.alloc);
     defer arena.deinit();
-    const argv = sudo.editArgv(arena.allocator(), self.environ, template, path) catch |err| {
+    // Seated on our context, not the one we were started on.
+    var env = self.shell.childEnv() catch |err| switch (err) {
+        error.NoEnvironment => null,
+        else => |e| return e,
+    };
+    defer if (env) |*e| e.deinit();
+    const argv = sudo.editArgv(arena.allocator(), if (env) |*e| e else null, template, path) catch |err| {
         return self.setMessage("editor \"{s}\": {t}", .{ template, err });
     };
     // `runInSessionAs` keeps it until sudoedit exits, and closes it.

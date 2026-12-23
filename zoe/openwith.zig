@@ -20,6 +20,7 @@ const childexit = applib.childexit;
 const openaction = applib.openaction;
 const openexternal = applib.openexternal;
 
+const remote = @import("remote.zig");
 const treepane = @import("treepane.zig");
 const ui = @import("ui.zig");
 const Ui = ui.Ui;
@@ -87,8 +88,14 @@ fn start(self: *Ui, argv: []const []const u8, name: []const u8, cwd: []const u8)
     try opened.running.ensureUnusedCapacity(self.alloc, 1);
     const owned_name = try self.alloc.dupe(u8, name);
     errdefer self.alloc.free(owned_name);
+    // Seated on our context, so it opens in the pane we are in now.
+    var env = try self.shell.childEnv();
+    defer env.deinit();
+    // For the shell panel only: a `zoe` run anywhere else is its own.
+    _ = env.swapRemove(remote.env_var);
     const child = try std.process.spawn(self.io, .{
         .argv = argv,
+        .environ_map = &env,
         .cwd = .{ .path = cwd },
         // This pane's stdout is the shell's screen, underneath zoe.
         .stdin = .ignore,

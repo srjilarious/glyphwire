@@ -2449,7 +2449,7 @@ pub fn embeddedShellPromptStaysPutAfterFullScreenProgramTest(_: std.Io, alloc: s
 /// salacommander). Its startup environment names that job's terminal,
 /// and the panel's shell, with its stdio on /dev/null, took itself for a
 /// program started off it: it moved to a context of its own and quit.
-/// `Panel.shellEnv` leaves the variable out, so the prompt lands on the
+/// `Panel.childEnv` leaves the variable out, so the prompt lands on the
 /// panel and no other context appears.
 pub fn panelShellStartsUnderATerminalJobTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var threaded: std.Io.Threaded = .init(alloc, .{});
@@ -2486,8 +2486,12 @@ pub fn panelShellStartsUnderATerminalJobTest(_: std.Io, alloc: std.mem.Allocator
         .{ .frame = layer, .shell = layer },
         &program_env,
     );
-    var shell_env = try panel.shellEnv();
+    var shell_env = try panel.childEnv();
     defer shell_env.deinit();
+    // Seated on the panel's own context, with nothing left of the one the
+    // program was started on.
+    try testz.expectEqualStr(shell_env.get("GLYPHWIRE_TOKEN").?, &ctx.token);
+    try testz.expectTrue(shell_env.get("GLYPHWIRE_LAYER") == null);
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);

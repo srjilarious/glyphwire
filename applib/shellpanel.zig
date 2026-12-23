@@ -245,7 +245,7 @@ pub const Panel = struct {
     child: ?std.process.Child = null,
     /// The environment the shell starts with: the host program's own,
     /// plus whatever it adds (zoe's `ZOE_SOCK`). `start` lays the panel's
-    /// `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` over a copy (`shellEnv`), which
+    /// `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` over a copy (`childEnv`), which
     /// is why it can't just be inherited. Borrowed; null starts no shell.
     environ_map: ?*const std.process.Environ.Map = null,
     /// Write end of the control pipe. Closed when the panel is torn down,
@@ -543,18 +543,29 @@ pub const Panel = struct {
         _ = c.write(fd, line.ptr, line.len);
     }
 
-    /// The environment the panel's shell starts with: `environ_map`, with
-    /// the shell seated on our context. `GLYPHWIRE_CTX` and
-    /// `GLYPHWIRE_TOKEN` replace the ones this program was itself started
-    /// with, which name the context underneath us.
+    /// The environment for what this program starts: the panel's shell,
+    /// and the programs zoe and salacommander open files in. It is
+    /// `environ_map`, with the child seated on our context.
+    /// `GLYPHWIRE_CTX` and `GLYPHWIRE_TOKEN` replace the ones this program
+    /// was itself started with, which name the context underneath us: that
+    /// one stays behind when ours is moved to another pane, and a child
+    /// seated on it would open there.
+    ///
+    /// Built explicitly rather than set in our own environment for
+    /// children to inherit: `std.Io` spawns with the array it captured at
+    /// startup, and in a `gwssh` session, whose programs have no
+    /// `GLYPHWIRE_TOKEN`, adding one makes libc move to a new array the
+    /// children never see.
     ///
     /// `GLYPHWIRE_TERMINAL_TTY` goes: it names the terminal this program
     /// was started on, and is still in `environ_map`, a snapshot from
     /// startup (`Client.connect` empties only the live variable). The
     /// shell's stdio is /dev/null, so it would take itself for a program
     /// started off that terminal, move to a context of its own, and quit
-    /// on finding itself off the one `--embed` names. Caller deinits.
-    pub fn shellEnv(self: *const Panel) !std.process.Environ.Map {
+    /// on finding itself off the one `--embed` names. `GLYPHWIRE_LAYER`
+    /// goes too: it names a layer of the context underneath us. Caller
+    /// deinits.
+    pub fn childEnv(self: *const Panel) !std.process.Environ.Map {
         const base_env = self.environ_map orelse return error.NoEnvironment;
         var env = try base_env.clone(self.alloc);
         errdefer env.deinit();
@@ -562,6 +573,7 @@ pub const Panel = struct {
         try env.put("GLYPHWIRE_CTX", try std.fmt.bufPrint(&ctx_buf, "{d}", .{self.context}));
         try env.put("GLYPHWIRE_TOKEN", &self.token);
         _ = env.swapRemove(glyphwire.client.terminal_tty_env);
+        _ = env.swapRemove("GLYPHWIRE_LAYER");
         return env;
     }
 
@@ -583,7 +595,7 @@ pub const Panel = struct {
         var arg_buf: [96]u8 = undefined;
         const embed_arg = try std.fmt.bufPrint(&arg_buf, "{d},{d},{d}", .{ self.context, self.layer, fds[0] });
 
-        var env = try self.shellEnv();
+        var env = try self.childEnv();
         defer env.deinit();
 
         const child = std.process.spawn(self.io, .{

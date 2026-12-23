@@ -59,7 +59,7 @@ connects.
 | Variable | Set by | Meaning |
 |---|---|---|
 | `GLYPHWIRE_SOCK` | host | Absolute path of the listening socket. **Its presence is the whole discovery protocol.** |
-| `GLYPHWIRE_CTX` | host / shell / embedding program | The context handle this process was started on. A client **SHOULD** send it, with `GLYPHWIRE_TOKEN`, as `attach_context` (or `subscribe`'s `context`) as its first message. |
+| `GLYPHWIRE_CTX` | host / shell / embedding program | The context handle this process was started on. A client **SHOULD** send it, with `GLYPHWIRE_TOKEN`, as `attach_context` (or `subscribe`'s `context`) as its first message. A program that makes a context of its own and starts other programs **SHOULD** point both variables at that context for them: they then open in whichever pane it has been moved to, not the one it was started in. |
 | `GLYPHWIRE_TOKEN` | host / shell / embedding program | That context's access token (section 4.2.1): 32 lowercase hex characters. Without it a connection is attached to nothing. |
 | `GLYPHWIRE_PANE` | host / multiplexer | The pane handle this process was seated in. Informational: a context lives in exactly one pane, so attaching to `GLYPHWIRE_CTX` already binds the pane. Only a window manager may bind by pane (`attach_pane`, `subscribe`'s `pane`). |
 | `GLYPHWIRE_LAYER` | an embedded shell | The layer this process should draw on: the surface an omitted `layer` resolves to. A client **SHOULD** send it as `attach_layer` immediately after connecting. Unset means the context's root layer. |

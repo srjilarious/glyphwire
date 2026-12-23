@@ -85,8 +85,9 @@ pub const Launcher = struct {
     /// in `complaint` (when given) so a failure can say why, and `land`
     /// (when given) to put the cursor on once it exits. Takes `complaint`
     /// over, closing it when the child is reaped or failed to start;
-    /// `land` is copied. The spawn's own error is returned for the bar.
-    pub fn spawn(self: *Launcher, argv: []const []const u8, name: []const u8, complaint: ?sudo.Complaint, cwd: []const u8, land: ?Landing) !void {
+    /// `land` is copied. `environ` is the child's (`Panel.childEnv`, which
+    /// opens it in our pane), or null to inherit ours. The spawn's own error is returned for the bar.
+    pub fn spawn(self: *Launcher, argv: []const []const u8, name: []const u8, complaint: ?sudo.Complaint, cwd: []const u8, land: ?Landing, environ: ?*const std.process.Environ.Map) !void {
         // Everything the entry needs is in hand before the child starts:
         // one that's running with nothing tracking it would never be
         // reaped.
@@ -97,6 +98,7 @@ pub const Launcher = struct {
         const child = std.process.spawn(self.io, .{
             .argv = argv,
             .cwd = .{ .path = cwd },
+            .environ_map = environ,
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = if (complaint) |c| c.stdio() else .ignore,
