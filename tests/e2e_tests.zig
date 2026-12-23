@@ -5,6 +5,7 @@ const std = @import("std");
 const testz = @import("testz");
 const glyphwire = @import("glyphwire");
 const helpers = @import("session_helpers.zig");
+const shellpanel = @import("applib").shellpanel;
 const wire = glyphwire.wire;
 
 /// Every test here that spawns the real `glyphwire-shell` binary with an
@@ -2442,6 +2443,71 @@ pub fn embeddedShellPromptStaysPutAfterFullScreenProgramTest(_: std.Io, alloc: s
     std.Io.sleep(io, .fromMilliseconds(500), .awake) catch {};
     try reporter.reportText("z");
     try waitForPanelCell(&reporter, panel, after, arrow_col + 2, "z");
+}
+
+/// The Ctrl+` panel of a program typed at a terminal job's prompt (zoe,
+/// salacommander). Its startup environment names that job's terminal,
+/// and the panel's shell, with its stdio on /dev/null, took itself for a
+/// program started off it: it moved to a context of its own and quit.
+/// `Panel.shellEnv` leaves the variable out, so the prompt lands on the
+/// panel and no other context appears.
+pub fn panelShellStartsUnderATerminalJobTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var ctx = try glyphwire.Context.init(alloc, 80, 24, 0);
+    defer ctx.deinit();
+    const layer = try ctx.createLayer(80, 16, 200);
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-panel-tty-e2e-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
+
+    var reporter = try helpers.connectReporter(io, alloc, socket_path);
+    defer reporter.deinit();
+
+    var program_env = std.process.Environ.Map.init(alloc);
+    defer program_env.deinit();
+    try helpers.putSessionEnv(&program_env, socket_path);
+    try sandboxShellConfig(&program_env, alloc);
+    try program_env.put(glyphwire.client.terminal_tty_env, "/dev/pts/glyphwire-test-no-such-terminal");
+
+    const panel = shellpanel.Panel.init(
+        alloc,
+        io,
+        &reporter,
+        .{ .context = glyphwire.root_context_handle, .token = ctx.token },
+        .{ .frame = layer, .shell = layer },
+        &program_env,
+    );
+    var shell_env = try panel.shellEnv();
+    defer shell_env.deinit();
+
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    const shell_path = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/gw-shell", .{cwd_buf[0..cwd_len]});
+    defer alloc.free(shell_path);
+    var arg_buf: [64]u8 = undefined;
+    const embed_arg = try std.fmt.bufPrint(&arg_buf, "{d},{d}", .{ glyphwire.root_context_handle, layer });
+
+    // Stdio as `Panel.start` sets it.
+    var shell_child = try spawnChecked(io, .{
+        .argv = &.{ shell_path, "--embed", embed_arg },
+        .environ_map = &shell_env,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    defer shell_child.kill(io);
+
+    try waitForPanelCell(&reporter, layer, 0, cwd_len + 1, ">");
+    try waitForContextCount(&reporter, 1);
 }
 
 fn waitForPanelCell(client: *glyphwire.Client, layer: glyphwire.LayerHandle, row: usize, col: usize, expected: []const u8) !void {

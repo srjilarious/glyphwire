@@ -245,8 +245,8 @@ pub const Panel = struct {
     child: ?std.process.Child = null,
     /// The environment the shell starts with: the host program's own,
     /// plus whatever it adds (zoe's `ZOE_SOCK`). `start` lays the panel's
-    /// `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` over a copy, which is why it
-    /// can't just be inherited. Borrowed; null starts no shell.
+    /// `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` over a copy (`shellEnv`), which
+    /// is why it can't just be inherited. Borrowed; null starts no shell.
     environ_map: ?*const std.process.Environ.Map = null,
     /// Write end of the control pipe. Closed when the panel is torn down,
     /// which is what tells the shell to leave.
@@ -543,6 +543,28 @@ pub const Panel = struct {
         _ = c.write(fd, line.ptr, line.len);
     }
 
+    /// The environment the panel's shell starts with: `environ_map`, with
+    /// the shell seated on our context. `GLYPHWIRE_CTX` and
+    /// `GLYPHWIRE_TOKEN` replace the ones this program was itself started
+    /// with, which name the context underneath us.
+    ///
+    /// `GLYPHWIRE_TERMINAL_TTY` goes: it names the terminal this program
+    /// was started on, and is still in `environ_map`, a snapshot from
+    /// startup (`Client.connect` empties only the live variable). The
+    /// shell's stdio is /dev/null, so it would take itself for a program
+    /// started off that terminal, move to a context of its own, and quit
+    /// on finding itself off the one `--embed` names. Caller deinits.
+    pub fn shellEnv(self: *const Panel) !std.process.Environ.Map {
+        const base_env = self.environ_map orelse return error.NoEnvironment;
+        var env = try base_env.clone(self.alloc);
+        errdefer env.deinit();
+        var ctx_buf: [24]u8 = undefined;
+        try env.put("GLYPHWIRE_CTX", try std.fmt.bufPrint(&ctx_buf, "{d}", .{self.context}));
+        try env.put("GLYPHWIRE_TOKEN", &self.token);
+        _ = env.swapRemove(glyphwire.client.terminal_tty_env);
+        return env;
+    }
+
     /// Starts `gw-shell --embed`, with the read end of a fresh control
     /// pipe inherited. No `O_CLOEXEC` on either end, the same reason the
     /// shell's own result pipe leaves it off: the read end has to survive
@@ -561,15 +583,8 @@ pub const Panel = struct {
         var arg_buf: [96]u8 = undefined;
         const embed_arg = try std.fmt.bufPrint(&arg_buf, "{d},{d},{d}", .{ self.context, self.layer, fds[0] });
 
-        // The shell draws on our context, so it is seated there: these
-        // replace the ones this program was itself started with, which
-        // name the context underneath us.
-        const base_env = self.environ_map orelse return error.NoEnvironment;
-        var env = try base_env.clone(self.alloc);
+        var env = try self.shellEnv();
         defer env.deinit();
-        var ctx_buf: [24]u8 = undefined;
-        try env.put("GLYPHWIRE_CTX", try std.fmt.bufPrint(&ctx_buf, "{d}", .{self.context}));
-        try env.put("GLYPHWIRE_TOKEN", &self.token);
 
         const child = std.process.spawn(self.io, .{
             .argv = &.{ "gw-shell", "--embed", embed_arg },
