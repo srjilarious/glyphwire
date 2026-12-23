@@ -23,7 +23,8 @@
 //! template without one gets the path appended as its last argument.
 //!
 //! A glyphwire client opens its own context when it connects, so it
-//! needs nothing from us but a start. A plain terminal program (vim,
+//! needs nothing from us but a start (one that only prints inline, like
+//! `gw-ls`, is refused our screen and fails: `Panel.openedEnv`). A plain terminal program (vim,
 //! less, htop) needs a terminal, which a full-screen client doesn't have
 //! to give -- its stdout is the shell's screen underneath it. Such an
 //! action is marked `terminal`, and runs on a fresh PTY-backed context

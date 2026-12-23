@@ -116,6 +116,8 @@
 --         -- of its own that goes away when it exits. The command is the
 --         -- table's first item, or its `command` field.
 --         -- log = { "less +F {sel}", terminal = true },
+--         -- A glyphwire program must open a screen too: one that only
+--         -- prints (gw-ls) can't draw over salacommander, and fails.
 --     },
 --
 --     -- What F4 opens the file under the cursor with. Same rules as an

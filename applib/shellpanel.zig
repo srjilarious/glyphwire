@@ -543,9 +543,8 @@ pub const Panel = struct {
         _ = c.write(fd, line.ptr, line.len);
     }
 
-    /// The environment for what this program starts: the panel's shell,
-    /// and the programs zoe and salacommander open files in. It is
-    /// `environ_map`, with the child seated on our context.
+    /// The environment for what draws on our context with us: the panel's
+    /// shell. It is `environ_map`, with the child seated on that context.
     /// `GLYPHWIRE_CTX` and `GLYPHWIRE_TOKEN` replace the ones this program
     /// was itself started with, which name the context underneath us: that
     /// one stays behind when ours is moved to another pane, and a child
@@ -574,6 +573,17 @@ pub const Panel = struct {
         try env.put("GLYPHWIRE_TOKEN", &self.token);
         _ = env.swapRemove(glyphwire.client.terminal_tty_env);
         _ = env.swapRemove("GLYPHWIRE_LAYER");
+        return env;
+    }
+
+    /// `childEnv` for a program that is to have a screen of its own: what
+    /// zoe and salacommander open files in. `GLYPHWIRE_CTX` still says
+    /// which pane it belongs in, but without `GLYPHWIRE_TOKEN` it may not
+    /// draw on our context, so one that only prints inline (`gw-ls`) is
+    /// refused rather than drawn over us. Caller deinits.
+    pub fn openedEnv(self: *const Panel) !std.process.Environ.Map {
+        var env = try self.childEnv();
+        _ = env.swapRemove("GLYPHWIRE_TOKEN");
         return env;
     }
 

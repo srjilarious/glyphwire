@@ -2001,7 +2001,7 @@ pub const Dispatcher = struct {
             errdefer session.destroyContext(new_handle) catch {};
             if (self.conn_id) |cid| try session.addContextOwner(new_handle, cid);
             const new_ctx = session.contextPtr(new_handle).?;
-            if (self.client_pid) |pid| new_ctx.creator = .{ .pid = pid, .remote = self.remoteSession() };
+            new_ctx.creator = .{ .pid = self.client_pid, .remote = self.remoteSession() };
             new_ctx.window_scrollbar = p.window_scrollbar;
             if (p.title) |t| try new_ctx.setTitle(t);
         }
@@ -2078,9 +2078,9 @@ pub const Dispatcher = struct {
     /// context's visibility. The primitive a paired `InputListener` uses
     /// to join the context its `Client` created, and what every client
     /// sends at connect time from `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN`.
-    /// `UnknownContext` for an unknown handle, `ContextAccessDenied` for a
-    /// missing or wrong token (see `bindContext`); ownership is untouched
-    /// (attaching isn't adopting).
+    /// With no token it only places the connection there. `UnknownContext`
+    /// for an unknown handle, `ContextAccessDenied` for a wrong token (see
+    /// `bindContext`); ownership is untouched (attaching isn't adopting).
     fn handleAttachContext(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
         const parsed = try codec.parseParams(protocol.AttachContextParams, alloc, req.params);
@@ -2115,15 +2115,27 @@ pub const Dispatcher = struct {
     /// with `token` when it doesn't already have it. The grant is checked
     /// before anything moves, so a refused attach leaves the connection
     /// exactly where it was.
+    ///
+    /// No token at all is not a refusal: the connection is *placed* there.
+    /// What it creates opens in `target`'s pane, but `attached` stays
+    /// false, so it can neither draw on nor read `target` and is pushed
+    /// nothing. That is how zoe and salacommander start the programs they
+    /// open files in, which belong beside them and not on top of them. A
+    /// remote connection may only be placed by its own session's contexts,
+    /// so it can't open a screen in a pane it was never let into.
     fn bindContext(self: *Dispatcher, session: *core.Session, target: core.ContextHandle, token: ?[]const u8) !void {
         const target_ctx = session.contextPtr(target) orelse return DispatchError.UnknownContext;
         if (!self.mayAccess(target)) {
-            const t = token orelse return DispatchError.ContextAccessDenied;
-            session.grantContext(target, self.conn_id.?, t) catch |err| return switch (err) {
-                error.ContextAccessDenied => DispatchError.ContextAccessDenied,
-                error.UnknownContext => DispatchError.UnknownContext,
-                else => |e| e,
-            };
+            if (token) |t| {
+                session.grantContext(target, self.conn_id.?, t) catch |err| return switch (err) {
+                    error.ContextAccessDenied => DispatchError.ContextAccessDenied,
+                    error.UnknownContext => DispatchError.UnknownContext,
+                    else => |e| e,
+                };
+            } else if (self.origin != .local) {
+                const creator = target_ctx.creator orelse return DispatchError.ContextAccessDenied;
+                if (creator.remote != self.remoteSession()) return DispatchError.ContextAccessDenied;
+            }
         }
         self.enterContext(target, target_ctx);
         // Follow the context into its pane: attaching to a context means

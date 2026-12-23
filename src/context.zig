@@ -160,7 +160,8 @@ pub const CaretShape = enum { line, block, box, underline };
 pub const Context = struct {
     /// See `creator`.
     pub const Creator = struct {
-        pid: std.posix.pid_t,
+        /// Null when the host couldn't tell.
+        pid: ?std.posix.pid_t,
         /// The remote session the process runs in, or null for one on this
         /// machine: a process id means nothing without it.
         remote: ?u64,
@@ -352,9 +353,10 @@ pub const Context = struct {
     /// out into a pane of its own went to the background, it didn't exit.
     moved_from: ?PaneHandle = null,
     /// The process that made this context with `create_context`, or null
-    /// when it isn't known, and for a context the server made itself (a
-    /// pane's base, a spawned shell's). What `list_contexts`' `pid` tells
-    /// a shell, so it can see which screens its own jobs opened.
+    /// for a context the server made itself (a pane's base, a spawned
+    /// shell's). What `list_contexts`' `pid` tells a shell, so it can see
+    /// which screens its own jobs opened, and what says which remote
+    /// session a context belongs to (`Dispatcher.bindContext`).
     creator: ?Creator = null,
     /// This context's top-left cell within the window, mirrored from its
     /// pane's rect by `Session.layoutPanes`.

@@ -332,6 +332,8 @@
 --         -- pdf = "zathura",
 --         -- A plain terminal program needs a screen of its own:
 --         -- log = { "less +F {sel}", terminal = true },
+--         -- A glyphwire program must open a screen too: one that only
+--         -- prints (gw-ls) can't draw over zoe, and fails.
 --     },
 --
 --     -- What a click with a modifier held does to a sidebar entry: the

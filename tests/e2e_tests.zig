@@ -2492,6 +2492,11 @@ pub fn panelShellStartsUnderATerminalJobTest(_: std.Io, alloc: std.mem.Allocator
     // program was started on.
     try testz.expectEqualStr(shell_env.get("GLYPHWIRE_TOKEN").?, &ctx.token);
     try testz.expectTrue(shell_env.get("GLYPHWIRE_LAYER") == null);
+    // What the program opens files in gets the place without the key.
+    var opened_env = try panel.openedEnv();
+    defer opened_env.deinit();
+    try testz.expectEqualStr(opened_env.get("GLYPHWIRE_CTX").?, shell_env.get("GLYPHWIRE_CTX").?);
+    try testz.expectTrue(opened_env.get("GLYPHWIRE_TOKEN") == null);
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);

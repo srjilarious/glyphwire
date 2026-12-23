@@ -27,8 +27,8 @@ pub fn editAsRoot(self: *Ui, template: []const u8, path: []const u8, land: ?Land
     if (!try sudoAuthorize(self)) return;
     var arena: std.heap.ArenaAllocator = .init(self.alloc);
     defer arena.deinit();
-    // Seated on our context, not the one we were started on.
-    var env = self.shell.childEnv() catch |err| switch (err) {
+    // Opens in the pane we are in now, but not on our screen.
+    var env = self.shell.openedEnv() catch |err| switch (err) {
         error.NoEnvironment => null,
         else => |e| return e,
     };

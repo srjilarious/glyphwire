@@ -88,8 +88,8 @@ fn start(self: *Ui, argv: []const []const u8, name: []const u8, cwd: []const u8)
     try opened.running.ensureUnusedCapacity(self.alloc, 1);
     const owned_name = try self.alloc.dupe(u8, name);
     errdefer self.alloc.free(owned_name);
-    // Seated on our context, so it opens in the pane we are in now.
-    var env = try self.shell.childEnv();
+    // Opens in the pane we are in now, but not on our screen.
+    var env = try self.shell.openedEnv();
     defer env.deinit();
     // For the shell panel only: a `zoe` run anywhere else is its own.
     _ = env.swapRemove(remote.env_var);

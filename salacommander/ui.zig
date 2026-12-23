@@ -1343,7 +1343,7 @@ pub const Ui = struct {
     /// `complaint` and `land` to put the cursor on once it exits (see
     /// `launch.Launcher.spawn`). A failure to start lands in the bar.
     pub fn runInSessionAs(self: *Ui, argv: []const []const u8, name: []const u8, complaint: ?sudo.Complaint, cwd: []const u8, land: ?Landing) !void {
-        var env = self.shell.childEnv() catch |err| switch (err) {
+        var env = self.shell.openedEnv() catch |err| switch (err) {
             error.NoEnvironment => null,
             else => |e| {
                 if (complaint) |c| c.close(self.io);

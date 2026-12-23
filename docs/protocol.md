@@ -59,8 +59,8 @@ connects.
 | Variable | Set by | Meaning |
 |---|---|---|
 | `GLYPHWIRE_SOCK` | host | Absolute path of the listening socket. **Its presence is the whole discovery protocol.** |
-| `GLYPHWIRE_CTX` | host / shell / embedding program | The context handle this process was started on. A client **SHOULD** send it, with `GLYPHWIRE_TOKEN`, as `attach_context` (or `subscribe`'s `context`) as its first message. A program that makes a context of its own and starts other programs **SHOULD** point both variables at that context for them: they then open in whichever pane it has been moved to, not the one it was started in. |
-| `GLYPHWIRE_TOKEN` | host / shell / embedding program | That context's access token (section 4.2.1): 32 lowercase hex characters. Without it a connection is attached to nothing. |
+| `GLYPHWIRE_CTX` | host / shell / embedding program | The context handle this process was started on. A client **SHOULD** send it, with `GLYPHWIRE_TOKEN`, as `attach_context` (or `subscribe`'s `context`) as its first message. A program that makes a context of its own and starts other programs **SHOULD** point this at that context for them: they then open in whichever pane it has been moved to, not the one it was started in. It leaves `GLYPHWIRE_TOKEN` out for one that is to have a screen of its own, and sets it for one that is to draw on the same context. |
+| `GLYPHWIRE_TOKEN` | host / shell / embedding program | That context's access token (section 4.2.1): 32 lowercase hex characters. Without it a connection is only placed in that context's pane, and can draw on nothing until it creates a context. |
 | `GLYPHWIRE_PANE` | host / multiplexer | The pane handle this process was seated in. Informational: a context lives in exactly one pane, so attaching to `GLYPHWIRE_CTX` already binds the pane. Only a window manager may bind by pane (`attach_pane`, `subscribe`'s `pane`). |
 | `GLYPHWIRE_LAYER` | an embedded shell | The layer this process should draw on: the surface an omitted `layer` resolves to. A client **SHOULD** send it as `attach_layer` immediately after connecting. Unset means the context's root layer. |
 | `GLYPHWIRE_TERMINAL_TTY` | shell | The terminal device (`/dev/pts/N`) of the plain terminal program the shell runs as a job, whose output it is drawing on `GLYPHWIRE_CTX`. Every descendant inherits that context. A client none of whose stdin, stdout and stderr is that terminal was not started on it, and drawing there would land on top of the job's output: it **SHOULD** instead `create_context` with `behind` (and `default_scrollback`) and draw there, pointing the `GLYPHWIRE_CTX` / `GLYPHWIRE_TOKEN` its own children get at the new context. Either way it **SHOULD** empty this variable for its children. Empty means unset. |
@@ -349,7 +349,7 @@ response's `message` and as the `code` string in a `get_errors` entry.
 | `UnknownLayer` | any `layer` handle that does not exist, **and** the root handle where a non-root one is required |
 | `LayerPermissionDenied` | `destroy_layer` from a non-owner |
 | `UnknownContext`, `RootContextImmutable`, `ContextPermissionDenied`, `NoContextSession` | context messages |
-| `ContextAccessDenied` | any context-scoped message from a connection without access to its current context (section 4.2.1), and `attach_context` / `subscribe` with a missing or wrong token |
+| `ContextAccessDenied` | any context-scoped message from a connection without access to its current context (section 4.2.1), and `attach_context` / `subscribe` with a wrong token (or, from a remote session, none and a context the session did not make) |
 | `UnknownPane`, `RootPaneImmutable` | pane messages |
 | `UnknownTree`, `TreeNotEmpty`, `RootTreeImmutable`, `SplitInOtherTree` | tree messages, and window-scope `set_root_split` / `set_overlay_pane` |
 | `NotWindowManager`, `UnknownRole` | role messages, and `report_*` from a connection without the role |
@@ -862,8 +862,14 @@ ids of local programs, nor the reverse.
 
 `attach_context` retargets the issuing connection onto an existing
 context; ownership is untouched. `token` is required unless the
-connection already has access (section 4.2.1); a missing or wrong one is
-`ContextAccessDenied` and leaves the connection where it was. This is how
+connection already has access (section 4.2.1); a wrong one is
+`ContextAccessDenied` and leaves the connection where it was. With no
+token and no access, the connection is only **placed**: `context` becomes
+its current context, so a `create_context` it sends opens in that
+context's pane, but it still has no access to it. A host **MUST** refuse
+to place a remote connection (section 6.16) on a context its own session
+did not make, with `ContextAccessDenied`. A host older than 0.29.0 refuses
+every attach without a token. This is how
 a paired input listener joins the context its drawing connection created,
 and what every client sends first from `GLYPHWIRE_CTX` /
 `GLYPHWIRE_TOKEN`.

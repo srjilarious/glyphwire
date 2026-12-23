@@ -1117,10 +1117,6 @@ pub fn attachContextNeedsTheRightTokenTest(io: std.Io, alloc: std.mem.Allocator)
     defer session.deinit();
     var d = dispatch.Dispatcher.initForConnection(&session, 7, null, null);
 
-    try testz.expectError(d.handle(alloc,
-        \\{"jsonrpc":"2.0","method":"attach_context","params":{"context":0}}
-    ), dispatch.DispatchError.ContextAccessDenied);
-
     const wrong = try attachContextMsg(alloc, @enumFromInt(0), "00000000000000000000000000000000");
     defer alloc.free(wrong);
     try testz.expectError(d.handle(alloc, wrong), dispatch.DispatchError.ContextAccessDenied);
@@ -1160,11 +1156,8 @@ pub fn createContextHandsBackATokenAnotherConnectionCanUseTest(io: std.Io, alloc
     try testz.expectEqual(made.token.len, @sizeOf(glyphwire.AccessToken));
     try testz.expectEqualStr(made.token, &session.contextToken(made.context).?);
 
-    // Its listener joins with that token, and only that one.
+    // Its listener joins with that token.
     var listener = dispatch.Dispatcher.initForConnection(&session, 2, null, null);
-    try testz.expectError(listener.handle(alloc,
-        \\{"jsonrpc":"2.0","method":"attach_context","params":{"context":1}}
-    ), dispatch.DispatchError.ContextAccessDenied);
     const join = try attachContextMsg(alloc, made.context, made.token);
     defer alloc.free(join);
     _ = try listener.handle(alloc, join);
@@ -1175,6 +1168,83 @@ pub fn createContextHandsBackATokenAnotherConnectionCanUseTest(io: std.Io, alloc
     try testz.expectError(listener.handle(alloc,
         \\{"jsonrpc":"2.0","method":"destroy_context","params":{"context":1}}
     ), dispatch.DispatchError.ContextPermissionDenied);
+}
+
+/// `attach_context` without a token: a program zoe opens belongs in zoe's
+/// pane, wherever the focus is, but may not draw on zoe's screen.
+pub fn attachingWithoutATokenOnlyPlacesTheConnectionTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    const other = try session.createPane(1, 0);
+    const msg = try std.fmt.allocPrint(alloc,
+        \\{{"jsonrpc":"2.0","method":"attach_context","params":{{"context":{d}}}}}
+    , .{other.context});
+    defer alloc.free(msg);
+
+    var d = dispatch.Dispatcher.initForConnection(&session, 7, null, null);
+    try testz.expectEqual(d.active_pane, glyphwire.root_pane_handle);
+    _ = try d.handle(alloc, msg);
+    try testz.expectFalse(d.attached());
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"write_text","params":{"text":"hi"}}
+    ), dispatch.DispatchError.ContextAccessDenied);
+    try testz.expectError(d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"get_cells","params":{}}
+    ), dispatch.DispatchError.ContextAccessDenied);
+    try testz.expectEqual(session.contextPtr(other.context).?.root.revision, 0);
+
+    // Its own screen opens there, and is its to draw on.
+    dispatch_helpers.freeResult(alloc, try d.handle(alloc,
+        \\{"jsonrpc":"2.0","id":2,"method":"create_context","params":{}}
+    ));
+    try testz.expectTrue(d.attached());
+    try testz.expectEqual(d.ctx.pane, other.pane);
+
+    // A `subscribe` places its connection the same way.
+    const sub = try std.fmt.allocPrint(alloc,
+        \\{{"jsonrpc":"2.0","id":3,"method":"subscribe","params":{{"events":["key"],"context":{d}}}}}
+    , .{other.context});
+    defer alloc.free(sub);
+    var listener = dispatch.Dispatcher.initForConnection(&session, 8, null, null);
+    dispatch_helpers.freeResult(alloc, try listener.handle(alloc, sub));
+    try testz.expectTrue(listener.subscriptions.has(.key));
+    try testz.expectFalse(listener.attached());
+}
+
+/// A remote program can be placed only by what its own session made, known
+/// process id or not.
+pub fn aRemoteConnectionIsPlacedOnlyByItsOwnSessionTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var maker = try helpers.attachedConnection(&session, 6);
+    maker.origin = .{ .remote = 3 };
+    dispatch_helpers.freeResult(alloc, try maker.handle(alloc,
+        \\{"jsonrpc":"2.0","id":1,"method":"create_context","params":{}}
+    ));
+    const msg = try std.fmt.allocPrint(alloc,
+        \\{{"jsonrpc":"2.0","method":"attach_context","params":{{"context":{d}}}}}
+    , .{maker.active_ctx});
+    defer alloc.free(msg);
+
+    var same = dispatch.Dispatcher.initForConnection(&session, 7, null, null);
+    same.origin = .{ .remote = 3 };
+    _ = try same.handle(alloc, msg);
+    try testz.expectEqual(same.active_ctx, maker.active_ctx);
+    try testz.expectFalse(same.attached());
+
+    var stranger = dispatch.Dispatcher.initForConnection(&session, 8, null, null);
+    stranger.origin = .{ .remote = 4 };
+    try testz.expectError(stranger.handle(alloc, msg), dispatch.DispatchError.ContextAccessDenied);
+    // Nor by one the host made.
+    try testz.expectError(same.handle(alloc,
+        \\{"jsonrpc":"2.0","method":"attach_context","params":{"context":0}}
+    ), dispatch.DispatchError.ContextAccessDenied);
 }
 
 pub fn subscribeWithAWrongTokenIsRefusedTest(io: std.Io, alloc: std.mem.Allocator) !void {
