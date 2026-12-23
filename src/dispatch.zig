@@ -967,6 +967,10 @@ pub const Dispatcher = struct {
     /// `Origin`). Set by `Server.servePreconnected`; an in-process caller
     /// is local.
     origin: Origin = .local,
+    /// The process on the other end of the connection, on the machine
+    /// `origin` says it runs on; null when that isn't known. Recorded on
+    /// the contexts it creates (`core.Context.creator`).
+    client_pid: ?std.posix.pid_t = null,
     /// The encoding this connection's messages arrive in and its responses
     /// go out in (see `wire.Format`). JSON until the server learns
     /// otherwise from the connection's first bytes.
@@ -1997,6 +2001,7 @@ pub const Dispatcher = struct {
             errdefer session.destroyContext(new_handle) catch {};
             if (self.conn_id) |cid| try session.addContextOwner(new_handle, cid);
             const new_ctx = session.contextPtr(new_handle).?;
+            if (self.client_pid) |pid| new_ctx.creator = .{ .pid = pid, .remote = self.remoteSession() };
             new_ctx.window_scrollbar = p.window_scrollbar;
             if (p.title) |t| try new_ctx.setTitle(t);
         }
@@ -2246,9 +2251,20 @@ pub const Dispatcher = struct {
         });
     }
 
+    /// The remote session this connection came over, or null for a local
+    /// one.
+    fn remoteSession(self: *const Dispatcher) ?u64 {
+        return switch (self.origin) {
+            .local => null,
+            .remote => |id| id,
+        };
+    }
+
     /// `list_contexts`: this connection's pane stack, top first, with
-    /// titles and which belong to shells, plus its own active context
-    /// handle. Only the connection's
+    /// titles, which belong to shells and which process made each, plus
+    /// its own active context handle. A process id is only given to a
+    /// connection from the same machine as that process: anywhere else
+    /// the number names some other process. Only the connection's
     /// own pane: a program inside a pane never learns what other panes
     /// hold (see the Panes section of api.md).
     fn handleListContexts(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
@@ -2259,7 +2275,8 @@ pub const Dispatcher = struct {
         for (entries, 0..) |*e, i| {
             const h = stack[stack.len - 1 - i];
             const ctx = session.contextPtr(h).?;
-            e.* = .{ .context = h, .title = ctx.title.items, .visible = i == 0, .shell = session.isShellContext(h), .moved_in = ctx.moved_from != null };
+            const pid: ?i32 = if (ctx.creator) |c| (if (c.remote == self.remoteSession()) c.pid else null) else null;
+            e.* = .{ .context = h, .title = ctx.title.items, .visible = i == 0, .shell = session.isShellContext(h), .pid = pid };
         }
         var moved_buf: [32]core.ContextHandle = undefined;
         return self.reply(alloc, req, protocol.ListContextsResult{

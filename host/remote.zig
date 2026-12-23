@@ -682,7 +682,7 @@ fn demuxLoop(self: *Remote) void {
         switch (hdr.kind) {
             .open => {
                 const ch = self.alloc.create(mux.Channel) catch break;
-                ch.* = .{ .id = hdr.channel, .trunk = &self.trunk, .io = io, .alloc = self.alloc };
+                ch.* = .{ .id = hdr.channel, .trunk = &self.trunk, .io = io, .alloc = self.alloc, .peer_pid = mux.parseOpenPid(payload[0..hdr.len]) };
                 self.channels_mutex.lockUncancelable(io);
                 self.channels.put(self.alloc, hdr.channel, ch) catch {
                     self.channels_mutex.unlock(io);

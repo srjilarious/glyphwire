@@ -8,6 +8,7 @@ pub const mux = @import("mux.zig");
 pub const conn_stream = @import("conn_stream.zig");
 pub const ConnStream = conn_stream.ConnStream;
 pub const net_read = @import("net_read.zig");
+pub const peerPid = @import("peercred.zig").peerPid;
 pub const readSome = net_read.readSome;
 pub const protocol = @import("protocol.zig");
 pub const rpc = @import("rpc.zig");

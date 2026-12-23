@@ -235,7 +235,11 @@ fn acceptLoop(agent: *Agent) void {
             sock.close(agent.io);
             continue;
         };
-        agent.trunk.send(.open, ch.id, "") catch return;
+        // Which process this is, for the remote shell to know its own
+        // jobs' screens by (`list_contexts`' `pid`).
+        var pid_buf: [16]u8 = undefined;
+        const pid: []const u8 = if (glyphwire.peerPid(sock)) |p| std.fmt.bufPrint(&pid_buf, "{d}", .{p}) catch "" else "";
+        agent.trunk.send(.open, ch.id, pid) catch return;
         var t = std.Thread.spawn(.{}, sockReader, .{ agent, ch }) catch {
             agent.remove(ch.id);
             continue;

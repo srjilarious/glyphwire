@@ -23,8 +23,9 @@
 //!
 //!     GW-Mux: <kind> <channel> <len>\r\n\r\n<payload>
 //!
-//! `open` / `close` / `hello` always carry `len` 0; only `data` has a
-//! payload. `hello` is sent once by the agent right after it starts, so
+//! `close` / `hello` always carry `len` 0. An `open`'s payload is the
+//! remote client's process id in decimal, or empty when the agent
+//! couldn't tell (an agent older than suite 0.80.0 never says). `hello` is sent once by the agent right after it starts, so
 //! the host can tell "agent is up and speaking mux" from "ssh printed an
 //! error to stdout".
 
@@ -55,9 +56,9 @@ pub const ProtocolError = error{
 };
 
 /// Writes one frame and flushes it. `payload` is ignored for every kind
-/// but `.data`.
+/// but `.data` and `.open`.
 pub fn writeFrame(w: *std.Io.Writer, kind: Kind, channel: u32, payload: []const u8) std.Io.Writer.Error!void {
-    const len: usize = if (kind == .data) payload.len else 0;
+    const len: usize = if (kind == .data or kind == .open) payload.len else 0;
     try w.print("GW-Mux: {s} {d} {d}\r\n\r\n", .{ @tagName(kind), channel, len });
     if (len != 0) try w.writeAll(payload);
     try w.flush();
@@ -110,6 +111,13 @@ fn parseHeaderLine(line_in: []const u8) !Header {
     return .{ .kind = kind, .channel = channel, .len = len };
 }
 
+/// An `open` frame's payload read back: the client's process id, or null
+/// for an empty one or anything that isn't one.
+pub fn parseOpenPid(payload: []const u8) ?std.posix.pid_t {
+    const pid = std.fmt.parseInt(std.posix.pid_t, payload, 10) catch return null;
+    return if (pid > 0) pid else null;
+}
+
 /// One end of the trunk: a reader, a writer, and a mutex so the several
 /// channel threads on this side can each emit `data` frames without
 /// interleaving byte-wise. The reader is single-consumer (the demux loop)
@@ -152,6 +160,9 @@ pub const Channel = struct {
     trunk: *Trunk,
     io: std.Io,
     alloc: std.mem.Allocator,
+    /// The client's process id on the remote box, as the agent gave it in
+    /// `open`. Never a process on this machine.
+    peer_pid: ?std.posix.pid_t = null,
 
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,

@@ -10,6 +10,7 @@ const codec = @import("codec.zig");
 const runtime_dir = @import("runtime_dir.zig");
 const protocol = @import("protocol.zig");
 const conn_stream = @import("conn_stream.zig");
+const peercred = @import("peercred.zig");
 const host_api = @import("host_api.zig");
 
 pub const ConnStream = conn_stream.ConnStream;
@@ -646,33 +647,28 @@ pub const Server = struct {
         try self.serveConnection(alloc, ConnStream{ .net = stream }, null, .local);
     }
 
-    /// The process on the other end of a local socket, by `SO_PEERCRED`.
-    fn peerPid(stream: ConnStream) ?std.posix.pid_t {
-        if (@import("builtin").os.tag != .linux) return null;
-        const s = switch (stream) {
-            .net => |n| n,
-            .channel => return null,
-        };
-        const linux = std.os.linux;
-        // `struct ucred` from <sys/socket.h>; this std doesn't carry it.
-        const Ucred = extern struct { pid: i32, uid: u32, gid: u32 };
-        var cred: Ucred = undefined;
-        var len: linux.socklen_t = @sizeOf(Ucred);
-        const rc = linux.getsockopt(s.socket.handle, linux.SOL.SOCKET, linux.SO.PEERCRED, @ptrCast(&cred), &len);
-        if (linux.errno(rc) != .SUCCESS or cred.pid <= 0) return null;
-        return cred.pid;
-    }
-
     fn serveConnection(self: *Server, alloc: std.mem.Allocator, stream_in: ConnStream, grant: ?core.ContextHandle, origin: dispatch.Origin) !void {
         var stream = stream_in;
         defer stream.close(self.io);
+
+        // A remote program's own process id, as its `gw-agent` read it, is
+        // only ever told to that same session's programs (`Context.Creator`).
+        // It stays out of `Connection.peer_pid`, which the host signals:
+        // the number means some unrelated process on this machine.
+        const local_pid: ?std.posix.pid_t, const client_pid: ?std.posix.pid_t = switch (stream) {
+            .net => |n| blk: {
+                const pid = peercred.peerPid(n);
+                break :blk .{ pid, pid };
+            },
+            .channel => |ch| .{ null, ch.peer_pid },
+        };
 
         var conn: Connection = .{
             .stream = stream,
             .alloc = alloc,
             .id = self.next_conn_id.fetchAdd(1, .monotonic),
             .max_queued_bytes = self.max_queued_bytes,
-            .peer_pid = peerPid(stream),
+            .peer_pid = local_pid,
         };
         // Deferred in this order so they run as: leave the registry (no
         // one can queue to it after), flush and stop the writer, close.
@@ -694,6 +690,7 @@ pub const Server = struct {
             const rs: ?*const dispatch.RemoteStarter = if (self.remote_starter) |*s| s else null;
             var d = dispatch.Dispatcher.initForConnection(&self.session, conn.id, sp, rs);
             d.origin = origin;
+            d.client_pid = client_pid;
             if (grant) |g| {
                 try self.session.addContextMember(g, conn.id);
                 d.ctx = self.session.contextPtr(g).?;

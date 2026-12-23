@@ -158,6 +158,14 @@ pub const KeyRepeat = struct {
 pub const CaretShape = enum { line, block, box, underline };
 
 pub const Context = struct {
+    /// See `creator`.
+    pub const Creator = struct {
+        pid: std.posix.pid_t,
+        /// The remote session the process runs in, or null for one on this
+        /// machine: a process id means nothing without it.
+        remote: ?u64,
+    };
+
     alloc: std.mem.Allocator,
     root: Layer,
     /// Layers created via `create_layer`, keyed by handle -- the root
@@ -342,9 +350,12 @@ pub const Context = struct {
     /// null for one that never moved. What `list_contexts`' `moved_out`
     /// tells the shells left behind there: a job whose screen was split
     /// out into a pane of its own went to the background, it didn't exit.
-    /// Set at all, it is also `list_contexts`' `moved_in`: no shell in the
-    /// pane it now lives in started it.
     moved_from: ?PaneHandle = null,
+    /// The process that made this context with `create_context`, or null
+    /// when it isn't known, and for a context the server made itself (a
+    /// pane's base, a spawned shell's). What `list_contexts`' `pid` tells
+    /// a shell, so it can see which screens its own jobs opened.
+    creator: ?Creator = null,
     /// This context's top-left cell within the window, mirrored from its
     /// pane's rect by `Session.layoutPanes`.
     ///

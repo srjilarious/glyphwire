@@ -316,15 +316,17 @@ pub const ContextEntry = struct {
     visible: bool,
     /// Whether it belongs to a shell (a pane's base context, or one the
     /// host made for a shell its context switcher spawned) rather than to
-    /// a program run from one. A shell waiting on a job never takes such a
-    /// context for that job's screen. Absent (false) from a host older
+    /// a program run from one. Absent (false) from a host older
     /// than protocol 0.9.0.
     shell: bool = false,
-    /// Whether the window manager moved it here from another pane
-    /// (`move_context` / `join_pane`), so nothing this pane's shell runs
-    /// opened it: like `shell`, never taken for a job's screen. Absent
-    /// (false) from a host older than protocol 0.28.0.
-    moved_in: bool = false,
+    /// The process that made it with `create_context`. Null for one the
+    /// host made (a pane's base, a spawned shell's), when the process
+    /// isn't known, and when it runs on another machine than the
+    /// connection asking (a remote session's program, to a local shell).
+    /// A shell takes a context for its job's screen only when this
+    /// process belongs to the job. Absent (null) from a host older than
+    /// protocol 0.29.0.
+    pid: ?i32 = null,
 };
 
 /// The `list_contexts` response body: the issuing connection's pane
@@ -345,7 +347,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.28.0";
+pub const protocol_version = "0.29.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name

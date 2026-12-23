@@ -1437,41 +1437,96 @@ pub fn embedParsesControlDirectivesTest(_: std.Io, _: std.mem.Allocator) !void {
 const jobstack = @import("shell_support").jobstack;
 const ContextEntry = glyphwire.protocol.ContextEntry;
 
+const no_lineage: []const jobproc.Pid = &.{};
+
 pub fn jobstackClaimsAProgramsScreenTest(_: std.Io, _: std.mem.Allocator) !void {
     const entries = [_]ContextEntry{
-        .{ .context = @enumFromInt(3), .title = "zoe", .visible = true },
+        .{ .context = @enumFromInt(3), .title = "zoe", .visible = true, .pid = 50 },
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = false, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}), jobstack.Reading{ .claim = @enumFromInt(3) }));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}, &.{50}), jobstack.Reading{ .claim = @enumFromInt(3) }));
     // Only the first screen: one already claimed is kept.
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(2), &.{}), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(2), &.{}, &.{50}), jobstack.Reading.none));
 }
 
-pub fn jobstackNeverClaimsAnotherShellsScreenTest(_: std.Io, _: std.mem.Allocator) !void {
-    // A sibling shell from the context switcher came up over this one,
-    // which is still waiting on a plain program (`claude`).
+/// Whatever comes up over a shell waiting on a job is only the job's
+/// screen if the job made it: not another shell, not a program moved here
+/// from another pane, and not one such a program opened here.
+pub fn jobstackNeverClaimsAnotherProgramsScreenTest(_: std.Io, _: std.mem.Allocator) !void {
     const entries = [_]ContextEntry{
-        .{ .context = @enumFromInt(4), .title = "gw-shell ~/code", .visible = true, .shell = true },
-        .{ .context = @enumFromInt(0), .title = "claude", .visible = false, .shell = true },
+        .{ .context = @enumFromInt(5), .title = "gwmd", .visible = true, .pid = 71 },
+        .{ .context = @enumFromInt(4), .title = "zoe", .visible = false, .pid = 70 },
+        .{ .context = @enumFromInt(0), .title = "gwssh", .visible = false, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}, no_lineage), jobstack.Reading.none));
 
-    // And switching back is not the job being backgrounded.
-    const back = [_]ContextEntry{
-        .{ .context = @enumFromInt(0), .title = "claude", .visible = true, .shell = true },
-        .{ .context = @enumFromInt(4), .title = "gw-shell ~/code", .visible = false, .shell = true },
-    };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&back, @enumFromInt(0), null, &.{}), jobstack.Reading.none));
+    // And coming back to the shell is not the job being backgrounded.
+    const back = [_]ContextEntry{ entries[2], entries[0], entries[1] };
+    try testz.expectTrue(std.meta.eql(jobstack.read(&back, @enumFromInt(0), null, &.{}, no_lineage), jobstack.Reading.none));
 }
 
-pub fn jobstackNeverClaimsAScreenMovedInTest(_: std.Io, _: std.mem.Allocator) !void {
-    // gwmd was moved here from another pane while this shell waits on a
-    // plain program (`make`).
+/// zoe (50) already has gwmd (51) open over it when the shell first
+/// looks: zoe's is the screen it waits on.
+pub fn jobstackClaimsTheScreenNearestTheJobTest(_: std.Io, _: std.mem.Allocator) !void {
     const entries = [_]ContextEntry{
-        .{ .context = @enumFromInt(4), .title = "gwmd", .visible = true, .moved_in = true },
-        .{ .context = @enumFromInt(0), .title = "make", .visible = false, .shell = true },
+        .{ .context = @enumFromInt(4), .title = "gwmd", .visible = true, .pid = 51 },
+        .{ .context = @enumFromInt(3), .title = "zoe", .visible = false, .pid = 50 },
+        .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = false, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}, &.{ 51, 50 }), jobstack.Reading{ .claim = @enumFromInt(3) }));
+    // A job with no screen of its own (`sh -c`, 49) still has its child's.
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), null, &.{}, &.{ 51, 50, 49 }), jobstack.Reading{ .claim = @enumFromInt(3) }));
+}
+
+// ─── jobproc ────────────────────────────────────────────────────────────
+
+const jobproc = @import("shell_support").jobproc;
+
+pub fn jobprocParsesStatTest(_: std.Io, _: std.mem.Allocator) !void {
+    const st = jobproc.parseStat("812 (a) b (c) S 700 812 650 34816 900 4194304\n").?;
+    try testz.expectEqual(st.ppid, 700);
+    try testz.expectEqual(st.session, 650);
+    try testz.expectTrue(jobproc.parseStat("812 (zoe") == null);
+    try testz.expectTrue(jobproc.parseStat("812 (zoe) S 700") == null);
+}
+
+const FakeProcs = struct {
+    rows: []const struct { pid: jobproc.Pid, ppid: jobproc.Pid, session: jobproc.Pid },
+
+    pub fn stat(self: FakeProcs, pid: jobproc.Pid) ?jobproc.Stat {
+        for (self.rows) |r| {
+            if (r.pid == pid) return .{ .ppid = r.ppid, .session = r.session };
+        }
+        return null;
+    }
+};
+
+pub fn jobprocLineageTest(_: std.Io, _: std.mem.Allocator) !void {
+    const procs: FakeProcs = .{ .rows = &.{
+        .{ .pid = 10, .ppid = 1, .session = 10 }, // the shell
+        .{ .pid = 50, .ppid = 10, .session = 50 }, // its job
+        .{ .pid = 51, .ppid = 50, .session = 50 }, // the job's child
+        .{ .pid = 52, .ppid = 51, .session = 52 }, // on a pty of its own
+        .{ .pid = 53, .ppid = 1, .session = 50 }, // its parent exited
+        .{ .pid = 60, .ppid = 10, .session = 60 }, // another job
+    } };
+    var buf: [jobproc.max_depth]jobproc.Pid = undefined;
+    try testz.expectTrue(std.mem.eql(jobproc.Pid, jobproc.lineage(procs, 50, 50, &buf), &.{50}));
+    try testz.expectTrue(std.mem.eql(jobproc.Pid, jobproc.lineage(procs, 50, 52, &buf), &.{ 52, 51, 50 }));
+    try testz.expectTrue(std.mem.eql(jobproc.Pid, jobproc.lineage(procs, 50, 53, &buf), &.{53}));
+    try testz.expectEqual(jobproc.lineage(procs, 50, 60, &buf).len, 0);
+    try testz.expectEqual(jobproc.lineage(procs, 50, 10, &buf).len, 0);
+    // Already exited: nothing to go by.
+    try testz.expectEqual(jobproc.lineage(procs, 50, 99, &buf).len, 0);
+}
+
+/// Against the real `/proc`: this process belongs to its parent.
+pub fn jobprocReadsProcTest(_: std.Io, _: std.mem.Allocator) !void {
+    const me = std.c.getpid();
+    const parent = std.c.getppid();
+    var buf: [jobproc.max_depth]jobproc.Pid = undefined;
+    try testz.expectEqual((jobproc.Proc{}).stat(me).?.ppid, parent);
+    try testz.expectTrue(std.mem.eql(jobproc.Pid, jobproc.lineage(jobproc.Proc{}, parent, me, &buf), &.{ me, parent }));
 }
 
 pub fn jobstackBackOnTopWithTheJobBehindIsBackgroundedTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -1479,7 +1534,7 @@ pub fn jobstackBackOnTopWithTheJobBehindIsBackgroundedTest(_: std.Io, _: std.mem
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = true, .shell = true },
         .{ .context = @enumFromInt(3), .title = "zoe", .visible = false },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &.{}), jobstack.Reading.backgrounded));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &.{}, no_lineage), jobstack.Reading.backgrounded));
 }
 
 pub fn jobstackBackOnTopWithTheJobGoneIsAnExitTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -1487,7 +1542,7 @@ pub fn jobstackBackOnTopWithTheJobGoneIsAnExitTest(_: std.Io, _: std.mem.Allocat
     const entries = [_]ContextEntry{
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = true, .shell = true },
     };
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &.{}), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &.{}, no_lineage), jobstack.Reading.none));
 }
 
 pub fn jobstackJobMovedToAnotherPaneIsBackgroundedTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -1497,10 +1552,10 @@ pub fn jobstackJobMovedToAnotherPaneIsBackgroundedTest(_: std.Io, _: std.mem.All
         .{ .context = @enumFromInt(0), .title = "gw-shell", .visible = true, .shell = true },
     };
     const moved = [_]glyphwire.ContextHandle{@enumFromInt(3)};
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &moved), jobstack.Reading.backgrounded));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &moved, no_lineage), jobstack.Reading.backgrounded));
     // Another context moved out is no business of this job's.
     const other = [_]glyphwire.ContextHandle{@enumFromInt(5)};
-    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &other), jobstack.Reading.none));
+    try testz.expectTrue(std.meta.eql(jobstack.read(&entries, @enumFromInt(0), @enumFromInt(3), &other, no_lineage), jobstack.Reading.none));
 }
 
 // ─── jobstop.JobStop ──────────────────────────────────────────────────

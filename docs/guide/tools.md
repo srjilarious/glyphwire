@@ -6,7 +6,7 @@ interactive output into the scrollback, the history picker behind
 Ctrl+R, an image viewer, and the remote end of an ssh session.
 
 This page covers `gw-ls` 0.12.1, `gw-grep` 0.10.1, `gw-hist` 0.9.0,
-`gw-view` 0.12.0 and `gw-agent` 0.9.0.
+`gw-view` 0.12.0 and `gw-agent` 0.10.0.
 
 ## gw-ls
 

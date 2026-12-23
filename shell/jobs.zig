@@ -12,6 +12,7 @@ const hs = @import("shell_support").handshake;
 const crashlog = @import("shell_support").crashlog;
 const keyencode = @import("shell_support").keyencode;
 const parse = @import("shell_support").parse;
+const jobproc = @import("shell_support").jobproc;
 const jobstack = @import("shell_support").jobstack;
 const jobstop = @import("shell_support").jobstop;
 const embed = @import("shell_support").embed;
@@ -587,10 +588,9 @@ pub fn noteJobStop(self: *Prompt, stop: jobstop.JobStop) void {
 /// Reads this pane's stack after a visibility change while `job` holds
 /// the foreground. Returns true when this shell's own context is back
 /// on top with the job's context still behind it -- the job has been
-/// put in the background. Otherwise
-/// remembers whatever else is on top as the job's screen the first
-/// time there is one (never another shell's), which is how `fg` later
-/// knows what to activate. The rules are `jobstack.read`'s.
+/// put in the background. Otherwise remembers the job's screen the first
+/// time one of the job's own processes has one up, which is how `fg`
+/// later knows what to activate. The rules are `jobstack.read`'s.
 ///
 /// The pane's stack rather than the event's own `context`: the event
 /// names the *focused* context, and under a multiplexer that moves
@@ -598,7 +598,14 @@ pub fn noteJobStop(self: *Prompt, stop: jobstop.JobStop) void {
 pub fn noteVisibleContext(self: *Prompt, job: *Job) bool {
     var list = self.client.listContexts() catch return false;
     defer list.deinit();
-    switch (jobstack.read(list.entries(), list.current(), job.context, list.movedOut())) {
+    const entries = list.entries();
+    // Only needed until the job's screen is known.
+    var lineage_buf: [jobproc.max_depth]jobproc.Pid = undefined;
+    const top_lineage: []const jobproc.Pid = if (job.context == null and entries.len > 0 and entries[0].pid != null)
+        jobproc.lineage(jobproc.Proc{}, job.pty.pid, entries[0].pid.?, &lineage_buf)
+    else
+        &.{};
+    switch (jobstack.read(entries, list.current(), job.context, list.movedOut(), top_lineage)) {
         .none => return false,
         .claim => |ctx| {
             job.context = ctx;

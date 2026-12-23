@@ -698,14 +698,6 @@ pub fn moveContextFollowsTheProgramsConnectionTest(io: std.Io, alloc: std.mem.Al
     var want: [64]u8 = undefined;
     try testz.expectTrue(std.mem.indexOf(u8, listed.response.?, try std.fmt.bufPrint(&want, "\"moved_out\":[{d}]", .{ctx})) != null);
 
-    // Listed in the pane it went to, it is flagged as a visitor there, and
-    // the pane's own base is not.
-    const arrived = try prog.handle(alloc,
-        \\{"jsonrpc":"2.0","id":4,"method":"list_contexts"}
-    );
-    defer if (arrived.response) |r| alloc.free(r);
-    try testz.expectEqual(std.mem.count(u8, arrived.response.?, "\"moved_in\":true"), 1);
-
     // The program's next context goes into the pane it was moved to.
     const again = try prog.handle(alloc,
         \\{"jsonrpc":"2.0","id":3,"method":"create_context","params":{"scrollback_rows":0}}
@@ -713,6 +705,47 @@ pub fn moveContextFollowsTheProgramsConnectionTest(io: std.Io, alloc: std.mem.Al
     defer if (again.response) |r| alloc.free(r);
     defer if (again.broadcast) |b| alloc.free(b.body);
     try testz.expectEqual(session.paneStack(target.pane).?.len, 3);
+}
+
+/// `list_contexts` names the process behind each context, but only to a
+/// connection from the machine that process runs on: a remote program's
+/// id would name some unrelated process here, and the reverse.
+pub fn listContextsGivesThePidToTheSameMachineOnlyTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var shell = try helpers.attachedConnection(&session, 6);
+    var remote_shell = try helpers.attachedConnection(&session, 7);
+    remote_shell.origin = .{ .remote = 3 };
+    var other_session = try helpers.attachedConnection(&session, 8);
+    other_session.origin = .{ .remote = 4 };
+    var prog = try helpers.attachedConnection(&session, 9);
+    prog.client_pid = 1234;
+    var remote_prog = try helpers.attachedConnection(&session, 10);
+    remote_prog.origin = .{ .remote = 3 };
+    remote_prog.client_pid = 77;
+
+    for ([_]*dispatch.Dispatcher{ &prog, &remote_prog }) |d| {
+        dispatch_helpers.freeResult(alloc, try d.handle(alloc,
+            \\{"jsonrpc":"2.0","id":1,"method":"create_context","params":{"scrollback_rows":0}}
+        ));
+    }
+
+    // Top first: the remote program's, the local one's, the pane's base.
+    const cases = [_]struct { d: *dispatch.Dispatcher, want: [3]?i32 }{
+        .{ .d = &shell, .want = .{ null, 1234, null } },
+        .{ .d = &remote_shell, .want = .{ 77, null, null } },
+        .{ .d = &other_session, .want = .{ null, null, null } },
+    };
+    for (cases) |c| {
+        const listed = try dispatch_helpers.listContexts(c.d, alloc);
+        defer listed.deinit();
+        const entries = listed.value.result.contexts;
+        try testz.expectEqual(entries.len, 3);
+        for (entries, c.want) |e, want| try testz.expectTrue(std.meta.eql(e.pid, want));
+    }
 }
 
 /// A pane-tree edit inside a `batch` still tells the caller to re-lay-out

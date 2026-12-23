@@ -31,15 +31,33 @@ pub fn headerRoundTripDataTest(io: std.Io, alloc: std.mem.Allocator) !void {
 
 pub fn headerRoundTripControlKindsTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
-    for ([_]mux.Kind{ .hello, .open, .close }) |kind| {
+    for ([_]mux.Kind{ .hello, .close }) |kind| {
         const bytes = try frameBytes(alloc, kind, 3, "ignored");
         defer alloc.free(bytes);
         var r = std.Io.Reader.fixed(bytes);
         const hdr = try mux.readHeader(&r);
         try testz.expectEqual(kind, hdr.kind);
         try testz.expectEqual(@as(u32, 3), hdr.channel);
-        // Control frames never carry a payload, whatever was passed in.
+        // These never carry a payload, whatever was passed in.
         try testz.expectEqual(@as(usize, 0), hdr.len);
+    }
+}
+
+/// `open` says which process the channel is, when the agent knows.
+pub fn openCarriesTheClientsPidTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    const bytes = try frameBytes(alloc, .open, 3, "4321");
+    defer alloc.free(bytes);
+    var r = std.Io.Reader.fixed(bytes);
+    const hdr = try mux.readHeader(&r);
+    try testz.expectEqual(mux.Kind.open, hdr.kind);
+    var payload: [4]u8 = undefined;
+    try testz.expectEqual(hdr.len, payload.len);
+    try r.readSliceAll(&payload);
+    try testz.expectEqual(mux.parseOpenPid(&payload).?, 4321);
+
+    for ([_][]const u8{ "", "0", "-5", "zoe", "99999999999" }) |bad| {
+        try testz.expectTrue(mux.parseOpenPid(bad) == null);
     }
 }
 

@@ -23,5 +23,6 @@ pub const openaction = @import("openaction.zig");
 pub const logicalpath = @import("logicalpath.zig");
 pub const remotecmd = @import("remotecmd.zig");
 pub const embed = @import("embed.zig");
+pub const jobproc = @import("jobproc.zig");
 pub const jobstack = @import("jobstack.zig");
 pub const jobstop = @import("jobstop.zig");

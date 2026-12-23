@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.28.0 — pre-1.0 draft.**
+**Version 0.29.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -513,6 +513,15 @@ the pane stack rather than the `context` notification's handle because
 under a multiplexer that notification names the *focused* context, which
 changes whenever focus moves to another pane.
 
+Which context is the child's screen is a matter of who made it, not of
+what is on top. `list_contexts` gives the `pid` of the process behind each
+context, and a shell **MUST NOT** take one for its child's screen unless
+that process is the child or descends from it: another job of the shell's,
+another shell, or a program moved in from another pane (or anything that
+program opens) can come up on top while the child runs. `pid` is null when
+the host doesn't know the process, or when it runs on another machine than
+the shell; such a context is not the child's.
+
 **Several shells in one pane.** The switcher can also start a new shell in
 the pane, on a fresh context the host makes and puts on top. That context
 is owned by no connection; the host destroys it when that shell's process
@@ -532,14 +541,12 @@ its connections follow the context, and what it creates afterwards lands
 in the new pane. The host switcher's `v` / `h` ask the manager for a pane
 of its own for one (`split_context_request`), and its `m` for a move to a
 pane that already exists, which the manager picks or has the user pick
-(`move_context_request`); a pane made by a split made that way holds
+(`move_context_request`); a pane made by a split holds
 nothing of its own, and gets its `pane_exit` once nothing is left above
 its base. A shell waiting on a job whose screen moved away finds it in
 `list_contexts`' `moved_out` and **SHOULD** put the job in the background
 rather than keep waiting: it can't show that program any more, and the
-program hasn't exited. In the pane it arrives in, the context is flagged
-`moved_in`, and a shell there waiting on a child **MUST NOT** take it for
-that child's screen, for the same reason as a `shell` context.
+program hasn't exited.
 
 A pane whose own program exits stays open while anything is left above
 its base context: a spawned shell, or a program's own screen. The host
@@ -771,7 +778,7 @@ Each entry gives the method, its kind, its params and its result.
 | `set_theme` | notification | `name?`, `theme?` | — |
 | `get_theme` | request | — | `{name, dark, panel_style, own, slots, roles}` |
 | `set_divider_style` | notification | `style?`, `chars?` | — |
-| `list_contexts` | request | — | `{current, contexts: [{context, title, visible, shell, moved_in}], moved_out}` |
+| `list_contexts` | request | — | `{current, contexts: [{context, title, visible, shell, pid}], moved_out}` |
 | `set_window_scrollbar` | notification | `visible` | — |
 | `set_caret_layer` | notification | `layer?` | — |
 | `set_caret_visible` | notification | `visible` | — |
@@ -847,7 +854,11 @@ current context. It never reveals other panes. `shell` is true for a
 context that belongs to a shell rather than to a program run from one: the
 pane's base context, or one the host made for a shell its context switcher
 spawned (section 4.2, *Switching between programs*). A host older than
-0.9.0 omits it; read that as false.
+0.9.0 omits it; read that as false. `pid` is the process that made the
+context with `create_context`, or null: for a context the host made, for a
+process the host doesn't know, and for one on another machine than the
+connection asking. A host **MUST NOT** give a remote connection the process
+ids of local programs, nor the reverse.
 
 `attach_context` retargets the issuing connection onto an existing
 context; ownership is untouched. `token` is required unless the
