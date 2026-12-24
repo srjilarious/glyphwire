@@ -722,7 +722,7 @@ fn runPrompt(
     if (runStartupScript(&prompt, io, alloc, environ_map)) return;
     if (typed) |line| {
         try prompt.setLine(line);
-        try prompt.submitLine();
+        try prompt.submitInput();
         if (prompt.should_exit) return;
     }
     try promptEventLoop(&prompt, io, alloc, listener);
@@ -1070,15 +1070,12 @@ fn takeKeyEvent(prompt: *Prompt, alloc: std.mem.Allocator, input_ev: glyphwire.E
         .paste => |tev| {
             defer alloc.free(tev.text);
             // Ctrl+Shift+V: insert the clipboard text into the live
-            // line without submitting (the user presses Enter). The
-            // editor is single-line, so the field's
-            // `.flatten_newlines` policy turns newline runs into
-            // single spaces on the way in -- a pasted file list then
-            // reads as space-separated arguments instead of one
-            // unusable blob. A paste while browsing follows the same
-            // `scrollback_type_exits` rule as typed text.
+            // input without submitting (the user presses Enter), so a
+            // paste never runs anything by itself. A paste while
+            // browsing follows the same `scrollback_type_exits` rule as
+            // typed text.
             if (prompt.browse_pos == null or prompt.scrollbackTypeExits()) {
-                try prompt.insertText(tev.text);
+                try prompt.insertPaste(tev.text);
             }
             return null;
         },
@@ -1158,10 +1155,11 @@ fn handlePromptKey(prompt: *Prompt, ev: glyphwire.KeyEvent) !void {
             // An open quote, a trailing `\`, or a dangling `|` / `&&`
             // isn't a command yet: start another input line the way
             // bash's `>` prompt does. Alt+Enter forces one anywhere
-            // (fish's binding), for laying out a long command by hand.
+            // (fish's binding), for typing several commands to run with
+            // one Enter.
             try prompt.insertLineBreak();
         } else {
-            try prompt.submitLine();
+            try prompt.submitInput();
         }
     } else if (ev.key == .escape) {
         // The explicit "never mind" key. The picker, if open, is
@@ -1487,9 +1485,10 @@ pub const Prompt = struct {
     /// path row and zoe's `:` line; what stays here is everything that
     /// makes it a *shell* prompt: the incremental repaint, history
     /// recall, completion. `.shell_newlines` because a multi-line paste
-    /// at a prompt should become space-separated arguments rather than
-    /// lose its line breaks silently -- except where a quote or a `\` is
-    /// open, where the newline is part of the command and is kept.
+    /// in the middle of a command should become space-separated arguments
+    /// rather than lose its line breaks silently -- except where a quote
+    /// or a `\` is open, where the newline is part of the command and is
+    /// kept. A paste of whole commands keeps them all (`insertPaste`).
     line: lineedit.LineEdit = .{ .controls = .shell_newlines },
     /// Set by `submitLine` when the typed line was `exit` -- the caller
     /// (`runPrompt`'s key loop) checks this after every submitted line and
@@ -1759,6 +1758,11 @@ pub const Prompt = struct {
     last_status: u8 = 0,
     last_dur_ms: u64 = 0,
     have_status: bool = false,
+    /// A command of the line being run was ended by Ctrl-C. Cleared by
+    /// `submitInput` before each command it runs, which is why this isn't
+    /// just `last_status`: a builtin like `cd` records no status and
+    /// would leave an older 130 standing.
+    interrupted: bool = false,
 
     /// Machine hostname for `{host}`, resolved once by `resolveHostname`
     /// into `host_buf` (so the slice stays valid for the session). Empty
@@ -2610,6 +2614,37 @@ pub const Prompt = struct {
         }
     }
 
+    /// Enter: runs the input, one command after another when it holds
+    /// several (a pasted block, or lines started with Alt+Enter). Each
+    /// goes through `submitLine` on its own, so it gets a prompt, a status
+    /// and a history entry exactly as if it had been typed there, and a
+    /// failing one doesn't stop the next. Ctrl-C on one, or `exit`, drops
+    /// the rest. Comment lines among them are skipped.
+    pub fn submitInput(self: *Prompt) !void {
+        if (std.mem.indexOfScalar(u8, self.line.text(), '\n') == null) return self.submitLine();
+
+        // A copy: every `setLine` below replaces the buffer.
+        const alloc = self.client.alloc;
+        const input = try alloc.dupe(u8, self.line.text());
+        defer alloc.free(input);
+
+        var ran = false;
+        var commands: wordsplit.CommandIterator = .{ .text = input };
+        while (commands.next()) |cmd| {
+            if (wordsplit.isComment(cmd)) continue;
+            self.interrupted = false;
+            try self.setLine(cmd);
+            try self.submitLine();
+            ran = true;
+            if (self.should_exit or self.interrupted) return;
+        }
+        // Nothing but blank lines and comments: a plain empty Enter.
+        if (!ran) {
+            try self.setLine("");
+            try self.submitLine();
+        }
+    }
+
     /// Re-echoes the whole command line unbounded from `line_start` (the
     /// input box normally shows only a horizontally-scrolled window of it)
     /// so scrollback keeps the full command, then drops to the row below
@@ -3249,6 +3284,22 @@ pub const Prompt = struct {
     pub fn insertText(self: *Prompt, text: []const u8) !void {
         if (!try self.line.insert(self.client.alloc, text)) return;
         try self.afterEdit(); // -> renderInputLine repaints the box
+    }
+
+    /// Clipboard text. Several lines pasted where a command starts are
+    /// commands, and keep their line breaks for `submitInput` to run one
+    /// by one. Pasted into a command already begun (`rm ` and a copied
+    /// column of file names) they are its arguments, and `insertText`'s
+    /// policy joins them with spaces. So does a paste of just one command,
+    /// whose only loose line break is the one a whole-line copy ends in.
+    pub fn insertPaste(self: *Prompt, text: []const u8) !void {
+        const typed = wordsplit.currentCommand(self.line.text()[0..self.line.caret]);
+        var commands: wordsplit.CommandIterator = .{ .text = text };
+        const several = commands.next() != null and commands.next() != null;
+        if (typed.len > 0 or !several) return self.insertText(text);
+
+        if (!try self.line.insertLines(self.client.alloc, text)) return;
+        try self.afterEdit();
     }
 
     /// Enter on an unfinished command (or Alt+Enter): a real `\n` at the

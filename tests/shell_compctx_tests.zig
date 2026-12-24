@@ -38,6 +38,20 @@ pub fn scanCommandPositionTest(_: std.Io, alloc: std.mem.Allocator) !void {
     }
 }
 
+pub fn scanStartsAtTheCaretsCommandTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var a = try scanPlain(alloc, "# don't\ncd src\nma");
+    defer a.deinit(alloc);
+    try testz.expectTrue(a.commandPosition());
+    try testz.expectEqualStr("ma", a.word);
+    try testz.expectEqual(@as(usize, 15), a.cmd_start);
+
+    // A continued line is still the same command.
+    var b = try scanPlain(alloc, "ls\ntar \\\n  -x");
+    defer b.deinit(alloc);
+    try testz.expectEqual(@as(usize, 1), b.words.len);
+    try testz.expectEqualStr("tar", b.words[0]);
+}
+
 pub fn scanArgumentWordsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var a = try scanPlain(alloc, "ls | tar -x -f ");
     defer a.deinit(alloc);

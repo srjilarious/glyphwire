@@ -11,9 +11,9 @@ const std = @import("std");
 ///   * whitespace -- space, tab, newline (`\n`) or carriage return
 ///     (`\r`) -- as a token separator; a run of it counts once, and
 ///     leading/trailing whitespace is ignored. A newline is no different
-///     from a space here, so a multi-line paste (a copied file list, say)
-///     splits into one argument per line rather than one unusable giant
-///     argument;
+///     from a space here: it is a level up, in `CommandIterator`, that a
+///     line break ends a command, and the prompt cuts its input there
+///     before any of it reaches the splitter;
 ///   * single quotes  `'...'`  -- everything between them is literal,
 ///     backslash and `$` included; an embedded `'` cannot be escaped
 ///     (same as every POSIX shell);
@@ -352,12 +352,66 @@ pub fn splitArgsWith(alloc: std.mem.Allocator, line: []const u8, exp: Expansion)
 /// trailing backslash waiting for the byte it escapes.
 pub const OpenState = enum { none, single, double, backslash };
 
-/// Scans `text` with the splitter's quoting rules and reports what is
-/// still open at its end. The prompt's paste policy keeps a pasted
-/// newline that lands in an open state (inside a quote, or right after a
-/// `\`) and flattens the rest; `needsContinuation` builds on it.
+/// Scans the last command of `text` (`currentCommand`) with the
+/// splitter's quoting rules and reports what is still open at its end.
+/// The prompt's paste policy keeps a pasted newline that lands in an open
+/// state (inside a quote, or right after a `\`) and flattens the rest;
+/// `needsContinuation` builds on it.
 pub fn openStateAt(text: []const u8) OpenState {
-    return scanOpen(text).state;
+    const cmd = currentCommand(text);
+    if (isComment(cmd)) return .none;
+    return scanOpen(cmd, .to_end).state;
+}
+
+/// True when `command` is a whole-line `#` comment: nothing to run, and
+/// an apostrophe in it opens no quote.
+pub fn isComment(command: []const u8) bool {
+    const i = skipBlanks(command, 0);
+    return i < command.len and command[i] == '#';
+}
+
+/// Cuts prompt input that spans several lines into the commands it holds,
+/// in order: the pieces that would each have been run by an Enter of
+/// their own had the text been typed a line at a time. A line break ends
+/// a command unless a quote is open, a `\` precedes it, or the command
+/// ends in a dangling `|`, `||` or `&&` -- the same rule Enter follows
+/// (`needsContinuation`). Blank lines yield nothing; a `#` comment line
+/// is yielded like a command, for the caller to skip (`isComment`).
+pub const CommandIterator = struct {
+    text: []const u8,
+    pos: usize = 0,
+
+    /// The next command as a slice of `text`, without the blanks before
+    /// it or the line break after it.
+    pub fn next(self: *CommandIterator) ?[]const u8 {
+        const start = skipBlanks(self.text, self.pos);
+        if (start >= self.text.len) {
+            self.pos = start;
+            return null;
+        }
+        const rest = self.text[start..];
+        const len = if (rest[0] == '#')
+            std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len
+        else
+            scanOpen(rest, .to_line_end).end;
+        self.pos = start + len;
+        return rest[0..len];
+    }
+};
+
+/// The command `text` ends in, still being written: the tail of `text`
+/// from the start of its last command, or empty when `text` is blank or a
+/// line break has already ended that command. With the text before the
+/// caret, this is the part of the caret's command already typed.
+pub fn currentCommand(text: []const u8) []const u8 {
+    var it: CommandIterator = .{ .text = text };
+    var last: []const u8 = text[text.len..];
+    while (it.next()) |cmd| {
+        // Only the last command can run to the very end; one that stopped
+        // short was ended by its line break.
+        last = if (it.pos == text.len) cmd else text[text.len..];
+    }
+    return last;
 }
 
 const OpenScan = struct {
@@ -367,10 +421,22 @@ const OpenScan = struct {
     /// `||` or `&&`.
     last: ?u8 = null,
     prev: ?u8 = null,
+    /// Where the scan stopped: `text.len`, or the line break that ended
+    /// the command.
+    end: usize,
+
+    /// The last thing seen is a `|`, `||` or `&&` missing its right side.
+    fn danglingOperator(self: OpenScan) bool {
+        const last = self.last orelse return false;
+        if (last == '|') return true;
+        return last == '&' and self.prev == '&';
+    }
 };
 
-fn scanOpen(text: []const u8) OpenScan {
-    var s: OpenScan = .{ .state = .none };
+/// `.to_line_end` stops at the first line break that ends the command;
+/// `.to_end` reads all of `text` as one.
+fn scanOpen(text: []const u8, extent: enum { to_end, to_line_end }) OpenScan {
+    var s: OpenScan = .{ .state = .none, .end = text.len };
     var i: usize = 0;
     while (i < text.len) : (i += 1) {
         const c = text[i];
@@ -401,6 +467,12 @@ fn scanOpen(text: []const u8) OpenScan {
                     s.prev = s.last;
                     s.last = 0;
                 },
+                // Never the `\n` of a line continuation: the arm above
+                // stepped over that one.
+                '\n' => if (extent == .to_line_end and !s.danglingOperator()) {
+                    s.end = i;
+                    return s;
+                },
                 else => if (!isBlank(c)) {
                     s.prev = s.last;
                     s.last = c;
@@ -424,13 +496,13 @@ fn scanOpen(text: []const u8) OpenScan {
 /// instead of running it, the way bash shows its `>` prompt: a quote is
 /// still open, the text ends in a backslash (an explicit continuation),
 /// or the last thing typed is an unquoted `|`, `||` or `&&` that still
-/// needs its right-hand side.
+/// needs its right-hand side. Only the last command of `text` counts; the
+/// ones above it were ended by their line breaks.
 pub fn needsContinuation(text: []const u8) bool {
-    const s = scanOpen(text);
-    if (s.state != .none) return true;
-    const last = s.last orelse return false;
-    if (last == '|') return true;
-    return last == '&' and s.prev == '&';
+    const cmd = currentCommand(text);
+    if (isComment(cmd)) return false;
+    const s = scanOpen(cmd, .to_end);
+    return s.state != .none or s.danglingOperator();
 }
 
 pub fn freeArgs(alloc: std.mem.Allocator, args: []const Arg) void {

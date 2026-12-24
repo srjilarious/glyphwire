@@ -663,6 +663,7 @@ pub fn finishForegroundJob(self: *Prompt, job: *Job) void {
     const elapsed_ms = job.started.untilNow(self.client.io).raw.toMilliseconds();
     self.last_dur_ms = if (elapsed_ms > 0) @intCast(elapsed_ms) else 0;
     self.last_status = job.pty.exit_code;
+    if (self.last_status == parse.interrupted_status) self.interrupted = true;
     self.have_status = true;
 
     self.freeJob(job);

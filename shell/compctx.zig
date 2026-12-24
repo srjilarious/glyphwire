@@ -23,7 +23,8 @@ pub const Context = struct {
     /// match, the way bash and fish do.
     open_quote: u8,
     /// Byte offset where the command holding the word starts: the line's
-    /// start, or just past the last `|`, `;`, `&&` or `||`. What fish is
+    /// start, or just past the last `|`, `;`, `&&`, `||` or line break
+    /// that ended a command. What fish is
     /// handed as context.
     cmd_start: usize,
     /// The command's words before the one under the caret, unquoted and
@@ -57,10 +58,11 @@ pub fn scan(alloc: std.mem.Allocator, before: []const u8, exp: wordsplit.Expansi
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(alloc);
 
-    var cmd_start: usize = 0;
+    // On a prompt holding several commands, only the caret's own counts.
+    var cmd_start: usize = before.len - wordsplit.currentCommand(before).len;
     var after_redirect = false;
 
-    var i = wordsplit.skipBlanks(before, 0);
+    var i = wordsplit.skipBlanks(before, cmd_start);
     while (i < before.len) {
         const c = before[i];
         if (wordsplit.isOperatorByte(c)) {

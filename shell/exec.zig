@@ -76,6 +76,10 @@ pub fn dispatchLineText(self: *Prompt, text: []const u8) !void {
     const alloc = self.client.alloc;
     const trimmed = std.mem.trimStart(u8, text, " \t");
 
+    // A comment line runs nothing, but stays in the scrollback and in
+    // history like in bash: a way to keep a command for later.
+    if (wordsplit.isComment(trimmed)) return;
+
     if (std.mem.startsWith(u8, trimmed, "alias") and
         (trimmed.len == "alias".len or trimmed["alias".len] == ' ' or trimmed["alias".len] == '\t'))
     {
@@ -216,6 +220,7 @@ pub fn runContinuation(self: *Prompt, segments: []const parse.Segment, status: u
         .finished => |s| {
             const elapsed_ms = started.untilNow(self.client.io).raw.toMilliseconds();
             self.last_status = s;
+            if (s == parse.interrupted_status) self.interrupted = true;
             self.last_dur_ms = if (elapsed_ms > 0) @intCast(elapsed_ms) else 0;
             self.have_status = true;
             return s;

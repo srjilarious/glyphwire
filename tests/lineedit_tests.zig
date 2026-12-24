@@ -209,6 +209,18 @@ pub fn shellNewlinesKeepsOnlyOpenNewlinesTest(_: std.Io, alloc: std.mem.Allocato
     try testz.expectEqualStr("src docs build.zig", f.text());
 }
 
+pub fn insertLinesKeepsEveryLineBreakTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var e: LineEdit = .{ .controls = .shell_newlines };
+    defer e.deinit(alloc);
+    _ = try e.insert(alloc, "xy");
+    _ = e.left();
+    // Blank lines and the last break included; other controls dropped.
+    try testz.expectTrue(try e.insertLines(alloc, "ls\r\n\r\ncd\x07 ..\n"));
+    try testz.expectEqualStr("xls\n\ncd ..\ny", e.text());
+    try testz.expectEqual(e.text().len - 1, e.caret);
+    try testz.expectFalse(try e.insertLines(alloc, ""));
+}
+
 pub fn insertLineBreakIgnoresThePolicyTest(_: std.Io, alloc: std.mem.Allocator) !void {
     var e: LineEdit = .{ .controls = .shell_newlines };
     defer e.deinit(alloc);

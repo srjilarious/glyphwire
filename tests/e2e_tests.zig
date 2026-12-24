@@ -266,6 +266,132 @@ pub fn shellPromptEchoesTypedInputTest(_: std.Io, alloc: std.mem.Allocator) !voi
     try testz.expectEqualStr("z", snapshot.cellAt(3, text_col + 2).grapheme); // "e" was backspaced away, "z" took its place
 }
 
+/// Pastes a block of commands at the real shell's prompt: it shows as
+/// several input lines and runs nothing until Enter, which then runs each
+/// command at a prompt of its own, skipping the comment. A paste into a
+/// command already begun joins with spaces instead.
+pub fn shellPasteRunsEachLineTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var ctx = try glyphwire.Context.init(alloc, 80, 24, 0);
+    defer ctx.deinit();
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-paste-e2e-test-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    // One accept loop, not a fixed count of joined workers -- see
+    // shellPromptEchoesTypedInputTest for why the count is a hang footgun.
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
+
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    const shell_path = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/gw-shell", .{cwd_buf[0..cwd_len]});
+    defer alloc.free(shell_path);
+
+    var shell_env = std.process.Environ.Map.init(alloc);
+    defer shell_env.deinit();
+    try helpers.putSessionEnv(&shell_env, socket_path);
+    try sandboxShellConfig(&shell_env, alloc);
+    try shell_env.put("PATH", if (std.c.getenv("PATH")) |p| std.mem.sliceTo(p, 0) else "/usr/bin:/bin");
+
+    // From `/`, so the prompt is short enough for the text to fit.
+    var shell_child = try spawnChecked(io, .{
+        .argv = &.{shell_path},
+        .environ_map = &shell_env,
+        .cwd = .{ .path = "/" },
+    });
+    defer shell_child.kill(io);
+
+    var reporter = try helpers.connectReporter(io, alloc, socket_path);
+    defer reporter.deinit();
+
+    // The prompt is "/ > ", so input starts at column 4.
+    try waitForCell(&reporter, 0, 2, ">");
+    try srv.broadcastPaste(alloc, "echo one\n# don't\necho two\n");
+
+    // Drawn as four input lines, the last one empty; nothing has run.
+    try waitForCell(&reporter, 3, 0, ">");
+    {
+        var snapshot = try reporter.getCells(.{});
+        defer snapshot.deinit();
+        try testz.expectEqualStr("e", snapshot.cellAt(0, 4).grapheme);
+        try testz.expectEqualStr("#", snapshot.cellAt(1, 2).grapheme);
+        try testz.expectEqualStr("w", snapshot.cellAt(2, 8).grapheme);
+    }
+
+    try reporter.reportKey(.enter, true);
+    try reporter.reportKey(.enter, false);
+
+    // Each command below its own prompt, a blank row between them.
+    try waitForCell(&reporter, 6, 2, ">");
+    {
+        var snapshot = try reporter.getCells(.{});
+        defer snapshot.deinit();
+        try testz.expectEqualStr("o", snapshot.cellAt(1, 0).grapheme);
+        try testz.expectEqualStr("e", snapshot.cellAt(3, 4).grapheme);
+        try testz.expectEqualStr("t", snapshot.cellAt(4, 0).grapheme);
+    }
+
+    // Mid-command, the pasted lines are arguments.
+    try reporter.reportText("echo ");
+    try waitForCell(&reporter, 6, 4, "e");
+    try srv.broadcastPaste(alloc, "a\nb\n");
+    try waitForCell(&reporter, 6, 11, "b");
+    try reporter.reportKey(.enter, true);
+    try reporter.reportKey(.enter, false);
+    try waitForCell(&reporter, 7, 2, "b");
+
+    // Ctrl-C drops the commands after the one it ends: the prompt after
+    // `sleep` is the last, and stays empty.
+    try waitForCell(&reporter, 9, 2, ">");
+    try srv.broadcastPaste(alloc, "sleep 30\necho no");
+    try waitForCell(&reporter, 10, 2, "e");
+    try reporter.reportKey(.enter, true);
+    try reporter.reportKey(.enter, false);
+    // The block's second line is gone once the first command is running.
+    try waitForCursorCol(&reporter, 0);
+    std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
+    try reporter.reportKey(.left_control, true);
+    try reporter.reportKey(.c, true);
+    try reporter.reportKey(.c, false);
+    try reporter.reportKey(.left_control, false);
+    try waitForCursorCol(&reporter, 4);
+    std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
+    const idle = try reporter.getCursor(.{});
+    try testz.expectEqual(@as(usize, 4), idle.col);
+    {
+        var snapshot = try reporter.getCells(.{});
+        defer snapshot.deinit();
+        try testz.expectTrue(!std.mem.eql(u8, snapshot.cellAt(idle.row -| 1, 0).grapheme, "n"));
+        try testz.expectTrue(!std.mem.eql(u8, snapshot.cellAt(idle.row -| 2, 0).grapheme, "n"));
+    }
+
+    // A block taller than the grid scrolls to its caret, and all of it
+    // runs.
+    var block: std.ArrayList(u8) = .empty;
+    defer block.deinit(alloc);
+    for (0..30) |n| try block.print(alloc, "echo {d}\n", .{n + 100});
+    try srv.broadcastPaste(alloc, block.items);
+    try waitForCell(&reporter, 22, 9, "9"); // "> echo 129"
+    try waitForCell(&reporter, 23, 0, ">");
+    {
+        var snapshot = try reporter.getCells(.{});
+        defer snapshot.deinit();
+        try testz.expectEqualStr("1", snapshot.cellAt(22, 7).grapheme);
+        try testz.expectEqualStr("2", snapshot.cellAt(22, 8).grapheme);
+    }
+    try reporter.reportKey(.enter, true);
+    try reporter.reportKey(.enter, false);
+    try waitForCell(&reporter, 21, 2, "9"); // the last output, "129"
+    try waitForCell(&reporter, 23, 2, ">");
+}
+
 /// Drives the real glyphwire-shell binary with a `shell.conf.lua` that
 /// configures a powerline `left_segments` prompt, and checks the
 /// segment's text lands *on* its coloured background strip -- the

@@ -67,8 +67,9 @@ pub const ControlPolicy = enum {
     /// splitter has something open -- inside a quote, or straight after
     /// a `\` -- is kept as a real `\n` (one per line break, `\r\n`
     /// included). A pasted `curl -X POST \` block or a quoted JSON body
-    /// arrives intact; a pasted column of paths still flattens into
-    /// arguments.
+    /// arrives intact; a column of paths pasted into a command still
+    /// flattens into arguments. A paste of several commands goes through
+    /// `insertLines` instead.
     shell_newlines,
 };
 
@@ -244,6 +245,21 @@ pub const LineEdit = struct {
             } else {
                 i += 1; // Any other control: dropped under both policies.
             }
+        }
+        return self.buf.items.len != before;
+    }
+
+    /// `insert` for a paste of several commands: every line break is kept,
+    /// one `\n` each (`\r\n` included), whatever `controls` says. The
+    /// other control characters are dropped as `insert` drops them.
+    pub fn insertLines(self: *LineEdit, alloc: std.mem.Allocator, s: []const u8) !bool {
+        const before = self.buf.items.len;
+        var lines = std.mem.splitScalar(u8, s, '\n');
+        var first = true;
+        while (lines.next()) |line| {
+            if (!first) try self.insertLineBreak(alloc);
+            first = false;
+            _ = try self.insert(alloc, std.mem.trimEnd(u8, line, "\r"));
         }
         return self.buf.items.len != before;
     }

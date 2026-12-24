@@ -10,6 +10,7 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const wordsplit = @import("applib").wordsplit;
 const envassign = @import("shell_support").envassign;
+const parse = @import("shell_support").parse;
 const homepath = @import("applib").homepath;
 const zjump = @import("applib").zjump;
 const logicalpath = @import("shell_support").logicalpath;
@@ -146,6 +147,7 @@ pub fn runScriptBuiltin(self: *Prompt, argv: []const []const u8) bool {
     if (!eng.hasCommand(argv[0])) return false;
     const code = eng.runCommand(argv[0], argv[1..]);
     self.last_status = code;
+    if (code == parse.interrupted_status) self.interrupted = true;
     self.last_dur_ms = 0;
     self.have_status = true;
     return true;

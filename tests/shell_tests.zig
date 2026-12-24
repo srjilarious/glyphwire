@@ -219,6 +219,38 @@ pub fn needsContinuationTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectFalse(wordsplit.needsContinuation("ls \\|"));
     try testz.expectFalse(wordsplit.needsContinuation("sleep 1 &"));
     try testz.expectFalse(wordsplit.needsContinuation("echo 'it'\\''s'"));
+    // Only the last command counts, and a comment's apostrophe is text.
+    try testz.expectFalse(wordsplit.needsContinuation("# don't\nls"));
+    try testz.expectFalse(wordsplit.needsContinuation("ls\n# don't"));
+    try testz.expectTrue(wordsplit.needsContinuation("ls\necho 'a"));
+}
+
+fn expectCommands(text: []const u8, expected: []const []const u8) !void {
+    var it: wordsplit.CommandIterator = .{ .text = text };
+    for (expected) |want| try testz.expectEqualStr(want, it.next() orelse return error.TooFewCommands);
+    try testz.expectTrue(it.next() == null);
+    try testz.expectTrue(it.next() == null);
+}
+
+pub fn commandIteratorTest(_: std.Io, _: std.mem.Allocator) !void {
+    try expectCommands("", &.{});
+    try expectCommands(" \n\n", &.{});
+    try expectCommands("ls -l", &.{"ls -l"});
+    try expectCommands("cd src\n\n  ls\n", &.{ "cd src", "ls" });
+    // What Enter would have continued stays one command.
+    try expectCommands("curl \\\n  -d '{\n\n}' url\nls", &.{ "curl \\\n  -d '{\n\n}' url", "ls" });
+    try expectCommands("ps |\n  wc -l\nmake &&\n\n./run\npwd", &.{ "ps |\n  wc -l", "make &&\n\n./run", "pwd" });
+    try expectCommands("echo '|'\nls", &.{ "echo '|'", "ls" });
+    try expectCommands("# don't |\nls", &.{ "# don't |", "ls" });
+}
+
+pub fn currentCommandTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqualStr("", wordsplit.currentCommand(""));
+    try testz.expectEqualStr("rm ", wordsplit.currentCommand("rm "));
+    try testz.expectEqualStr("", wordsplit.currentCommand("ls\n"));
+    try testz.expectEqualStr("", wordsplit.currentCommand("ls\n  "));
+    try testz.expectEqualStr("rm ", wordsplit.currentCommand("ls\nrm "));
+    try testz.expectEqualStr("rm \\\n", wordsplit.currentCommand("ls\nrm \\\n"));
 }
 
 // ─── wordsplit.quoteArg ───────────────────────────────────────────────

@@ -189,9 +189,11 @@
 -- A command can span several lines. Enter on an unclosed quote, a
 -- trailing `\`, or a dangling `|` / `&&` / `||` starts another input
 -- line (Alt+Enter forces one); Up / Down move between the lines before
--- they reach history. Pasting a multi-line `curl ... \` block or a
--- quoted JSON body keeps its line breaks; other pasted newlines (a
--- column of file names) become spaces.
+-- they reach history. Any other line break ends a command, so a pasted
+-- block (or lines started with Alt+Enter) is several: Enter runs them in
+-- order, each at its own prompt, skipping `#` lines; Ctrl-C drops the
+-- rest. Lines pasted into a command already begun (`rm ` and a column of
+-- file names) are joined with spaces as its arguments.
 --
 -- A builtin receives its arguments as `...` and as the `arg` table
 -- (`arg[0]` is the command name); a numeric `return` is its exit status.

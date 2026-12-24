@@ -8,7 +8,7 @@ like `gw-ls` and `gw-grep` draw tables and outlines into its scrollback
 that stay interactive after they exit. It is configured, and scripted, in
 Lua.
 
-This page covers `gw-shell` 0.23.2.
+This page covers `gw-shell` 0.24.0.
 
 ![gw-shell with the example powerline prompt, a gw-ls listing, git output and a failed command](../images/shell.png)
 
@@ -28,6 +28,14 @@ Commands work the way they do in bash:
   trailing `\`, or a dangling `|`, `&&` or `||` starts another line, and
   Alt+Enter forces one. A pasted multi-line `curl ... \` keeps its line
   breaks.
+- The prompt can hold several commands, one per line: paste a block of
+  them, or start each line with Alt+Enter. Nothing runs until you press
+  Enter; then each command runs in order at a prompt of its own, with its
+  own history entry, as if you had typed them one by one. Lines starting
+  with `#` are skipped. A command that fails doesn't stop the ones after
+  it; Ctrl+C does.
+- Lines pasted into a command you have already begun become its
+  arguments instead: type `rm `, then paste a column of file names.
 
 Builtins: `cd`, `exit`, `alias`, `unalias`, `export`, `unset`, `zj`,
 `jobs`, `fg`, `clear` (or `cls`), `reload` and `gwssh`, plus any you
@@ -54,7 +62,7 @@ how a [gmux layout](gmux.md#starting-layouts) pane runs its `run`.
 | Tab | Complete; see below |
 | Right / End | Take the dim history suggestion whole |
 | Ctrl+Right | Take its next word |
-| Alt+Enter | Start another line of the same command |
+| Alt+Enter | Start another line: a new command, unless the one above is unfinished |
 | Ctrl+Up | Browse the scrollback with a cursor (below) |
 | Ctrl+L | Clear the screen, keeping the scrollback and what is typed |
 | Ctrl+Alt+L | Clear the screen and the scrollback, like `clear` |

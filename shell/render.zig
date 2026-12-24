@@ -766,10 +766,21 @@ pub fn inputRowCount(self: *Prompt) usize {
     return std.mem.count(u8, self.line.text(), "\n") + 1;
 }
 
-/// The grid row of the input's last logical line -- where the completion
+/// The first logical line on screen. 0 unless the input is taller than
+/// the grid (a long pasted block): then as far down as it takes to show
+/// the caret's line on the last row, on the rows from `line_start_row`.
+fn inputTopLine(self: *Prompt) usize {
+    if (self.grid_rows == 0) return 0;
+    const room = @max(self.grid_rows -| self.line_start_row, 1);
+    const caret_line = lineedit.lineIndexAt(self.line.text(), self.line.caret);
+    return (caret_line + 1) -| room;
+}
+
+/// The grid row of the input's last visible line -- where the completion
 /// picker hangs below, and what a resize or submit must clear through.
 pub fn inputBottomRow(self: *Prompt) usize {
-    return self.line_start_row + self.inputRowCount() - 1;
+    const row = self.line_start_row + self.inputRowCount() - 1;
+    return if (self.grid_rows > 0) @min(row, self.grid_rows - 1) else row;
 }
 
 /// The screen cell the caret is drawn in: its logical line's row, and
@@ -777,7 +788,7 @@ pub fn inputBottomRow(self: *Prompt) usize {
 /// `continuation_prefix` on the rest) plus `caretCol`. Clamped to the
 /// last grid row, like every other input-row position.
 pub fn caretCell(self: *Prompt) glyphwire.Cursor {
-    const idx = lineedit.lineIndexAt(self.line.text(), self.line.caret);
+    const idx = lineedit.lineIndexAt(self.line.text(), self.line.caret) - inputTopLine(self);
     const row = self.line_start_row + idx;
     const left = if (idx == 0) self.line_start_col else continuation_prefix.len;
     return .{
@@ -843,9 +854,11 @@ pub fn appendInputLine(self: *Prompt, b: *glyphwire.Client.Batch) !void {
     }
 
     const caret_line = lineedit.lineIndexAt(buf, self.line.caret);
+    const top_line = inputTopLine(self);
     var row_start: usize = 0;
-    var idx: usize = 0;
-    while (idx < rows) : (idx += 1) {
+    for (0..top_line) |_| row_start = lineedit.lineEndFrom(buf, row_start) + 1;
+    var idx: usize = 0; // screen rows, from `line_start_row`
+    while (top_line + idx < rows) : (idx += 1) {
         const row_end = lineedit.lineEndFrom(buf, row_start);
         const screen_row = self.line_start_row + idx;
         if (self.grid_rows > 0 and screen_row >= self.grid_rows) break;
@@ -856,16 +869,16 @@ pub fn appendInputLine(self: *Prompt, b: *glyphwire.Client.Batch) !void {
             try b.setCursor(screen_row, 0, .{});
             try b.writeText(continuation_prefix, .{ .fg = autocomplete_hint_color });
         }
-        try appendInputRow(self, b, buf, row_start, row_end, screen_row, left, right, idx == caret_line, idx == rows - 1);
+        try appendInputRow(self, b, buf, row_start, row_end, screen_row, left, right, top_line + idx == caret_line, top_line + idx == rows - 1);
         row_start = row_end + 1;
     }
 
     // Rows a longer buffer used and this one doesn't (a joined line,
     // a recalled shorter entry).
-    if (self.input_rows_drawn > rows) {
-        try b.clear(.{ .row = self.line_start_row + rows, .rows = self.input_rows_drawn - rows });
+    if (self.input_rows_drawn > idx) {
+        try b.clear(.{ .row = self.line_start_row + idx, .rows = self.input_rows_drawn - idx });
     }
-    self.input_rows_drawn = rows;
+    self.input_rows_drawn = idx;
 
     const caret = self.caretCell();
     try b.setCursor(caret.row, @min(caret.col, self.grid_cols -| 1), .{});
