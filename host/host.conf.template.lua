@@ -137,6 +137,14 @@
 --     -- `theme` keeps it. Same chord syntax as above; false turns it off.
 --     theme_switcher_key = "super+f10",
 --
+--     ---- Command palette ----------------------------------------------
+--
+--     -- The chord that opens the host's command palette: type to search
+--     -- the window's own commands (turn pane dimming off for a while,
+--     -- change theme, switch context, fullscreen, font size), Enter runs
+--     -- one. Same chord syntax as above; false turns it off.
+--     command_palette_key = "super+shift+p",
+--
 --     ---- Fullscreen ---------------------------------------------------
 --
 --     -- The chord that toggles the window between fullscreen and
@@ -242,6 +250,8 @@
 --     -- every pane, the focused one too, while the window doesn't have
 --     -- the keyboard. Both false turns dimming off. Only the pane
 --     -- content fades: dividers and the focus highlight stay as they are.
+--     -- "Toggle Pane Dimming" in the command palette turns it off and
+--     -- back on for the session.
 --     pane_dim_inactive = true,
 --     pane_dim_unfocused_window = true,
 --     pane_dim_percent = 20,

@@ -14,7 +14,8 @@
 //!
 //! Both switches are on by default: the other panes are dimmed all the
 //! time, and the focused one too once the window loses focus. Both off,
-//! or a percent of 0, is no dimming at all.
+//! or a percent of 0, is no dimming at all. The host's command palette
+//! turns it off and on again for the session (`toggled`).
 //!
 //! The renderer draws the target colour over the pane's rect at
 //! `percent` opacity, after everything the pane's context drew. That is
@@ -44,7 +45,29 @@ pub const Config = struct {
     percent: f32 = percent_default,
     /// `pane_dim_toward`: the pane's theme background, or black.
     toward: Toward = .background,
+
+    /// Whether anything is ever dimmed.
+    pub fn dims(self: Config) bool {
+        return self.percent > 0 and (self.inactive or self.unfocused_window);
+    }
 };
+
+/// The command palette's "Toggle Pane Dimming": `current` with dimming
+/// off if it was on, else back to what `host.conf.lua` set
+/// (`configured`). When that is itself no dimming there is nothing to go
+/// back to, and the inactive panes dim, by the default percent if the
+/// config's is 0.
+pub fn toggled(current: Config, configured: Config) Config {
+    var next = configured;
+    if (current.dims()) {
+        next.inactive = false;
+        next.unfocused_window = false;
+    } else if (!configured.dims()) {
+        next.inactive = true;
+        if (next.percent <= 0) next.percent = percent_default;
+    }
+    return next;
+}
 
 pub const percent_default: f32 = 20;
 pub const percent_min: f32 = 0;

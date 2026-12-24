@@ -603,6 +603,7 @@ pub fn main(init: std.process.Init) !void {
     app.switcher.chord = host_cfg.context_switcher;
     app.window_close = host_cfg.window_close;
     app.theme_switcher.chord = host_cfg.theme_switcher;
+    app.command_palette.chord = host_cfg.command_palette;
     app.fullscreen_chord = host_cfg.fullscreen_key;
     app.renderer.pane_divider = host_cfg.pane_divider;
     app.renderer.pane_divider_line = host_cfg.pane_divider_line;
@@ -610,6 +611,7 @@ pub fn main(init: std.process.Init) !void {
     app.renderer.drop_target_opacity = host_cfg.drop_target_opacity;
     app.pane_focus.cfg = host_cfg.pane_focus;
     app.renderer.pane_dim = host_cfg.pane_dim;
+    app.renderer.pane_dim_configured = host_cfg.pane_dim;
     app.scroll.wheel = host_cfg.wheel;
     try app.theme_switcher.setThemes(arena, shared_themes.customs);
 

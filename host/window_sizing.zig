@@ -130,15 +130,25 @@ pub const WindowSizing = struct {
         const kb = &eng.inputs.keyboard;
         if (!kb.ctrl()) return;
 
-        const target: f32 = if (kb.pressed(.minus) or kb.pressed(.kp_subtract))
-            @max(config.min_font_size, self.font_size - config.font_size_step)
-        else if (kb.pressed(.equal) or kb.pressed(.kp_add))
-            @min(config.max_font_size, self.font_size + config.font_size_step)
-        else if (kb.pressed(.zero) or kb.pressed(.kp_0))
-            self.initial_font_size
-        else
-            return;
+        if (kb.pressed(.minus) or kb.pressed(.kp_subtract)) {
+            self.zoom(eng, .out);
+        } else if (kb.pressed(.equal) or kb.pressed(.kp_add)) {
+            self.zoom(eng, .in);
+        } else if (kb.pressed(.zero) or kb.pressed(.kp_0)) {
+            self.zoom(eng, .reset);
+        }
+    }
 
+    pub const Zoom = enum { in, out, reset };
+
+    /// One font step, or back to the startup size: the zoom keys' and the
+    /// command palette's.
+    pub fn zoom(self: *WindowSizing, eng: *Engine, step: Zoom) void {
+        const target: f32 = switch (step) {
+            .out => @max(config.min_font_size, self.font_size - config.font_size_step),
+            .in => @min(config.max_font_size, self.font_size + config.font_size_step),
+            .reset => self.initial_font_size,
+        };
         if (target == self.font_size) return;
         self.applyFontSize(eng, target);
     }

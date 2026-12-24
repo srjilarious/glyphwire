@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.39.1.
+This page covers `glyphwire` 0.40.0.
 
 ![gw-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -69,6 +69,25 @@ down the list, and Super+Shift+Tab moves up.
 Switching away from a program leaves it running. The shell's `jobs` and
 `fg` builtins see those programs too, so a program you switched away from
 can be brought back from the prompt.
+
+## The command palette
+
+**Super+Shift+P** opens the window's command palette, over whatever
+program is in front. Type to search, Enter runs the selected command, and
+Escape or the chord again closes. Recently run commands come first.
+
+| Command | What it does |
+|---|---|
+| Toggle Pane Dimming | Turns [pane dimming](#hostconflua) off for now, and back on as configured. With dimming off in `host.conf.lua`, it dims the panes you aren't typing in |
+| Change Theme | Opens the [theme switcher](#themes) (Super+F10) |
+| Switch Context | Opens the context switcher (Super+Tab) |
+| Toggle Fullscreen | The same as Super+F11 |
+| Increase, Decrease and Reset Font Size | The same as Ctrl+=, Ctrl+- and Ctrl+0 |
+| Toggle Profiler HUD, Toggle Forced Redraw | Listed only with `profile = true` |
+
+Nothing it changes is written to a config file. zoe, salacommander and
+gmux have palettes of their own for their own commands; this one is the
+window's. `command_palette_key` moves it.
 
 ## Themes
 
@@ -214,6 +233,9 @@ config = {
     context_switcher_key = "super+tab",
     theme_switcher_key = "super+f10",
 
+    -- The window's command palette; false turns it off.
+    command_palette_key = "super+shift+p",
+
     -- Fullscreen toggle, and whether to start fullscreen.
     fullscreen_key = "super+f11",
     fullscreen = false,
@@ -238,13 +260,14 @@ Every option, grouped:
 | `cursor_shape`, `cursor_blink`, `cursor_blink_ms` | `"underline"`, `true`, `530` | The caret: `"line"`, `"block"`, `"box"` or `"underline"` |
 | `key_repeat_delay_ms`, `key_repeat_interval_ms` | `500`, `40` | Held-key repeat; programs like zoe ask for their own while focused |
 | `context_switcher_key`, `theme_switcher_key` | `"super+tab"`, `"super+f10"` | The switchers' chords; `false` turns one off |
+| `command_palette_key` | `"super+shift+p"` | Opens [the command palette](#the-command-palette); `false` turns it off |
 | `fullscreen_key` | `"super+f11"` | Toggles the window between fullscreen and windowed; `false` turns it off |
 | `fullscreen` | `false` | Open the window fullscreen |
 | `pane_divider_style`, `pane_divider_chars` | `"line"` | How lines between panes are drawn. `"line"` draws thin pixel lines (pane bands only; bands inside programs use `"single"`); `"single"`, `"heavy"`, `"double"`, `"block"` or your own glyphs draw box-drawing characters instead |
 | `pane_divider_line_px` | `2` | Thickness of `"line"` dividers in pixels (1 to 8) |
 | `pane_focus_highlight`, `pane_focus_color`, `pane_focus_pulse_color`, `pane_focus_pulse_seconds` | `"pulse"`, `#006600`, `#228822`, `2` | The focused pane's highlight on its dividers: `"none"`, `"solid"` or `"pulse"`. The colours come from the theme's `pane_focus` and `pane_focus_pulse` roles, a green pair in every built-in theme |
 | `pane_focus_glow`, `pane_focus_glow_px`, `pane_focus_glow_alpha` | `"inward"`, `9`, `0.55` | A soft glow in the highlight colour along the focused pane's divider sides: starting against the line and fading `"outward"` (away from the pane) or `"inward"` (over the pane's edge), with its reach in pixels (1 to 128) and its opacity against the line (0.05 to 1) |
-| `pane_dim_inactive`, `pane_dim_unfocused_window`, `pane_dim_percent`, `pane_dim_toward` | `true`, `true`, `20`, `"background"` | Fade panes toward their theme's background (or `"black"`) by this percent (0 to 90): every pane but the focused one, and/or every pane while the window doesn't have the keyboard. Both `false` (or `0`) turns dimming off |
+| `pane_dim_inactive`, `pane_dim_unfocused_window`, `pane_dim_percent`, `pane_dim_toward` | `true`, `true`, `20`, `"background"` | Fade panes toward their theme's background (or `"black"`) by this percent (0 to 90): every pane but the focused one, and/or every pane while the window doesn't have the keyboard. Both `false` (or `0`) turns dimming off. The command palette's Toggle Pane Dimming switches it for the session |
 | `drop_target_opacity` | `0.25` | How strongly a drag's drop target is washed |
 | `grid_cols`, `grid_rows` | `120`, `50` | Starting size in cells |
 | `scrollback_rows` | `2000` | The shell's scrollback depth |
@@ -266,8 +289,9 @@ replaces it.
 ## Not there yet
 
 - Some desktops grab Super chords for themselves. If Super+Tab,
-  Super+F10 or Super+F11 never arrives, move them with
-  `context_switcher_key`, `theme_switcher_key` and `fullscreen_key`.
+  Super+F10, Super+Shift+P or Super+F11 never arrives, move them with
+  `context_switcher_key`, `theme_switcher_key`, `command_palette_key` and
+  `fullscreen_key`.
 - Release binaries need glibc 2.39 or newer and working OpenGL.
 - On the protocol side, server-driven animation, action maps, capability
   negotiation and wheel and gamepad streams are planned but not built.

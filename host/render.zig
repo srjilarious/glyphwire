@@ -519,9 +519,12 @@ pub const Renderer = struct {
     /// seen at all.
     drop_target_opacity: f32 = 0.25,
     /// When and how far a pane is faded toward its theme's background
-    /// (`host.conf.lua`'s `pane_dim_*`, `host/pane_dim.zig`). Set by
-    /// `main`.
+    /// (`host/pane_dim.zig`): `pane_dim_configured`, until the command
+    /// palette toggles it. Set by `main`.
     pane_dim: pane_dim.Config = .{},
+    /// `host.conf.lua`'s `pane_dim_*`, which toggling dimming back on
+    /// returns to. Set by `main`.
+    pane_dim_configured: pane_dim.Config = .{},
     /// The glyph for every pane-divider cell, worked out once per pane
     /// layout (`divider_cells_gen`) rather than every frame: the junction
     /// rule looks at each cell's neighbours.
@@ -2110,6 +2113,13 @@ pub const Renderer = struct {
         }
 
         overlays.drawProfilerHud(self, eng);
+    }
+
+    /// Turns dimming off, or back on, in every window for the rest of the
+    /// session (`pane_dim.toggled`).
+    pub fn togglePaneDimming(self: *Renderer) void {
+        self.pane_dim = pane_dim.toggled(self.pane_dim, self.pane_dim_configured);
+        self.app.invalidate();
     }
 
     /// Fades one pane toward its context's theme background, or black

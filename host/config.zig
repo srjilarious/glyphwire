@@ -188,8 +188,8 @@ pub const ProfileConfig = struct {
 
 /// A host-owned key chord: one key plus the modifiers that must be held
 /// with it, exactly (an extra modifier held is a different chord). What
-/// `host.conf.lua`'s `context_switcher_key`, `theme_switcher_key` and
-/// `fullscreen_key` parse into.
+/// `host.conf.lua`'s `context_switcher_key`, `theme_switcher_key`,
+/// `command_palette_key` and `fullscreen_key` parse into.
 pub const Chord = struct {
     key: host_eng.input.Key,
     ctrl: bool = false,
@@ -218,6 +218,10 @@ pub const context_switcher_default: Chord = .{ .key = .tab, .super = true };
 /// Super+F10, the theme switcher's: Super keeps it clear of every
 /// program's keys, as with the context switcher's.
 pub const theme_switcher_default: Chord = .{ .key = .F10, .super = true };
+
+/// Super+Shift+P, the host's command palette: the Ctrl+Shift+P programs
+/// open theirs on, with Super for the window's own.
+pub const command_palette_default: Chord = .{ .key = .p, .super = true, .shift = true };
 
 /// Super+F11, fullscreen's. Not plain F11 as in browsers: the host takes
 /// its chord before any program sees it, and a TUI inside the shell may
@@ -281,6 +285,10 @@ pub const HostConfig = struct {
     /// (`host/theme_switcher.zig`), or null for `theme_switcher_key =
     /// false`.
     theme_switcher: ?Chord = theme_switcher_default,
+    /// The chord that opens the host's command palette
+    /// (`host/command_palette.zig`), or null for `command_palette_key =
+    /// false`.
+    command_palette: ?Chord = command_palette_default,
     /// The chord that toggles the window between fullscreen and windowed
     /// (`App.handleFullscreenKey`), or null for `fullscreen_key = false`.
     fullscreen_key: ?Chord = fullscreen_default,

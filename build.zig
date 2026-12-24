@@ -62,11 +62,11 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.39.1",
+        .version = "0.40.0",
         .root = "host/main.zig",
-        // `theme.lua` (themeconf) is the window's theme; `listcursor` and
-        // `keybind` come in on their own rather than through `applib`.
-        .imports = &.{ "glyphwire", "host_eng", "themeconf", "luaconf", "listcursor", "keybind" },
+        // `theme.lua` (themeconf) is the window's theme; `applib` is the
+        // command palette's model and line editor.
+        .imports = &.{ "glyphwire", "host_eng", "applib", "themeconf", "luaconf", "listcursor", "keybind" },
         .shipped = true,
         .step = "glyphwire",
         .description = "Run the SDL3-windowed glyphwire host (spawns gw-shell)",
@@ -405,6 +405,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("host/support.zig"),
     });
     host_support_mod.addImport("glyphwire", glyphwire_mod);
+    host_support_mod.addImport("applib", applib_mod);
     host_support_mod.addImport("listcursor", listcursor_mod);
     host_support_mod.addImport("keybind", keybind_mod);
 

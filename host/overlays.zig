@@ -140,8 +140,8 @@ pub fn drawLayerDividers(self: *Renderer, eng: *Engine, ctx_handle: glyphwire.Co
 }
 
 /// Paints whichever modal list dialog is open (`host/modal_list.zig`:
-/// the context switcher or the theme switcher), centred on the pane
-/// it was opened from. Looks like zoe's file finder: the window
+/// a switcher, the command palette or a question), centred on the pane
+/// it was opened from, or on that pane's window. Looks like zoe's file finder: the window
 /// theme's `panel_style` nine-patch one cell out round the content,
 /// standing off the screen on `Shadow.dialog`, a title bar in the
 /// finder header colours, and the selected row in the list cursor's.
@@ -152,7 +152,7 @@ pub fn drawLayerDividers(self: *Renderer, eng: *Engine, ctx_handle: glyphwire.Co
 /// order: textured quads (shadow, then frame), then flat fills (title
 /// bar, selection), then text.
 pub fn drawListDialog(self: *Renderer, eng: *Engine) void {
-    const view = self.app.close_prompt.view() orelse self.app.remote_confirm.view() orelse self.app.switcher.view() orelse self.app.theme_switcher.view() orelse return;
+    const view = self.app.close_prompt.view() orelse self.app.remote_confirm.view() orelse self.app.switcher.view() orelse self.app.theme_switcher.view() orelse self.app.command_palette.view() orelse return;
 
     const server = self.app.server;
     const session_lock = server.lockSession();
@@ -162,7 +162,10 @@ pub fn drawListDialog(self: *Renderer, eng: *Engine) void {
     // A dialog is centred on a pane, so it shows in that pane's window
     // and no other.
     if (pane.tree != self.app.view.tree) return;
-    const area: modal_list.Rect = .{ .row = pane.rect.row, .col = pane.rect.col, .rows = pane.rect.rows, .cols = pane.rect.cols };
+    const area: modal_list.Rect = if (view.whole_window)
+        .{ .rows = geometry.grid_rows, .cols = geometry.grid_cols }
+    else
+        .{ .row = pane.rect.row, .col = pane.rect.col, .rows = pane.rect.rows, .cols = pane.rect.cols };
     const lay = modal_list.layout(area, view) orelse return;
 
     // The window theme's, not the pane program's: the dialog is the
@@ -192,18 +195,35 @@ pub fn drawListDialog(self: *Renderer, eng: *Engine) void {
     const c = lay.content;
     const inner = c.cols -| 2;
     fillCells(eng, .{ .row = c.row, .col = c.col, .rows = 1, .cols = c.cols }, header_bg);
-    _ = drawCellText(eng, view.title, c.col + 1, c.row, inner, header_fg);
+    if (view.query) |q| {
+        const prompt = modal_list.Query.prompt;
+        const prompt_cols = drawCellText(eng, prompt, c.col + 1, c.row, inner, header_fg);
+        const line = q.visible(inner - prompt_cols);
+        _ = drawCellText(eng, line.text, c.col + 1 + prompt_cols, c.row, inner - prompt_cols, header_fg);
+        const cell = geometry.cellRectPx(.{ .row = c.row, .col = c.col + 1 + prompt_cols + line.caret_col, .rows = 1, .cols = 1 });
+        eng.renderer.drawFilledRect(host_eng.RectF{ .l = cell.x, .t = cell.y, .r = cell.x + cursor_width, .b = cell.y + cell.h }, header_fg);
+    } else {
+        _ = drawCellText(eng, view.title, c.col + 1, c.row, inner, header_fg);
+    }
 
-    for (view.rows[lay.first .. lay.first + lay.visible], lay.first..) |row, i| {
+    const label_cols = view.labelCols();
+    const last = @min(lay.first + lay.visible, view.rows.len);
+    for (view.rows[lay.first..last], lay.first..) |row, i| {
         const r = c.row + 1 + (i - lay.first);
         const selected = i == view.selected;
         if (selected) fillCells(eng, .{ .row = r, .col = c.col, .rows = 1, .cols = c.cols }, sel_bg);
-        if (modal_list.label(i)) |key| {
+        if (view.labelled) if (modal_list.label(i)) |key| {
             _ = drawCellText(eng, &.{key}, c.col + 1, r, inner, if (selected) sel_fg else dim_fg);
+        };
+        // The chord gives way first when the dialog is too narrow.
+        const chord_cols = glyphwire.stringWidth(row.chord);
+        const text_need = label_cols + glyphwire.stringWidth(row.text) + glyphwire.stringWidth(row.tag);
+        if (chord_cols > 0 and text_need + 1 + chord_cols <= inner) {
+            _ = drawCellText(eng, row.chord, c.col + 1 + inner - chord_cols, r, chord_cols, if (selected) sel_fg else dim_fg);
         }
-        const text_cols = inner -| modal_list.label_cols;
-        const used = drawCellText(eng, row.text, c.col + 1 + modal_list.label_cols, r, text_cols, if (selected) sel_fg else text_fg);
-        _ = drawCellText(eng, row.tag, c.col + 1 + modal_list.label_cols + used, r, text_cols -| used, if (selected) sel_fg else dim_fg);
+        const text_cols = inner -| label_cols;
+        const used = drawCellText(eng, row.text, c.col + 1 + label_cols, r, text_cols, if (selected) sel_fg else text_fg);
+        _ = drawCellText(eng, row.tag, c.col + 1 + label_cols + used, r, text_cols -| used, if (selected) sel_fg else dim_fg);
     }
     _ = drawCellText(eng, view.foot, c.col + 1, c.row + c.rows - 1, inner, dim_fg);
 }

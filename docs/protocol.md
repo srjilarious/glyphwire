@@ -759,8 +759,8 @@ The host also owns a **theme switcher** (Super+F10 by default,
 `theme.lua` theme. It changes the window theme for the session —
 previewed as the selection moves, put back on Escape, never written to
 `theme.lua` — and sends a `theme` notification (section 7.2) to every
-connection whose context follows it. It and the context switcher are
-drawn by the host in the window theme's `panel_style` frame.
+connection whose context follows it. It, the context switcher and the
+host's command palette (Super+Shift+P, `command_palette_key`) are drawn by the host in the window theme's `panel_style` frame.
 
 ## 5. Reading the catalog
 

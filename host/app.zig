@@ -25,6 +25,7 @@ const profiler_mod = @import("profiler.zig");
 const switcher_mod = @import("switcher.zig");
 const context_kill = @import("context_kill.zig");
 const theme_switcher_mod = @import("theme_switcher.zig");
+const command_palette_mod = @import("command_palette.zig");
 const remote_confirm_mod = @import("remote_confirm.zig");
 const window_title_mod = @import("window_title.zig");
 const windows_mod = @import("windows.zig");
@@ -223,6 +224,8 @@ pub const App = struct {
     /// Super+F10's theme switcher. Chord and theme list set by `main`
     /// after `init`.
     theme_switcher: theme_switcher_mod.ThemeSwitcher,
+    /// Super+Shift+P's command palette. Chord set by `main` after `init`.
+    command_palette: command_palette_mod.CommandPalette,
     /// Asks the user whether a remote session may open `ssh` from this
     /// machine. Its queue is set by `main` after `init`.
     remote_confirm: remote_confirm_mod.RemoteConfirm,
@@ -295,6 +298,7 @@ pub const App = struct {
             .close_prompt = .{ .app = undefined },
             .switcher = .{ .app = undefined },
             .theme_switcher = .{ .app = undefined },
+            .command_palette = .{ .app = undefined },
             .remote_confirm = .{ .app = undefined },
             .closing = .{ .app = undefined },
             .window_sizing = .{
@@ -333,6 +337,7 @@ pub const App = struct {
         app.panes = &main_view.panes;
         app.switcher.app = app;
         app.theme_switcher.app = app;
+        app.command_palette.app = app;
         app.remote_confirm.app = app;
         app.closing.app = app;
         app.window_sizing.app = app;
@@ -356,6 +361,7 @@ pub const App = struct {
     pub fn deinit(self: *App) void {
         self.drag_out.deinit();
         self.closing.deinit();
+        self.command_palette.deinit();
         windows_mod.deinitViews(self);
         self.renderer.deinit();
         self.alloc.destroy(self);
@@ -465,14 +471,14 @@ pub const App = struct {
         // (the minimum grid no longer fit) is there anything left for the
         // *next* frame's syncWindowSize to reconcile.
         self.window_sizing.handleFontZoom(eng);
-        // The context and theme switchers' chords and, while one is open,
+        // The switchers' and command palette's chords and, while one is open,
         // every key press: first, so nothing below -- selection shortcuts
         // included -- acts on a key meant for a dialog. `reportKeyEvents`
         // and `reportTextInput` ask `modalConsumed` whether to hold
         // presses back.
         const switcher_took = self.handleModalKeys(eng);
         // Not while a dialog has the keyboard: its chord is just another
-        // key the dialog ignores, the same as the other switcher's.
+        // key the dialog ignores, the same as the other dialogs'.
         if (!switcher_took) self.handleFullscreenKey(eng);
         // Ctrl+Shift+C / +V / +Space and, in keyboard selection mode, the
         // arrow/Home/End/Escape/Enter motions. Runs before
@@ -660,7 +666,7 @@ pub const App = struct {
     }
 
     /// Runs the host's modal dialogs for this frame. The open one, if
-    /// any, has every key -- the other's chord included, so they never
+    /// any, has every key -- the others' chords included, so they never
     /// stack. Otherwise each looks for its own chord. Returns whether
     /// this frame's presses were a dialog's.
     ///
@@ -668,26 +674,20 @@ pub const App = struct {
     /// opens on its own, not on a chord, and waits for an answer whatever
     /// else is up.
     fn handleModalKeys(self: *App, eng: *Engine) bool {
-        if (self.close_prompt.handleKeys(eng)) {
-            self.remote_confirm.consumed = false;
-            self.switcher.consumed = false;
-            self.theme_switcher.consumed = false;
-            return true;
-        }
-        if (self.remote_confirm.handleKeys(eng)) {
-            self.switcher.consumed = false;
-            self.theme_switcher.consumed = false;
-            return true;
-        }
-        if (self.theme_switcher.open) {
-            self.switcher.consumed = false;
-            return self.theme_switcher.handleKeys(eng);
-        }
-        if (self.switcher.handleKeys(eng)) {
-            self.theme_switcher.consumed = false;
-            return true;
-        }
-        return self.theme_switcher.handleKeys(eng);
+        // Each sets its own as it runs; one that isn't asked this frame
+        // took nothing.
+        self.remote_confirm.consumed = false;
+        self.switcher.consumed = false;
+        self.theme_switcher.consumed = false;
+        self.command_palette.consumed = false;
+
+        if (self.close_prompt.handleKeys(eng)) return true;
+        if (self.remote_confirm.handleKeys(eng)) return true;
+        if (self.command_palette.isOpen()) return self.command_palette.handleKeys(eng);
+        if (self.theme_switcher.open) return self.theme_switcher.handleKeys(eng);
+        if (self.switcher.handleKeys(eng)) return true;
+        if (self.theme_switcher.handleKeys(eng)) return true;
+        return self.command_palette.handleKeys(eng);
     }
 
     /// Toggles the OS window between fullscreen and windowed on
@@ -699,18 +699,23 @@ pub const App = struct {
         const kb = &eng.inputs.keyboard;
         if (!kb.pressed(chord.key)) return;
         if (!chord.matches(kb.ctrl(), kb.alt(), kb.shift(), kb.super())) return;
+        self.toggleFullscreen(eng);
+    }
+
+    /// The fullscreen chord's action, and the command palette's.
+    pub fn toggleFullscreen(_: *App, eng: *Engine) void {
         eng.window.setFullscreen(!eng.window.isFullscreen());
     }
 
     /// Whether a modal dialog took this frame's key presses (see
     /// `Switcher.consumed`).
     pub fn modalConsumed(self: *const App) bool {
-        return self.close_prompt.consumed or self.remote_confirm.consumed or self.switcher.consumed or self.theme_switcher.consumed;
+        return self.close_prompt.consumed or self.remote_confirm.consumed or self.switcher.consumed or self.theme_switcher.consumed or self.command_palette.consumed;
     }
 
     /// Whether a modal dialog is open.
     pub fn modalOpen(self: *const App) bool {
-        return self.close_prompt.open() or self.remote_confirm.open() or self.switcher.open or self.theme_switcher.open;
+        return self.close_prompt.open() or self.remote_confirm.open() or self.switcher.open or self.theme_switcher.open or self.command_palette.isOpen();
     }
 
     /// Mirrors the OS window's keyboard focus onto the caret and puts

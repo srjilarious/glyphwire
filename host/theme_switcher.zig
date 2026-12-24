@@ -25,9 +25,9 @@ const theme = glyphwire.theme;
 /// still decides the theme the next session starts with.
 ///
 /// Host-side for the same reasons as the context switcher (`switcher.zig`),
-/// whose keys and look it shares (`modal_list`). The two are never open
-/// together: while one is, it has every key press, the other's chord
-/// included.
+/// whose keys and look it shares (`modal_list`). No two of the host's
+/// dialogs are open together: while one is, it has every key press, the
+/// others' chords included.
 pub const ThemeSwitcher = struct {
     app: *App,
     /// Null disables the switcher entirely.
@@ -96,7 +96,8 @@ pub const ThemeSwitcher = struct {
         return true;
     }
 
-    fn openOn(self: *ThemeSwitcher) void {
+    /// Opens the dialog: the chord's, and the command palette's.
+    pub fn openOn(self: *ThemeSwitcher) void {
         if (self.names.len == 0) return;
         const server = self.app.server;
         {

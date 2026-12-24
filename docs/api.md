@@ -188,6 +188,11 @@ selection moves, Escape puts the old one back, nothing written to
 context switcher (Super+Tab) are host-drawn `modal_list` dialogs in the
 window theme's `panel_style` nine-patch with `Shadow.dialog`.
 
+So is the **command palette** (Super+Shift+P, `command_palette_key`;
+`host/command_palette.zig`), which runs the host's own commands
+(`host/commands.zig`: pane dimming, theme, context switcher, fullscreen,
+font size). Host-only: nothing on the wire lists or adds to them.
+
 The **context switcher** (`host/switcher.zig`) lists the focused pane's
 stack, then a pinned `+ new shell` row (or `n`): `App.spawnShell` makes a
 context in that pane (`Server.createShellContext`, owned by no connection,

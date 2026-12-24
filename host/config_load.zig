@@ -130,6 +130,7 @@ const Apply = struct {
 
         readChordField(lua, arena, "context_switcher_key", &cfg.context_switcher);
         readChordField(lua, arena, "theme_switcher_key", &cfg.theme_switcher);
+        readChordField(lua, arena, "command_palette_key", &cfg.command_palette);
         readChordField(lua, arena, "fullscreen_key", &cfg.fullscreen_key);
         if (conf.boolean(lua, "fullscreen")) |v| cfg.start_fullscreen = v;
         if (conf.boolean(lua, "remote_clipboard_read")) |v| cfg.remote_clipboard_read = v;
@@ -309,7 +310,7 @@ fn readDividerChars(lua: *Lua, arena: std.mem.Allocator, out: *dividers.Style) v
 }
 
 /// A chord key (`context_switcher_key`, `theme_switcher_key`,
-/// `fullscreen_key`): a string names the chord, `false` turns it off,
+/// `command_palette_key`, `fullscreen_key`): a string names the chord, `false` turns it off,
 /// and anything else keeps `out` as it was.
 fn readChordField(lua: *Lua, arena: std.mem.Allocator, comptime name: [:0]const u8, out: *?config.Chord) void {
     switch (lua.getField(-1, name)) {

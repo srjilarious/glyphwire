@@ -146,7 +146,8 @@ pub const Switcher = struct {
         return self.len + 1;
     }
 
-    fn openOn(self: *Switcher) void {
+    /// Opens the list: the chord's, and the command palette's.
+    pub fn openOn(self: *Switcher) void {
         self.pane = self.app.server.session.focusedPaneHandle();
         if (!self.snapshot()) return;
         self.open = true;

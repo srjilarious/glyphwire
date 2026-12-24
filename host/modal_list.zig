@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What glyphwire-host's modal list dialogs share: the context switcher
-//! (`switcher.zig`) and the theme switcher (`theme_switcher.zig`). Each
-//! hands the renderer a `View` while it is open, and `overlays.drawListDialog`
+//! (`switcher.zig`), the theme switcher (`theme_switcher.zig`), the
+//! command palette (`command_palette.zig`) and the questions. Each hands the renderer a `View` while it is open, and `overlays.drawListDialog`
 //! draws it the same way: a title bar, one row per entry with the
 //! selected one highlighted, a key hint footer, all inside the window
 //! theme's `panel_style` nine-patch with the dialog drop shadow -- the
@@ -12,7 +12,8 @@
 //! The keys are shared too (`readAction`): Up/Down (k/j, Tab/Shift+Tab,
 //! or the opening chord again) move, and keep moving while held; Enter
 //! picks, a row's label (`labels`: 1..9, then letters) picks that row,
-//! Escape closes.
+//! Escape closes. The command palette is the exception: its letters are
+//! typed into a query (`View.query`), so it has no labels.
 //!
 //! Pure apart from `readAction`'s duck-typed keyboard, so the geometry
 //! and the theme list are covered by `tests/host_tests.zig`.
@@ -20,6 +21,7 @@
 const std = @import("std");
 const glyphwire = @import("glyphwire");
 const listcursor = @import("listcursor");
+const lineedit = @import("applib").lineedit;
 
 const theme = glyphwire.theme;
 
@@ -27,6 +29,33 @@ pub const Row = struct {
     text: []const u8,
     /// Dim text after `text`: "(current)".
     tag: []const u8 = "",
+    /// Dim text at the row's right end: the key that does the same.
+    chord: []const u8 = "",
+};
+
+/// A line being typed, in the title bar.
+pub const Query = struct {
+    text: []const u8,
+    /// Byte offset of the caret in `text`.
+    caret: usize,
+
+    pub const prompt = "> ";
+
+    /// The part of the line that fits, and the caret's column in it.
+    pub const Visible = struct { text: []const u8, caret_col: usize };
+
+    /// `text` cut to `cols` columns, scrolled just far enough that the
+    /// caret is on one of them.
+    pub fn visible(self: Query, cols: usize) Visible {
+        var start: usize = 0;
+        while (start < self.caret and glyphwire.stringWidth(self.text[start..self.caret]) >= cols) {
+            start = lineedit.nextBoundary(self.text, start);
+        }
+        return .{
+            .text = self.text[start..lineedit.offsetAtCol(self.text, start, cols)],
+            .caret_col = glyphwire.stringWidth(self.text[start..self.caret]),
+        };
+    }
 };
 
 /// One frame's worth of an open dialog. Every slice is borrowed from the
@@ -34,10 +63,26 @@ pub const Row = struct {
 pub const View = struct {
     /// The pane the dialog is centred on.
     pane: glyphwire.PaneHandle,
+    /// Centred on `pane`'s window instead of the pane itself.
+    whole_window: bool = false,
     title: []const u8,
+    /// Shown in the title bar in place of `title`.
+    query: ?Query = null,
     foot: []const u8,
     rows: []const Row,
-    selected: usize,
+    /// Null when no row can be picked (a "nothing matches" note).
+    selected: ?usize,
+    /// Whether rows show the keys that pick them (`labels`).
+    labelled: bool = true,
+    /// The content is at least this big, so a list that shrinks as its
+    /// query is typed doesn't move the dialog.
+    min_cols: usize = 0,
+    min_rows: usize = 0,
+
+    /// Columns before a row's text.
+    pub fn labelCols(self: View) usize {
+        return if (self.labelled) label_cols else 0;
+    }
 };
 
 /// A block of window cells.
@@ -54,8 +99,9 @@ pub const Layout = struct {
     /// The title bar is its first row and the footer its last; the
     /// entries are in between.
     content: Rect,
-    /// The first entry shown, and how many fit. A list longer than the
-    /// pane scrolls to keep the selection in view.
+    /// The first entry shown, and how many fit (more than there are,
+    /// under a `View.min_rows`). A list longer than the pane scrolls to
+    /// keep the selection in view.
     first: usize,
     visible: usize,
 };
@@ -77,25 +123,40 @@ pub fn label(index: usize) ?u8 {
 /// ("a  ").
 pub const label_cols = 3;
 
-/// Where `view` goes inside `area` (the pane): sized to its longest line,
+/// Between a row's text and its chord.
+const chord_gap = 3;
+
+/// The columns `rows` need, not counting labels.
+pub fn width(rows: []const Row) usize {
+    var want: usize = 0;
+    for (rows) |r| {
+        const chord = if (r.chord.len > 0) chord_gap + glyphwire.stringWidth(r.chord) else 0;
+        want = @max(want, glyphwire.stringWidth(r.text) + glyphwire.stringWidth(r.tag) + chord);
+    }
+    return want;
+}
+
+/// Where `view` goes inside `area` (the pane, or the window): sized to its longest line,
 /// centred across, a third of the way down, never outside the pane. Null
 /// when the pane is too small for a frame, a title, one row and a footer.
 pub fn layout(area: Rect, view: View) ?Layout {
     if (area.rows < 5 or area.cols < 12 or view.rows.len == 0) return null;
 
-    var want: usize = @max(glyphwire.stringWidth(view.title), glyphwire.stringWidth(view.foot));
-    for (view.rows) |r| {
-        want = @max(want, label_cols + glyphwire.stringWidth(r.text) + glyphwire.stringWidth(r.tag));
-    }
+    const want = @max(
+        glyphwire.stringWidth(view.title),
+        glyphwire.stringWidth(view.foot),
+        view.labelCols() + width(view.rows),
+        view.min_cols,
+    );
     // A cell of margin either side inside the frame, and the frame's own
     // cell either side outside it.
     const cols = @min(want + 2, area.cols - 2);
-    const visible = @min(view.rows.len, area.rows - 4);
+    const visible = @min(@max(view.rows.len, view.min_rows), area.rows - 4);
     const rows = visible + 2;
 
     // Scrolled from the top just far enough to show the selection: the
     // dialog keeps no scroll of its own between frames.
-    var list: listcursor.ListCursor = .{ .selected = @min(view.selected, view.rows.len - 1) };
+    var list: listcursor.ListCursor = .{ .selected = @min(view.selected orelse 0, view.rows.len - 1) };
     list.follow(visible);
     const first = list.top;
 

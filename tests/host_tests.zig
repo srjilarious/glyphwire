@@ -148,6 +148,80 @@ pub fn themeNamesPutsConfigThemesFirstOnceTest(_: std.Io, alloc: std.mem.Allocat
     }
 }
 
+/// The command palette's dialog keeps its size while its list shrinks,
+/// down to no pickable row at all.
+pub fn modalListLayoutHoldsItsMinimumSizeTest(_: std.Io, _: std.mem.Allocator) !void {
+    const area: modal_list.Rect = .{ .rows = 30, .cols = 80 };
+    const rows = [_]modal_list.Row{ .{ .text = "Change Theme", .chord = "Super+F10" }, .{ .text = "Save" } };
+    // Text, gap and chord; no label columns.
+    const cols = modal_list.width(&rows);
+    try testz.expectEqual(cols, "Change Theme".len + 3 + "Super+F10".len);
+
+    var view: modal_list.View = .{ .pane = @enumFromInt(0), .title = "", .foot = "", .rows = &rows, .selected = 0, .labelled = false, .min_cols = cols, .min_rows = 9 };
+    const full = modal_list.layout(area, view).?;
+    try testz.expectEqual(full.content.cols, cols + 2);
+    try testz.expectEqual(full.visible, 9);
+
+    view.rows = rows[1..];
+    view.selected = null;
+    try testz.expectTrue(std.meta.eql(modal_list.layout(area, view).?, full));
+}
+
+pub fn modalListQueryScrollsToTheCaretTest(_: std.Io, _: std.mem.Allocator) !void {
+    const short: modal_list.Query = .{ .text = "dim", .caret = 1 };
+    try testz.expectEqualStr(short.visible(10).text, "dim");
+    try testz.expectEqual(short.visible(10).caret_col, 1);
+    // The caret at the end needs a column of its own.
+    const long: modal_list.Query = .{ .text = "abcdefgh", .caret = 8 };
+    try testz.expectEqualStr(long.visible(5).text, "efgh");
+    try testz.expectEqual(long.visible(5).caret_col, 4);
+    // Wide characters scroll whole.
+    const wide: modal_list.Query = .{ .text = "日本語", .caret = 9 };
+    try testz.expectEqualStr(wide.visible(4).text, "語");
+    try testz.expectEqual(wide.visible(4).caret_col, 2);
+}
+
+// ─── commands ─────────────────────────────────────────────────────────
+
+pub fn hostCommandsListTheirChordsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var list = try hs.commands.buildList(alloc, .{ .theme_switcher = config.theme_switcher_default });
+    defer list.deinit();
+    try list.refilter();
+    // Nothing typed: the order of the enum, dimming first.
+    try testz.expectEqualStr(list.selected().?.label, "Toggle Pane Dimming");
+    try testz.expectEqualStr(list.selected().?.chord, "");
+    for (list.commands.items) |c| {
+        const cmd: hs.commands.Command = @enumFromInt(c.id);
+        switch (cmd) {
+            .changeTheme => try testz.expectEqualStr(c.chord, "Super+F10"),
+            // Turned off, so no key to show.
+            .switchContext => try testz.expectEqualStr(c.chord, ""),
+            // Not listed without `profile = true`.
+            .toggleProfilerHud, .toggleForcedRedraw => try testz.expectTrue(false),
+            else => {},
+        }
+    }
+    _ = try list.query.insert(alloc, "dimm");
+    try list.refilter();
+    try testz.expectEqual(list.matchCount(), 1);
+    try testz.expectEqual(list.selected().?.id, @intFromEnum(hs.commands.Command.togglePaneDimming));
+
+    var profiling = try hs.commands.buildList(alloc, .{ .profiling = true });
+    defer profiling.deinit();
+    try testz.expectEqual(profiling.commands.items.len, hs.commands.count);
+}
+
+pub fn commandPaletteKeyConfigTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parse = hs.config_load.parseSource;
+
+    try testz.expectTrue(std.meta.eql(parse(arena, alloc, "config = {}").command_palette, config.parseChord("super+shift+p")));
+    try testz.expectEqual(parse(arena, alloc, "config = { command_palette_key = \"super+f9\" }").command_palette.?.key, .F9);
+    try testz.expectTrue(parse(arena, alloc, "config = { command_palette_key = false }").command_palette == null);
+}
+
 // ─── geometry.intersect ───────────────────────────────────────────────
 
 pub fn intersectKeepsTheOverlapTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -609,6 +683,29 @@ pub fn paneDimAlphaTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectEqual(alpha(off, false, false), 0);
     const zero: hs.pane_dim.Config = .{ .inactive = true, .percent = 0 };
     try testz.expectEqual(alpha(zero, false, false), 0);
+}
+
+/// The palette's toggle: off, then back to exactly what was configured;
+/// with nothing configured, on means the inactive panes.
+pub fn paneDimToggledTest(_: std.Io, _: std.mem.Allocator) !void {
+    const Config = hs.pane_dim.Config;
+    const toggled = hs.pane_dim.toggled;
+
+    const set: Config = .{ .inactive = false, .percent = 35, .toward = .black };
+    const off = toggled(set, set);
+    try testz.expectFalse(off.dims());
+    try testz.expectEqual(hs.pane_dim.alpha(off, false, false), 0);
+    try testz.expectTrue(std.meta.eql(toggled(off, set), set));
+
+    const none: Config = .{ .inactive = false, .unfocused_window = false, .percent = 40 };
+    const on = toggled(none, none);
+    try testz.expectTrue(on.inactive and !on.unfocused_window);
+    try testz.expectEqual(on.percent, 40);
+    try testz.expectFalse(toggled(on, none).dims());
+
+    const zero: Config = .{ .percent = 0 };
+    try testz.expectFalse(zero.dims());
+    try testz.expectEqual(toggled(zero, zero).percent, hs.pane_dim.percent_default);
 }
 
 // ─── pane_focus ───────────────────────────────────────────────────────
