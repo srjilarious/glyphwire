@@ -1287,6 +1287,12 @@ fn queueReply(self: *Layer, bytes: []const u8) void {
     self.vt.reply_len += n;
 }
 
+/// The largest value `csiParam` returns, the cap xterm uses too. Callers
+/// add these to cursor positions, and the bytes can come from any file a
+/// user `cat`s, so without a cap a 20-digit count would overflow and take
+/// the host down.
+const max_csi_param: usize = 65535;
+
 /// Reads the `index`-th `;`-separated numeric parameter from a CSI
 /// parameter string, returning `default_val` for a missing or empty
 /// field (VT convention: an omitted parameter takes its default).
@@ -1296,7 +1302,12 @@ fn csiParam(params: []const u8, index: usize, default_val: usize) usize {
     while (it.next()) |tok| : (i += 1) {
         if (i == index) {
             if (tok.len == 0) return default_val;
-            return std.fmt.parseInt(usize, tok, 10) catch default_val;
+            // Digits past `usize` are a big number too, not a missing one.
+            const n = std.fmt.parseInt(usize, tok, 10) catch |err| switch (err) {
+                error.Overflow => return max_csi_param,
+                error.InvalidCharacter => return default_val,
+            };
+            return @min(n, max_csi_param);
         }
     }
     return default_val;

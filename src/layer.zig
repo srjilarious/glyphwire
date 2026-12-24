@@ -72,12 +72,19 @@ pub const max_side: usize = 1 << 16;
 /// blanked.
 pub const max_cells: usize = 1 << 28;
 
+/// The most scrollback rows a layer may keep: 8M. `max_cells` alone would
+/// let a few-column layer ask for more, and `dispatch.max_param` cuts a
+/// nonsense count down to twice this, which has to fail like the nonsense
+/// it was rather than allocate gigabytes.
+pub const max_scrollback: usize = 1 << 23;
+
 pub const SizeError = error{
     /// A width or height of 0: the grid needs at least one cell, and the
     /// scroll region a last row. `Context.createLayer` and
     /// `set_layer_property` clamp to 1 before they get here.
     EmptyLayer,
-    /// A side past `max_side`, or more than `max_cells` cells.
+    /// A side past `max_side`, scrollback past `max_scrollback`, or more
+    /// than `max_cells` cells.
     LayerTooLarge,
 };
 
@@ -87,6 +94,7 @@ pub const SizeError = error{
 pub fn checkSize(width: usize, height: usize, scrollback_rows: usize) SizeError!usize {
     if (width == 0 or height == 0) return error.EmptyLayer;
     if (width > max_side or height > max_side) return error.LayerTooLarge;
+    if (scrollback_rows > max_scrollback) return error.LayerTooLarge;
     const rows = std.math.add(usize, height, scrollback_rows) catch return error.LayerTooLarge;
     const cells = std.math.mul(usize, width, rows) catch return error.LayerTooLarge;
     if (cells > max_cells) return error.LayerTooLarge;
@@ -810,8 +818,8 @@ pub const Layer = struct {
     /// unchanged). This is display-only -- it never touches
     /// `viewport_start`/`history_len` or where writes land.
     pub fn scrollView(self: *Layer, offset: ?usize, delta: ?i64) usize {
-        var target: i64 = if (offset) |o| @intCast(o) else @intCast(self.view_scroll);
-        if (delta) |d| target += d;
+        var target: i64 = std.math.lossyCast(i64, offset orelse self.view_scroll);
+        if (delta) |d| target +|= d;
         self.view_scroll = @intCast(std.math.clamp(target, 0, @as(i64, @intCast(self.history_len))));
         self.touchRender();
         return self.view_scroll;
@@ -1378,7 +1386,7 @@ pub const Layer = struct {
         self.write_masked = opts.masked;
         defer self.write_masked = false;
         // The clip limit is an absolute column on the starting row.
-        const clip_end: ?usize = if (opts.max_cols) |n| @min(self.cursor.col + n, self.width) else null;
+        const clip_end: ?usize = if (opts.max_cols) |n| @min(self.cursor.col +| n, self.width) else null;
         // Where the last glyph landed, for `line_join`.
         var last_glyph: ?GlyphPos = null;
 
@@ -1619,8 +1627,8 @@ pub const Layer = struct {
     /// footprint that do fit are blanked instead, never half a glyph.
     fn putRunGlyph(
         self: *Layer,
-        bytes: []const u8,
-        w: u2,
+        bytes_in: []const u8,
+        w_in: u2,
         fg: Color,
         bg: ?Background,
         metadata_id: ?MetadataHandle,
@@ -1628,6 +1636,7 @@ pub const Layer = struct {
         deco: Decoration,
         clip_end: ?usize,
     ) ?GlyphPos {
+        const bytes, const w = self.fitGlyph(bytes_in, w_in);
         const ul = deco.underline;
         const pitch = scaledPitch(scale);
         const footprint = @as(usize, w) * pitch;
@@ -1715,7 +1724,8 @@ pub const Layer = struct {
     /// screen's last row in place. With autowrap off
     /// (DECAWM, `?7l`) there is no wrap: the glyph lands on the last
     /// column(s) and the cursor stays there.
-    pub fn putAtCursor(self: *Layer, bytes: []const u8, w: u2, fg: Color, bg: ?Background, metadata_id: ?MetadataHandle, scale: TextScale, deco: Decoration) void {
+    pub fn putAtCursor(self: *Layer, bytes_in: []const u8, w_in: u2, fg: Color, bg: ?Background, metadata_id: ?MetadataHandle, scale: TextScale, deco: Decoration) void {
+        const bytes, const w = self.fitGlyph(bytes_in, w_in);
         if (self.cursor.col + w > self.width) {
             if (self.vt.autowrap) {
                 // Mark the row we're leaving as soft-wrapped, on its last
@@ -1772,6 +1782,13 @@ pub const Layer = struct {
         }
 
         self.cursor.col += w;
+    }
+
+    /// `bytes` and its width, or a one-cell blank in their place when the
+    /// layer is narrower than the glyph: a wide character has no room for
+    /// its spacer on a one-column layer, on this row or any other.
+    fn fitGlyph(self: *const Layer, bytes: []const u8, w: u2) struct { []const u8, u2 } {
+        return if (w > self.width) .{ " ", 1 } else .{ bytes, w };
     }
 
     /// If `(row, col)` is one half of a 2-cell wide character, blank its
@@ -1973,7 +1990,7 @@ pub const Layer = struct {
         const src_right = src.x + eff_w;
         const src_bottom = src.y + eff_h;
 
-        const col_end = @min(col + col_span, self.width);
+        const col_end = @min(col +| col_span, self.width);
         var display_row = self.resolveRow(row);
 
         var img_row: usize = 0;
@@ -1986,12 +2003,12 @@ pub const Layer = struct {
                 }
             }
 
-            const offset_y: u32 = src.y + @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(img_row)) * src_step_y)));
+            const offset_y = src.y +| sourceOffset(img_row, src_step_y);
             if (offset_y >= src_bottom) break;
 
             var c = col;
             while (c < col_end) : (c += 1) {
-                const offset_x: u32 = src.x + @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(c - col)) * src_step_x)));
+                const offset_x = src.x +| sourceOffset(c - col, src_step_x);
                 if (offset_x >= src_right) continue;
 
                 self.cell(display_row, c).style.bg = .{ .image = .{
@@ -2007,6 +2024,14 @@ pub const Layer = struct {
         }
         self.revision += 1;
         self.render_gen +%= 1;
+    }
+
+    /// How many source pixels in cell `index` starts, at `step` source
+    /// pixels a cell. Saturates: a tiny `scale` makes `step` huge (or
+    /// infinite), and a cell that far out is past the image anyway.
+    fn sourceOffset(index: usize, step: f32) u32 {
+        if (index == 0) return 0;
+        return std.math.lossyCast(u32, @round(@as(f32, @floatFromInt(index)) * step));
     }
 
     /// `scale`/`h_align`/`v_align` default to the original fit-and-center
@@ -2108,8 +2133,8 @@ pub const Layer = struct {
     pub fn clearFill(self: *Layer, row: usize, col: usize, rows: usize, cols: usize, bg: ?Color) void {
         if (row >= self.height or col >= self.width or rows == 0 or cols == 0) return;
 
-        const row_end = @min(row + rows, self.height);
-        const col_end = @min(col + cols, self.width);
+        const row_end = @min(row +| rows, self.height);
+        const col_end = @min(col +| cols, self.width);
         var blank: Cell = .{};
         if (bg) |c| blank.style.bg = .{ .color = c };
 
@@ -2140,8 +2165,8 @@ pub const Layer = struct {
     pub fn fillBg(self: *Layer, row: usize, col: usize, rows: usize, cols: usize, bg: Color) void {
         if (row >= self.height or col >= self.width or rows == 0 or cols == 0) return;
 
-        const row_end = @min(row + rows, self.height);
-        const col_end = @min(col + cols, self.width);
+        const row_end = @min(row +| rows, self.height);
+        const col_end = @min(col +| cols, self.width);
 
         var r = row;
         while (r < row_end) : (r += 1) {
@@ -2162,8 +2187,8 @@ pub const Layer = struct {
     pub fn fillFg(self: *Layer, row: usize, col: usize, rows: usize, cols: usize, fg: Color) void {
         if (row >= self.height or col >= self.width or rows == 0 or cols == 0) return;
 
-        const row_end = @min(row + rows, self.height);
-        const col_end = @min(col + cols, self.width);
+        const row_end = @min(row +| rows, self.height);
+        const col_end = @min(col +| cols, self.width);
 
         var r = row;
         while (r < row_end) : (r += 1) {
@@ -2199,8 +2224,8 @@ pub const Layer = struct {
     ) void {
         if (row >= self.height or col >= self.width or rows == 0 or cols == 0) return;
 
-        const row_end = @min(row + rows, self.height);
-        const col_end = @min(col + cols, self.width);
+        const row_end = @min(row +| rows, self.height);
+        const col_end = @min(col +| cols, self.width);
 
         var r = row;
         while (r < row_end) : (r += 1) {

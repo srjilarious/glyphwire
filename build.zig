@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.39.0",
+        .version = "0.39.1",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `listcursor` and
         // `keybind` come in on their own rather than through `applib`.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-server",
-        .version = "0.27.0",
+        .version = "0.27.1",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -257,6 +257,15 @@ const apps = [_]App{
         .install = false,
         .step = "bench-wire",
         .description = "Benchmark the JSON and MessagePack wire encodings",
+    },
+    // Hostile input against the host's parsers; see tests/fuzz.zig.
+    .{
+        .name = "gw-fuzz",
+        .root = "tests/fuzz.zig",
+        .imports = &.{"glyphwire"},
+        .install = false,
+        .step = "fuzz",
+        .description = "Feed random escapes and requests to the host's parsers",
     },
 };
 

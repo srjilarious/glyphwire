@@ -1281,3 +1281,43 @@ pub fn writeTextOverwritingHalfAWideCharBlanksItsPartnerTest(io: std.Io, alloc: 
     try testz.expectEqualStr("\u{3044}", layer.cell(0, 2).grapheme());
     try testz.expectEqual(layer.cell(0, 2).wide, glyphwire.CellWidth.wide_lead);
 }
+
+/// The byte stream can come from any file a user `cat`s: a count too big
+/// to add to a column, or for an integer at all, is a big count, not a
+/// panic in the host.
+pub fn writeTextHugeCsiCountsAreClampedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    for ([_][]const u8{ "18446744073709551615", "99999999999999999999999" }) |count| {
+        for ("ABCDEFGHIJKLMPSTXZ@`d") |final| {
+            var layer = try glyphwire.Layer.init(alloc, 10, 3, 4);
+            defer layer.deinit();
+            const text = try std.fmt.allocPrint(alloc, "ab\x1b[{s}{c}", .{ count, final });
+            defer alloc.free(text);
+            try layer.writeText(text, glyphwire.default_style.fg, glyphwire.default_style.bg);
+            try testz.expectTrue(layer.cursor.row < 3);
+            try testz.expectTrue(layer.cursor.col <= 10);
+        }
+    }
+
+    var layer = try glyphwire.Layer.init(alloc, 10, 3, 0);
+    defer layer.deinit();
+    try layer.writeText("a\x1b[99999999999999999999999Cz", glyphwire.default_style.fg, glyphwire.default_style.bg);
+    try testz.expectEqualStr("z", layer.cell(0, 9).grapheme());
+}
+
+/// A one-column layer has no cell for a wide character's spacer: it draws
+/// as a blank rather than writing past the row.
+pub fn writeTextWideCharOnOneColumnLayerDrawsBlankTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    for ([_]bool{ false, true }) |pty_mode| {
+        var layer = try glyphwire.Layer.init(alloc, 1, 4, 0);
+        defer layer.deinit();
+        layer.pty_mode = pty_mode;
+        try layer.writeText("\u{3042}", glyphwire.default_style.fg, glyphwire.default_style.bg);
+        try testz.expectEqualStr(" ", layer.cell(0, 0).grapheme());
+        try testz.expectEqual(layer.cell(0, 0).wide, glyphwire.CellWidth.narrow);
+        // With autowrap off too, where the cursor backs up to fit.
+        try layer.writeText("\x1b[?7l\u{3042}\u{3042}", glyphwire.default_style.fg, glyphwire.default_style.bg);
+        try testz.expectTrue(layer.cursor.row < 4);
+    }
+}

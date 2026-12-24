@@ -9,6 +9,64 @@ const codec = @import("codec.zig");
 const wire = @import("wire.zig");
 const version = @import("version.zig");
 
+/// The largest magnitude a numeric parameter keeps: `parseParams` clamps
+/// everything past it. Handlers add positions and counts together and
+/// multiply them by cell metrics, and an overflow there would panic the
+/// host, so no handler ever sees a number it could overflow with. It is
+/// far past any real layer (`layer.max_side`) or scrollback, while a
+/// clamped count of cells times a cell's pixel size still fits an `i32`.
+pub const max_param: comptime_int = 1 << 24;
+
+/// The widest table column or outline, the tallest table row and the
+/// largest image span kept. Drawing one visits each of its cells, on the
+/// layer or not, so `max_param` would hold up the whole host for seconds.
+/// No layer is wider than this, so nothing visible is lost.
+const max_layout_cells = @import("layer.zig").max_side;
+
+/// `codec.parseParams` for a request's parameters, with every number in
+/// the result clamped to `max_param`. Every handler decodes through this;
+/// `imagePayloadHeader` doesn't, since its number is a byte count.
+fn parseParams(comptime T: type, alloc: std.mem.Allocator, params: codec.Params) !std.json.Parsed(T) {
+    var parsed = try codec.parseParams(T, alloc, params);
+    errdefer parsed.deinit();
+    try clampNumbers(T, &parsed.value);
+    return parsed;
+}
+
+/// Clamps the numbers in `value`, through optionals, slices and nested
+/// structs. `u64`s are ids rather than amounts and are left alone, as are
+/// enums (handles), and raw JSON, whose reader checks its own numbers.
+fn clampNumbers(comptime T: type, value: *T) DispatchError!void {
+    if (T == std.json.Value) return;
+    switch (@typeInfo(T)) {
+        .int => |info| switch (T) {
+            usize, u32, c_uint => value.* = @min(value.*, max_param),
+            i64, i32 => value.* = std.math.clamp(value.*, -max_param, max_param),
+            u64 => {},
+            else => if (info.bits > 24) @compileError("clampNumbers: say what to do with " ++ @typeName(T)),
+        },
+        .float => {
+            if (std.math.isNan(value.*)) return DispatchError.InvalidNumber;
+            value.* = std.math.clamp(value.*, -max_param, max_param);
+        },
+        .optional => |info| if (value.*) |*inner| try clampNumbers(info.child, inner),
+        .@"struct" => |info| inline for (info.field_names, info.field_types) |name, FT| {
+            try clampNumbers(FT, &@field(value, name));
+        },
+        .@"union" => switch (value.*) {
+            inline else => |*inner| try clampNumbers(@TypeOf(inner.*), inner),
+        },
+        // Parsed slices live in the result's own arena, so writing through
+        // the `const` is safe. Strings may borrow the message; they hold
+        // no numbers.
+        .pointer => |info| if (info.size == .slice and info.child != u8) {
+            for (value.*) |*item| try clampNumbers(info.child, @constCast(item));
+        },
+        .array => |info| for (value) |*item| try clampNumbers(info.child, item),
+        else => {},
+    }
+}
+
 /// Dispatches decoded message bodies (the wire module's frame payloads,
 /// JSON or MessagePack) against one connection's `Context`, through the
 /// method catalog below.
@@ -50,6 +108,8 @@ pub const DispatchError = error{
     UnknownImage,
     /// `draw_image`'s `orientation` was outside the EXIF range 1-8.
     InvalidImageOrientation,
+    /// A float parameter was NaN, which MessagePack can carry.
+    InvalidNumber,
     UnknownIcon,
     UnknownLayer,
     /// A socket connection issued `destroy_layer` for a layer it doesn't
@@ -1522,7 +1582,7 @@ pub const Dispatcher = struct {
     /// like every other `destroy_*` — see `handleDestroyImage`'s
     /// registration below.
     fn handleDestroyImage(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ImageInfoParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ImageInfoParams, alloc, req.params);
         defer parsed.deinit();
         try self.ctx.destroyImage(parsed.value.handle);
         return .{};
@@ -1570,7 +1630,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleWriteText(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.WriteTextParams, alloc, req.params);
+        const parsed = try parseParams(protocol.WriteTextParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -1660,7 +1720,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleInsertCells(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CellCountParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CellCountParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         layer.insertCells(parsed.value.count);
@@ -1668,7 +1728,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleDeleteCells(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CellCountParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CellCountParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         layer.deleteCells(parsed.value.count);
@@ -1681,7 +1741,7 @@ pub const Dispatcher = struct {
     /// A notification -- the shift is best-effort and batchable next to
     /// the follow-up redraw of the newly-exposed band.
     fn handleMoveContent(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.MoveContentParams, alloc, req.params);
+        const parsed = try parseParams(protocol.MoveContentParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -1694,7 +1754,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleSetProperty(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.PropertyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.PropertyParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         // The bag's defaults -- see `protocol.PropertyParams`.
@@ -1780,7 +1840,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleGetProperty(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.PropertyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.PropertyParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -1904,7 +1964,7 @@ pub const Dispatcher = struct {
     /// connection later closes without destroying it (see
     /// `Context.removeConnectionOwnership`).
     fn handleCreateLayer(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CreateLayerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateLayerParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -1925,7 +1985,7 @@ pub const Dispatcher = struct {
     /// logs and drops without touching the layer. An in-process caller
     /// (`conn_id` null) bypasses the check.
     fn handleDestroyLayer(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DestroyLayerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DestroyLayerParams, alloc, req.params);
         defer parsed.deinit();
         const layer_handle = parsed.value.layer;
         if (self.conn_id) |cid| {
@@ -1945,7 +2005,7 @@ pub const Dispatcher = struct {
     /// for an in-process caller (`conn_id` null) -- it owns nothing and
     /// needs no ownership to act.
     fn handleAdoptLayer(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.AdoptLayerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.AdoptLayerParams, alloc, req.params);
         defer parsed.deinit();
         if (self.conn_id) |cid| {
             self.ctx.addLayerOwner(parsed.value.layer, cid) catch return DispatchError.UnknownLayer;
@@ -1981,7 +2041,7 @@ pub const Dispatcher = struct {
     /// culled if the connection closes without `destroy_context`.
     fn handleCreateContext(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
-        const parsed = try codec.parseParams(protocol.CreateContextParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateContextParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -2025,7 +2085,7 @@ pub const Dispatcher = struct {
     /// check.
     fn handleDestroyContext(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
-        const parsed = try codec.parseParams(protocol.ContextHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ContextHandleParams, alloc, req.params);
         defer parsed.deinit();
         const target = parsed.value.context;
 
@@ -2061,7 +2121,7 @@ pub const Dispatcher = struct {
     /// pane's context needs access, like everything else.
     fn handleActivateContext(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
-        const parsed = try codec.parseParams(protocol.ContextHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ContextHandleParams, alloc, req.params);
         defer parsed.deinit();
         const target = parsed.value.context;
         const target_ctx = session.contextPtr(target) orelse return DispatchError.UnknownContext;
@@ -2083,7 +2143,7 @@ pub const Dispatcher = struct {
     /// `bindContext`); ownership is untouched (attaching isn't adopting).
     fn handleAttachContext(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
-        const parsed = try codec.parseParams(protocol.AttachContextParams, alloc, req.params);
+        const parsed = try parseParams(protocol.AttachContextParams, alloc, req.params);
         defer parsed.deinit();
         try self.bindContext(session, parsed.value.context, parsed.value.token);
         return .{};
@@ -2163,7 +2223,7 @@ pub const Dispatcher = struct {
     /// this context doesn't have, so a typo fails at the point of use
     /// rather than silently drawing somewhere else.
     fn handleAttachLayer(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetCaretLayerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetCaretLayerParams, alloc, req.params);
         defer parsed.deinit();
         const target = parsed.value.layer orelse {
             self.surface = null;
@@ -2186,7 +2246,7 @@ pub const Dispatcher = struct {
     /// not a way in.
     fn handleAdoptContext(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
-        const parsed = try codec.parseParams(protocol.ContextHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ContextHandleParams, alloc, req.params);
         defer parsed.deinit();
         const target = parsed.value.context;
         if (session.contextPtr(target) == null) return DispatchError.UnknownContext;
@@ -2202,7 +2262,7 @@ pub const Dispatcher = struct {
     /// drawing on is not a privilege, and a shell names the root context
     /// it inherited this way.
     fn handleSetContextTitle(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetContextTitleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetContextTitleParams, alloc, req.params);
         defer parsed.deinit();
         try self.ctx.setTitle(parsed.value.title);
         return .{};
@@ -2213,7 +2273,7 @@ pub const Dispatcher = struct {
     /// puts it back on the window's. Needs no ownership, like a title: a
     /// program colours what it draws.
     fn handleSetTheme(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetThemeParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetThemeParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -2238,7 +2298,7 @@ pub const Dispatcher = struct {
     /// name or glyph leaves the setting as it was. Needs no ownership,
     /// like a theme.
     fn handleSetDividerStyle(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DividerStyleWire, alloc, req.params);
+        const parsed = try parseParams(protocol.DividerStyleWire, alloc, req.params);
         defer parsed.deinit();
         const style = parsed.value.toOverride() catch |err| return switch (err) {
             error.UnknownDividerStyle => DispatchError.UnknownDividerStyle,
@@ -2336,7 +2396,7 @@ pub const Dispatcher = struct {
     /// there's already one, instead of dying on a wire error).
     fn handleRequestRole(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
-        const parsed = try codec.parseParams(protocol.RequestRoleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.RequestRoleParams, alloc, req.params);
         defer parsed.deinit();
         if (!std.mem.eql(u8, parsed.value.role, "window_manager")) return DispatchError.UnknownRole;
         // An in-process caller already has every privilege and needs no
@@ -2361,7 +2421,7 @@ pub const Dispatcher = struct {
     /// already has the token, and a bad one simply grants nothing.
     fn handleJoinRole(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = self.session orelse return DispatchError.NoContextSession;
-        const parsed = try codec.parseParams(protocol.RequestRoleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.RequestRoleParams, alloc, req.params);
         defer parsed.deinit();
         if (!std.mem.eql(u8, parsed.value.role, "window_manager")) return DispatchError.UnknownRole;
         const cid = self.conn_id orelse return .{};
@@ -2376,7 +2436,7 @@ pub const Dispatcher = struct {
     /// a pane handle is a small counter, and naming one is no proof of
     /// having been started in it.
     fn handleAttachPane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.AttachPaneParams, alloc, req.params);
+        const parsed = try parseParams(protocol.AttachPaneParams, alloc, req.params);
         defer parsed.deinit();
         try self.bindPane(parsed.value.pane);
         return .{};
@@ -2388,7 +2448,7 @@ pub const Dispatcher = struct {
     /// placement separately undoable.
     fn handleCreatePane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.CreatePaneParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreatePaneParams, alloc, req.params);
         defer parsed.deinit();
 
         const made = try session.createPane(self.conn_id orelse 0, parsed.value.scrollback_rows);
@@ -2407,7 +2467,7 @@ pub const Dispatcher = struct {
     /// freed underneath it.
     fn handleDestroyPane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.PaneHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.PaneHandleParams, alloc, req.params);
         defer parsed.deinit();
         const target = parsed.value.pane;
 
@@ -2431,7 +2491,7 @@ pub const Dispatcher = struct {
     /// swallowing every subsequent keystroke into something invisible.
     fn handleFocusPane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.PaneHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.PaneHandleParams, alloc, req.params);
         defer parsed.deinit();
         session.focusPane(parsed.value.pane) catch return DispatchError.UnknownPane;
         return try self.contextBroadcast(alloc);
@@ -2442,7 +2502,7 @@ pub const Dispatcher = struct {
     /// overlay's rect in `pane_layout` and its program a `resize`.
     fn handleSetOverlayPane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.SetOverlayPaneParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetOverlayPaneParams, alloc, req.params);
         defer parsed.deinit();
         session.setOverlayPane(parsed.value.pane, parsed.value.tree) catch |err| return switch (err) {
             error.RootPaneImmutable => DispatchError.RootPaneImmutable,
@@ -2456,7 +2516,7 @@ pub const Dispatcher = struct {
     /// shows in a window of its own. Answers its handle.
     fn handleCreateTree(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.CreateTreeParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateTreeParams, alloc, req.params);
         defer parsed.deinit();
         const tree = session.createTree(parsed.value.split) catch |err| return switch (err) {
             error.UnknownPaneSplit => DispatchError.UnknownSplit,
@@ -2473,7 +2533,7 @@ pub const Dispatcher = struct {
     /// that showed it.
     fn handleDestroyTree(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.TreeHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.TreeHandleParams, alloc, req.params);
         defer parsed.deinit();
         session.destroyTree(parsed.value.tree) catch |err| return switch (err) {
             error.UnknownTree => DispatchError.UnknownTree,
@@ -2490,7 +2550,7 @@ pub const Dispatcher = struct {
     /// `context`, since two panes' stacks just changed.
     fn handleMoveContext(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.MoveContextParams, alloc, req.params);
+        const parsed = try parseParams(protocol.MoveContextParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const from = (session.contextPtr(p.context) orelse return DispatchError.UnknownContext).pane;
@@ -2513,7 +2573,7 @@ pub const Dispatcher = struct {
     /// manager can tell a pane that held nothing to join.
     fn handleJoinPane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.JoinPaneParams, alloc, req.params);
+        const parsed = try parseParams(protocol.JoinPaneParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         var buf: [64]core.ContextHandle = undefined;
@@ -2545,7 +2605,7 @@ pub const Dispatcher = struct {
     fn handleSpawnInPane(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
         const spawner = self.spawner orelse return DispatchError.SpawnUnsupported;
-        const parsed = try codec.parseParams(protocol.SpawnInPaneParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SpawnInPaneParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         if (p.argv.len == 0) return DispatchError.SpawnFailed;
@@ -2585,7 +2645,7 @@ pub const Dispatcher = struct {
     /// connecting (`RemoteStarter.start`'s `origin`).
     fn handleStartRemote(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const starter = self.remote_starter orelse return DispatchError.RemoteUnsupported;
-        const parsed = try codec.parseParams(protocol.StartRemoteParams, alloc, req.params);
+        const parsed = try parseParams(protocol.StartRemoteParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         if (p.dest.len == 0) return DispatchError.RemoteStartFailed;
@@ -2606,7 +2666,7 @@ pub const Dispatcher = struct {
     /// a nested `gwssh`'s Ctrl-C, not some other pane's session.
     fn handleStopRemote(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const starter = self.remote_starter orelse return DispatchError.RemoteUnsupported;
-        const parsed = try codec.parseParams(protocol.StopRemoteParams, alloc, req.params);
+        const parsed = try parseParams(protocol.StopRemoteParams, alloc, req.params);
         defer parsed.deinit();
         const only_pane: ?core.PaneHandle = if (self.origin == .local) null else self.active_pane;
         starter.stop(parsed.value.session, only_pane);
@@ -2622,7 +2682,7 @@ pub const Dispatcher = struct {
     /// never sees a program's keystrokes at all.
     fn handleSetWindowPrefix(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
         const session = try self.requireManager();
-        const parsed = try codec.parseParams(protocol.SetWindowPrefixParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetWindowPrefixParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -2674,7 +2734,7 @@ pub const Dispatcher = struct {
     /// (`host/redraw.zig` folds the flag into the change-detection
     /// fingerprint).
     fn handleSetWindowScrollbar(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetWindowScrollbarParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetWindowScrollbarParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.window_scrollbar = parsed.value.visible;
         return .{};
@@ -2687,7 +2747,7 @@ pub const Dispatcher = struct {
     /// setting as it was. Changes nothing else; the host picks it up on
     /// its next repaint (`host/redraw.zig` folds it into the fingerprint).
     fn handleSetCaretLayer(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetCaretLayerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetCaretLayerParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.setCaretLayer(parsed.value.layer) catch |err| return switch (err) {
             error.UnknownLayer => DispatchError.UnknownLayer,
@@ -2700,7 +2760,7 @@ pub const Dispatcher = struct {
     /// whichever layer it tracks. The host picks it up on its next repaint
     /// (`host/redraw.zig` folds the flag into the fingerprint).
     fn handleSetCaretVisible(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetCaretVisibleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetCaretVisibleParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.caret_visible = parsed.value.visible;
         return .{};
@@ -2711,7 +2771,7 @@ pub const Dispatcher = struct {
     /// to go back to the shape `host.conf.lua` configured. An unknown
     /// shape name fails to parse like any other bad param.
     fn handleSetCaretShape(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetCaretShapeParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetCaretShapeParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.caret_shape = parsed.value.shape;
         return .{};
@@ -2729,7 +2789,7 @@ pub const Dispatcher = struct {
     /// there is none. Changes nothing else: the host reads the focused
     /// context's value on its next tick and hands it to the engine.
     fn handleSetKeyRepeat(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetKeyRepeatParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetKeyRepeatParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -2804,7 +2864,7 @@ pub const Dispatcher = struct {
 
     /// `create_split`: an empty container in the `scope`'s tree.
     fn handleCreateSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CreateSplitParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateSplitParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const scope = try self.splitScope(p.scope);
@@ -2825,7 +2885,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleDestroySplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SplitHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SplitHandleParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const scope = try self.splitScope(p.scope);
@@ -2871,7 +2931,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleSetSplitChildren(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetSplitChildrenParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetSplitChildrenParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const scope = try self.splitScope(p.scope);
@@ -2905,7 +2965,7 @@ pub const Dispatcher = struct {
     /// `replace_split_child`: swaps what sits in one slot, keeping the
     /// slot's size unless the entry gives one.
     fn handleReplaceSplitChild(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ReplaceSplitChildParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ReplaceSplitChildParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const scope = try self.splitScope(p.scope);
@@ -2932,7 +2992,7 @@ pub const Dispatcher = struct {
     /// `get_split`: the split as its tree holds it now, with each child's
     /// laid-out extent.
     fn handleGetSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SplitHandleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SplitHandleParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         switch (try self.splitScope(p.scope)) {
@@ -2980,7 +3040,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleSetRootSplit(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetRootSplitParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetRootSplitParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const scope = try self.splitScope(p.scope);
@@ -2996,7 +3056,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleMoveDivider(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.MoveDividerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.MoveDividerParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const scope = try self.splitScope(p.scope);
@@ -3012,7 +3072,7 @@ pub const Dispatcher = struct {
     /// bottom of the stack and isn't in the order at all, so naming it as
     /// `layer` or `above` reports `UnknownLayer`.
     fn handleRaiseLayer(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.RaiseLayerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.RaiseLayerParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.raiseLayer(parsed.value.layer, parsed.value.above) catch
             return DispatchError.UnknownLayer;
@@ -3022,7 +3082,7 @@ pub const Dispatcher = struct {
     /// `lower_layer`: the mirror of `raise_layer` (see
     /// `Context.lowerLayer`).
     fn handleLowerLayer(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.LowerLayerParams, alloc, req.params);
+        const parsed = try parseParams(protocol.LowerLayerParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.lowerLayer(parsed.value.layer, parsed.value.below) catch
             return DispatchError.UnknownLayer;
@@ -3034,7 +3094,7 @@ pub const Dispatcher = struct {
     /// fresh handle a later `write_text`/`draw_icon`/`destroy_metadata` can
     /// reference.
     fn handleCreateMetadata(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CreateMetadataParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateMetadataParams, alloc, req.params);
         defer parsed.deinit();
 
         const metadata_handle = self.ctx.createMetadataDrag(parsed.value.json, parsed.value.drag) catch |err| switch (err) {
@@ -3050,7 +3110,7 @@ pub const Dispatcher = struct {
     /// reference counting yet). Errors on an unknown id, same treatment
     /// `destroy_layer` gives an unknown layer handle.
     fn handleDestroyMetadata(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DestroyMetadataParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DestroyMetadataParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.destroyMetadata(parsed.value.id) catch return DispatchError.UnknownMetadata;
         return .{};
@@ -3064,7 +3124,7 @@ pub const Dispatcher = struct {
     /// lookup (e.g. resolving whatever cell a mouse click landed on), not
     /// a draw at "wherever the cursor currently is".
     fn handleGetMetadata(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.GetMetadataParams, alloc, req.params);
+        const parsed = try parseParams(protocol.GetMetadataParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -3088,7 +3148,7 @@ pub const Dispatcher = struct {
     /// walk runs server-side so it never has to `get_cells` the grid to
     /// find spans itself.
     fn handleFindMetadata(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.FindMetadataParams, alloc, req.params);
+        const parsed = try parseParams(protocol.FindMetadataParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -3109,7 +3169,7 @@ pub const Dispatcher = struct {
     /// root's) visible viewport, plus its current revision -- the
     /// grid's read-back path over the wire.
     fn handleGetCells(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.GetCellsParams, alloc, req.params);
+        const parsed = try parseParams(protocol.GetCellsParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         const view_offset = parsed.value.view_offset;
@@ -3206,7 +3266,7 @@ pub const Dispatcher = struct {
     /// next frame. A request, unlike the host-internal `Server.reportScroll`
     /// path the mouse wheel/scrollbar use.
     fn handleScrollView(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ScrollViewParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ScrollViewParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -3248,7 +3308,7 @@ pub const Dispatcher = struct {
     /// changed, returns a `key_down`/`key_up` broadcast for other
     /// connections subscribed to `"key"`.
     fn handleReportKey(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ReportKeyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ReportKeyParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         // Decoded once, here: everything past this compares enums.
@@ -3287,7 +3347,7 @@ pub const Dispatcher = struct {
     /// `text` broadcast out to `"text"` subscribers. An empty string is
     /// dropped.
     fn handleReportText(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ReportTextParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ReportTextParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -3306,7 +3366,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleReportMouseButton(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ReportMouseButtonParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ReportMouseButtonParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -3326,7 +3386,7 @@ pub const Dispatcher = struct {
     /// within one cell is dropped (the host already coalesces most of it,
     /// and an xterm mouse report is cell-granular anyway).
     fn handleReportMouseMove(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ReportMouseMoveParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ReportMouseMoveParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -3341,7 +3401,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleSubscribe(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SubscribeParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SubscribeParams, alloc, req.params);
         defer parsed.deinit();
 
         // Atomically with arming the fan-out -- see `protocol.SubscribeParams`.
@@ -3385,7 +3445,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleGetImageInfo(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ImageInfoParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ImageInfoParams, alloc, req.params);
         defer parsed.deinit();
 
         const info = self.ctx.imageInfo(parsed.value.handle) orelse return DispatchError.UnknownImage;
@@ -3404,7 +3464,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleDrawImage(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DrawImageParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DrawImageParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -3416,8 +3476,8 @@ pub const Dispatcher = struct {
             p.handle,
             anchor.row,
             anchor.col,
-            p.row_span,
-            p.col_span,
+            @min(p.row_span, max_layout_cells),
+            @min(p.col_span, max_layout_cells),
             info.width,
             info.height,
             self.ctx.cell_px_w,
@@ -3437,7 +3497,7 @@ pub const Dispatcher = struct {
     /// metrics to look up, unlike `handleDrawImage`, since an icon always
     /// scales the whole source image into the whole cell.
     fn handleDrawIcon(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DrawIconParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DrawIconParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -3466,7 +3526,7 @@ pub const Dispatcher = struct {
     /// validated the same way `write_text`/`draw_icon`'s is
     /// (`resolveMetadata`), erroring `UnknownMetadata` on a bad handle.
     fn handleTagMetadata(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.TagMetadataParams, alloc, req.params);
+        const parsed = try parseParams(protocol.TagMetadataParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -3480,7 +3540,7 @@ pub const Dispatcher = struct {
     /// from `row`/`col`" (clamped to 0 if `row`/`col` is already past the
     /// edge), so an all-defaulted `clear()` wipes everything.
     fn handleClear(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ClearParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ClearParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -3497,7 +3557,7 @@ pub const Dispatcher = struct {
     /// moving a highlight costs a message instead of a row of text. Same
     /// region defaulting `handleClear` does.
     fn handleSetBg(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetBgParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetBgParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -3510,7 +3570,7 @@ pub const Dispatcher = struct {
 
     /// `set_fg`: `set_bg` for the text colour -- see `core.Layer.fillFg`.
     fn handleSetFg(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetFgParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetFgParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -3527,7 +3587,7 @@ pub const Dispatcher = struct {
     /// editor needs this rather than threading the underline through every
     /// write that touches the row.
     fn handleSetUnderline(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetUnderlineParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetUnderlineParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
 
@@ -3571,7 +3631,7 @@ pub const Dispatcher = struct {
             .header_fg = if (s.header_fg) |c| try colorFromJson(c) else null,
             .header_bg = if (s.header_bg) |c| try colorFromJson(c) else null,
             .column_header_bg = column_header_bg,
-            .row_height = @max(s.row_height, 1),
+            .row_height = std.math.clamp(s.row_height, 1, max_layout_cells),
             .max_icon_px = s.max_icon_px,
         };
     }
@@ -3582,7 +3642,7 @@ pub const Dispatcher = struct {
     /// `draw_icon` already uses). No rows yet -- nothing to
     /// paint until `table_set_rows`.
     fn handleCreateTable(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CreateTableParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateTableParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -3597,15 +3657,16 @@ pub const Dispatcher = struct {
         }
         for (p.columns, 0..) |cj, i| {
             columns[i] = .{
-                .name = try talloc.dupe(u8, cj.name),
                 .kind = try parseTableOption(core.ColumnKind, cj.kind, .text),
                 .sortable = cj.sortable,
                 .case_insensitive = cj.case_insensitive,
                 .focus = cj.focus,
-                .width = cj.width,
-                .min_width = cj.min_width,
+                .width = @min(cj.width, max_layout_cells),
+                .min_width = @min(cj.min_width, max_layout_cells),
                 .h_align = try parseTableOption(core.HAlign, cj.h_align, .start),
                 .overflow = try parseTableOption(core.TableOverflow, cj.overflow, .ellipsis),
+                // Last, so an option that doesn't parse can't leak it.
+                .name = try talloc.dupe(u8, cj.name),
             };
             built = i + 1;
         }
@@ -3619,7 +3680,7 @@ pub const Dispatcher = struct {
     /// `destroy_table`: blanks the table's painted region and frees it
     /// (`Context.destroyTable`).
     fn handleDestroyTable(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DestroyTableParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DestroyTableParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         self.ctx.destroyTable(p.table) catch |err| switch (err) {
@@ -3636,6 +3697,7 @@ pub const Dispatcher = struct {
         const collapsed = try talloc.dupe(u8, js.marker_collapsed orelse "\u{25B8}");
         errdefer talloc.free(collapsed);
         const expanded = try talloc.dupe(u8, js.marker_expanded orelse "\u{25BE}");
+        errdefer talloc.free(expanded);
         return .{
             .indent = js.indent,
             .marker_collapsed = collapsed,
@@ -3646,12 +3708,12 @@ pub const Dispatcher = struct {
     }
 
     fn handleCreateOutline(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CreateOutlineParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateOutlineParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
         const anchor = resolveAnchor(layer, p.row, p.col);
-        const width = p.width orelse (layer.width -| anchor.col);
+        const width = @min(p.width orelse (layer.width -| anchor.col), max_layout_cells);
 
         const style = try resolveOutlineStyle(self.ctx.alloc, p.style);
         errdefer style.deinit(self.ctx.alloc);
@@ -3661,7 +3723,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleDestroyOutline(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DestroyOutlineParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DestroyOutlineParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         self.ctx.destroyOutline(p.outline) catch |err| switch (err) {
@@ -3713,7 +3775,7 @@ pub const Dispatcher = struct {
     /// fresh at the anchor, scrolling the layer terminal-style -- the
     /// `render` path, same as `table_set_rows`.
     fn handleOutlineSetNodes(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.OutlineSetNodesParams, alloc, req.params);
+        const parsed = try parseParams(protocol.OutlineSetNodesParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
@@ -3731,7 +3793,7 @@ pub const Dispatcher = struct {
     /// see `core.Outline.setNodeCollapsed` for why this can't be the
     /// in-place repaint a table re-sort gets.
     fn handleOutlineSetCollapsed(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.OutlineSetCollapsedParams, alloc, req.params);
+        const parsed = try parseParams(protocol.OutlineSetCollapsedParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
@@ -3771,7 +3833,7 @@ pub const Dispatcher = struct {
     /// whole list, rather than the N a client would pay sending one
     /// `outline_set_collapsed` per node.
     fn handleOutlineSetAllCollapsed(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.OutlineSetAllCollapsedParams, alloc, req.params);
+        const parsed = try parseParams(protocol.OutlineSetAllCollapsedParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
@@ -3783,7 +3845,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleOutlineSetStyle(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.OutlineSetStyleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.OutlineSetStyleParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const ref = self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline;
@@ -3801,7 +3863,7 @@ pub const Dispatcher = struct {
     /// for a table. `visible` per node saves a client re-deriving the
     /// collapse walk to find out what is actually on screen.
     fn handleOutlineGetState(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.OutlineGetStateParams, alloc, req.params);
+        const parsed = try parseParams(protocol.OutlineGetStateParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const outline = (self.ctx.findOutline(p.outline) orelse return DispatchError.UnknownOutline).object;
@@ -3841,7 +3903,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleCreateRect(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CreateRectParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateRectParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const rect_handle = self.ctx.createRect(self.surfaceOr(p.layer), .{
@@ -3860,7 +3922,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleUpdateRect(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.UpdateRectParams, alloc, req.params);
+        const parsed = try parseParams(protocol.UpdateRectParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         self.ctx.updateRect(p.rect, .{
@@ -3878,7 +3940,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleDestroyRect(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DestroyRectParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DestroyRectParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         self.ctx.destroyRect(p.rect) catch |err| switch (err) {
@@ -3890,7 +3952,7 @@ pub const Dispatcher = struct {
     /// `set_drop_target`: shows, moves or (`mode: "none"`) clears the
     /// layer's drop-target highlight. See `core.DropTarget`.
     fn handleSetDropTarget(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetDropTargetParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetDropTargetParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const Mode = enum { none, layer, cells, insert };
@@ -3920,7 +3982,7 @@ pub const Dispatcher = struct {
     /// on its main thread if the press that asked for it is still down.
     /// See `Context.requestDrag`.
     fn handleStartDrag(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.StartDragParams, alloc, req.params);
+        const parsed = try parseParams(protocol.StartDragParams, alloc, req.params);
         defer parsed.deinit();
         self.ctx.requestDrag(parsed.value) catch |err| switch (err) {
             error.EmptyDrag => return DispatchError.EmptyDrag,
@@ -3930,7 +3992,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleCreateNinePatch(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.CreateNinePatchParams, alloc, req.params);
+        const parsed = try parseParams(protocol.CreateNinePatchParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const style = self.ctx.ninePatchStyle(p.style) orelse return DispatchError.UnknownNinePatchStyle;
@@ -3948,7 +4010,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleUpdateNinePatch(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.UpdateNinePatchParams, alloc, req.params);
+        const parsed = try parseParams(protocol.UpdateNinePatchParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const style: ?core.NinePatchStyle = if (p.style) |name|
@@ -3968,7 +4030,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleDestroyNinePatch(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.DestroyNinePatchParams, alloc, req.params);
+        const parsed = try parseParams(protocol.DestroyNinePatchParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         self.ctx.destroyNinePatch(p.nine_patch) catch |err| switch (err) {
@@ -4080,7 +4142,7 @@ pub const Dispatcher = struct {
     /// table.zig's header on why this needs no host/main.zig
     /// changes to actually show up.
     fn handleTableSetRows(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.TableSetRowsParams, alloc, req.params);
+        const parsed = try parseParams(protocol.TableSetRowsParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const ref = self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable;
@@ -4101,7 +4163,7 @@ pub const Dispatcher = struct {
     /// `table_set_rows` -- this is the message a future sort-aware
     /// `glyphwire-shell` click handler would call.
     fn handleTableSetSort(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.TableSetSortParams, alloc, req.params);
+        const parsed = try parseParams(protocol.TableSetSortParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const ref = self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable;
@@ -4123,7 +4185,7 @@ pub const Dispatcher = struct {
     /// `table_set_style`: replaces the table's whole style (e.g. toggling
     /// `alt_row_bg` on/off) and repaints.
     fn handleTableSetStyle(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.TableSetStyleParams, alloc, req.params);
+        const parsed = try parseParams(protocol.TableSetStyleParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const ref = self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable;
@@ -4144,7 +4206,7 @@ pub const Dispatcher = struct {
     /// For a future client that needs to know e.g. which columns are
     /// sortable before deciding what a header click should do.
     fn handleTableGetState(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.TableGetStateParams, alloc, req.params);
+        const parsed = try parseParams(protocol.TableGetStateParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const table = (self.ctx.findTable(p.table) orelse return DispatchError.UnknownTable).object;
@@ -4210,7 +4272,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleSetSelection(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetSelectionParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetSelectionParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         layer.sel.set(pointFromWire(parsed.value.anchor), pointFromWire(parsed.value.active));
@@ -4218,7 +4280,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleUpdateSelection(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.UpdateSelectionParams, alloc, req.params);
+        const parsed = try parseParams(protocol.UpdateSelectionParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         layer.sel.updateActive(pointFromWire(parsed.value.active));
@@ -4226,7 +4288,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleClearSelection(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.LayerOnlyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.LayerOnlyParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         layer.sel.clear();
@@ -4234,7 +4296,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleGetSelection(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.LayerOnlyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.LayerOnlyParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         const state: protocol.SelectionState = if (layer.sel.range) |s| .{
@@ -4246,7 +4308,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleGetSelectionText(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.LayerOnlyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.LayerOnlyParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         const text = (try layer.sel.text(alloc)) orelse try alloc.dupe(u8, "");
@@ -4265,7 +4327,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleToggleHighlight(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ToggleHighlightParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ToggleHighlightParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -4293,7 +4355,7 @@ pub const Dispatcher = struct {
     /// `"none"` so the caller can fall back to its own action. Server-side
     /// so glyphwire-shell never scans the grid to find a header or node.
     fn handleActivateAt(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.ActivateAtParams, alloc, req.params);
+        const parsed = try parseParams(protocol.ActivateAtParams, alloc, req.params);
         defer parsed.deinit();
         const p = parsed.value;
         const layer = try self.resolveLayer(p.layer);
@@ -4335,7 +4397,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleSetHighlight(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetHighlightParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetHighlightParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         try layer.sel.setHighlights(parsed.value.ids);
@@ -4343,7 +4405,7 @@ pub const Dispatcher = struct {
     }
 
     fn handleClearHighlight(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.LayerOnlyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.LayerOnlyParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         layer.sel.clearHighlights();
@@ -4351,14 +4413,14 @@ pub const Dispatcher = struct {
     }
 
     fn handleGetHighlight(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.LayerOnlyParams, alloc, req.params);
+        const parsed = try parseParams(protocol.LayerOnlyParams, alloc, req.params);
         defer parsed.deinit();
         const layer = try self.resolveLayer(parsed.value.layer);
         return self.highlightStateResponse(alloc, req, layer);
     }
 
     fn handleSetClipboard(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
-        const parsed = try codec.parseParams(protocol.SetClipboardParams, alloc, req.params);
+        const parsed = try parseParams(protocol.SetClipboardParams, alloc, req.params);
         defer parsed.deinit();
         const session = self.session orelse return DispatchError.NoContextSession;
         const files = parsed.value.files orelse &.{};

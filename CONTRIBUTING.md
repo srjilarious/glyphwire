@@ -81,6 +81,7 @@ zig build tests            # everything
 zig build tests -- core    # just one group        (just test core)
 zig build tests -- --groups        # list the group tags
 zig build tests -- -v core         # verbose, one group
+zig build fuzz -Doptimize=ReleaseSafe  # random escapes and requests; run it after touching a parser
 ```
 
 The group filter is a bare tag, not a flag. `--groups` prints every

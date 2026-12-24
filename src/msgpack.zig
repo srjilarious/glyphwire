@@ -684,7 +684,10 @@ pub fn decodeFrom(comptime T: type, arena: std.mem.Allocator, r: *Reader, option
 
 fn floatToInt(comptime T: type, f: f64) Error!T {
     if (@round(f) != f) return error.UnexpectedType;
-    if (f < @as(f64, @floatFromInt(std.math.minInt(T))) or f > @as(f64, @floatFromInt(std.math.maxInt(T)))) return error.Overflow;
+    // Against one past the maximum, a power of two and so exact: a 64-bit
+    // `maxInt` itself rounds up to it, and would let it through.
+    const past_max: f64 = @floatFromInt(@as(comptime_int, std.math.maxInt(T)) + 1);
+    if (f < @as(f64, @floatFromInt(std.math.minInt(T))) or f >= past_max) return error.Overflow;
     return @intFromFloat(f);
 }
 

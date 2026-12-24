@@ -24,6 +24,7 @@ const all_tests = blk: {
         testz.Group{ .name = "Dispatch Layer Tests", .tag = "dispatch-layer", .mod = @import("./dispatch_layer_tests.zig") },
         testz.Group{ .name = "Dispatch Context Tests", .tag = "dispatch-context", .mod = @import("./dispatch_context_tests.zig") },
         testz.Group{ .name = "Dispatch Remote Tests", .tag = "dispatch-remote", .mod = @import("./dispatch_remote_tests.zig") },
+        testz.Group{ .name = "Fuzz Tests", .tag = "fuzz", .mod = @import("./fuzz_tests.zig") },
         testz.Group{ .name = "Server Tests", .tag = "server", .mod = @import("./server_tests.zig") },
         testz.Group{ .name = "Client Tests", .tag = "client", .mod = @import("./client_tests.zig") },
         testz.Group{ .name = "Table Tests", .tag = "table", .mod = @import("./table_tests.zig") },

@@ -1530,3 +1530,83 @@ pub fn inProcessDispatcherBypassesLayerOwnershipTest(io: std.Io, alloc: std.mem.
     try testz.expectTrue((try in_process.handle(alloc, destroy)).response == null);
     try testz.expectTrue(ctx.layerPtr(@enumFromInt(1)) == null);
 }
+
+/// Each of these once overflowed in a handler, which panics the host and
+/// takes every pane with it. Numbers are clamped as they are decoded, so
+/// each now does what the same request with a merely large one would.
+pub fn extremeNumbersAreClampedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    const requests = [_][]const u8{
+        \\{"method":"clear","params":{"row":1,"col":1,"rows":18446744073709551615,"cols":18446744073709551615}}
+        ,
+        \\{"method":"set_bg","params":{"row":1,"col":1,"rows":18446744073709551615,"cols":18446744073709551615,"bg":{"r":1,"g":2,"b":3}}}
+        ,
+        \\{"method":"write_text","params":{"row":0,"col":3,"max_cols":18446744073709551615,"text":"x"}}
+        ,
+        \\{"method":"write_text","params":{"row":18446744073709551615,"col":18446744073709551615,"text":"x"}}
+        ,
+        \\{"id":1,"method":"scroll_view","params":{"offset":18446744073709551615}}
+        ,
+        \\{"id":1,"method":"scroll_view","params":{"offset":1,"delta":9223372036854775807}}
+        ,
+        \\{"method":"set_selection","params":{"anchor":{"above":9223372036854775807,"col":0},"active":{"above":-9223372036854775808,"col":18446744073709551615}}}
+        ,
+        \\{"id":1,"method":"create_table","params":{"row":18446744073709551615,"col":0,"columns":[{"name":"A","width":18446744073709551615}]}}
+        ,
+        \\{"method":"table_set_rows","params":{"table":1,"rows":[[{"display":"x"}]]}}
+        ,
+    };
+    for (requests) |request| {
+        var ctx = try glyphwire.Context.init(alloc, 20, 6, 20);
+        defer ctx.deinit();
+        var d = dispatch.Dispatcher.init(&ctx);
+        // A table for `table_set_rows`, anchored where nothing can scroll
+        // it into view.
+        dispatch_helpers.freeResult(alloc, try d.handle(alloc,
+            \\{"id":1,"method":"create_table","params":{"row":18446744073709551615,"col":0,"columns":[{"name":"A","width":4}]}}
+        ));
+        dispatch_helpers.freeResult(alloc, try d.handle(alloc, request));
+        // The next output scrolls whatever the request left behind.
+        dispatch_helpers.freeResult(alloc, try d.handle(alloc,
+            \\{"method":"write_text","params":{"text":"1\n2\n3\n4\n5\n6\n7\n8\n"}}
+        ));
+    }
+}
+
+/// A clamped scrollback count must still fail like the nonsense it was,
+/// not become a layer of millions of rows.
+pub fn hugeScrollbackIsStillLayerTooLargeTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 20, 6, 0);
+    defer ctx.deinit();
+    var d = dispatch.Dispatcher.init(&ctx);
+    try testz.expectError(d.handle(alloc,
+        \\{"id":1,"method":"create_layer","params":{"width":1,"height":1,"scrollback_rows":9223372036854775807}}
+    ), error.LayerTooLarge);
+}
+
+/// A float past any screen is clamped to one the renderer can turn into a
+/// pixel; NaN, which only MessagePack can carry, is refused.
+pub fn extremeFloatsAreClampedAndNanRefusedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var ctx = try glyphwire.Context.init(alloc, 20, 6, 0);
+    defer ctx.deinit();
+    const handle = try ctx.createLayer(4, 2, 0);
+    var d = dispatch.Dispatcher.init(&ctx);
+    d.format = .msgpack;
+
+    const Move = struct {
+        id: u32 = 1,
+        method: []const u8 = "set_property",
+        params: struct { layer: glyphwire.LayerHandle, property: []const u8 = "position", x: f32, y: f32 = 0 },
+    };
+    const far = try glyphwire.msgpack.encodeAlloc(alloc, Move{ .params = .{ .layer = handle, .x = std.math.inf(f32) } }, .{});
+    defer alloc.free(far);
+    dispatch_helpers.freeResult(alloc, try d.handle(alloc, far));
+    try testz.expectEqual(ctx.layerPtr(handle).?.pos.x, @as(f32, dispatch.max_param));
+
+    const nan = try glyphwire.msgpack.encodeAlloc(alloc, Move{ .params = .{ .layer = handle, .x = std.math.nan(f32) } }, .{});
+    defer alloc.free(nan);
+    try testz.expectError(d.handle(alloc, nan), dispatch.DispatchError.InvalidNumber);
+    try testz.expectEqual(ctx.layerPtr(handle).?.pos.x, @as(f32, dispatch.max_param));
+}

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.29.0 — pre-1.0 draft.**
+**Version 0.29.1 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -329,6 +329,15 @@ client **MAY** use requests to probe (does this image handle still exist?).
 A client that wants visibility into its own failed *notifications*
 **SHOULD** `subscribe` to `"error"` and poll `get_errors`.
 
+**Extreme numbers.** A number being too big is not an error. The server
+cuts every count, position and measure in a message's params to 16,777,216
+(2^24) in either direction, and then applies the method's own clamping, such
+as to the layer's edges. Table column widths and row heights, outline widths
+and image spans are cut to 65,536 cells, the most a layer can have on a side.
+A layer size that is still too big is refused (`LayerTooLarge`). Handles and
+ids are never changed. A number that doesn't fit its field's type at all,
+such as a negative `row`, fails to decode.
+
 **Error names** are the names in the table below. They appear as an error
 response's `message` and as the `code` string in a `get_errors` entry.
 
@@ -336,6 +345,7 @@ response's `message` and as the `code` string in a `get_errors` entry.
 |---|---|
 | `UnknownMethod` | any unrecognised method name |
 | `NotARequest` | `load_image` sent without an `id` |
+| `InvalidNumber` | any message with a NaN in its params, which only MessagePack can carry |
 | `UnknownProperty` | `get_property` / `set_property` |
 | `ReadOnlyProperty` | `set_property` on a get-only property, or `size`/`visibility` on a root layer |
 | `WrongScrollMode` | `content_extent` set on a layer whose `scroll_mode` is `host` |

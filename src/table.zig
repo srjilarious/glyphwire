@@ -574,7 +574,9 @@ pub const Table = struct {
         self.painted = .{
             .row = painted_top,
             .col = self.col,
-            .rows = painted_bottom - painted_top,
+            // Saturating: a table anchored further below the viewport than
+            // the layer can scroll ends up wholly off screen.
+            .rows = painted_bottom -| painted_top,
             .cols = content_width + 2 * border_pad,
         };
         self.revision += 1;

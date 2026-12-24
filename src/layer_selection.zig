@@ -163,8 +163,8 @@ pub const LayerSelection = struct {
     /// metadata id, so they follow their content on their own.
     pub fn noteScrolled(self: *LayerSelection, history_len: usize) void {
         if (self.range) |*s| {
-            s.anchor.above += 1;
-            s.active.above += 1;
+            s.anchor.above +|= 1;
+            s.active.above +|= 1;
             const max_above = @max(s.anchor.above, s.active.above);
             if (max_above > @as(i64, @intCast(history_len))) self.range = null;
         }

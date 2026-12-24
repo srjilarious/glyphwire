@@ -324,3 +324,19 @@ pub fn msgpackBatchResponseSplicesSubResponsesTest(io: std.Io, alloc: std.mem.Al
     try testz.expectEqual(v.value.result.responses[0].id, 1);
     try testz.expectEqual(v.value.result.responses[0].result.handle, 5);
 }
+
+/// 2^64 as a float is exactly one past what a `u64` holds, but it compares
+/// equal to `maxInt(u64)` converted to one.
+pub fn floatAtIntegerLimitIsOverflowTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    const two_64 = try msgpack.encodeAlloc(alloc, @as(f64, 18446744073709551616.0), .{});
+    defer alloc.free(two_64);
+    try testz.expectError(msgpack.decodeLeaky(u64, alloc, two_64, .{}), error.Overflow);
+    const two_63 = try msgpack.encodeAlloc(alloc, @as(f64, 9223372036854775808.0), .{});
+    defer alloc.free(two_63);
+    try testz.expectError(msgpack.decodeLeaky(i64, alloc, two_63, .{}), error.Overflow);
+    try testz.expectEqual(try msgpack.decodeLeaky(u64, alloc, two_63, .{}), @as(u64, 1) << 63);
+    const max_u8 = try msgpack.encodeAlloc(alloc, @as(f64, 255.0), .{});
+    defer alloc.free(max_u8);
+    try testz.expectEqual(try msgpack.decodeLeaky(u8, alloc, max_u8, .{}), 255);
+}
