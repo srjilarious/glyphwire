@@ -96,7 +96,8 @@ pub fn main(init: std.process.Init) !void {
             .{ .longName = "bytes", .description = "Show sizes as a raw byte count instead of KB/MB/GB (wins unless -h is also given)", .maxNumParams = 0 },
             .{ .longName = "git", .description = "Show git status: ignored entries dimmed, a mark after changed ones (on by default; ls.conf.lua git). Wins over --no-git if both are given", .maxNumParams = 0 },
             .{ .longName = "no-git", .description = "Don't show git status", .maxNumParams = 0 },
-            .{ .longName = "tree", .description = "Show directories with everything below them, and named files under their directories, as a tree. Directories git ignores are shown but not opened. With -l, size and time follow the name", .maxNumParams = 0 },
+            .{ .longName = "tree", .description = "Show directories with everything below them, and named files under their directories, as a tree. What git ignores is left out and counted at the end. With -l, size and time follow the name", .maxNumParams = 0 },
+            .{ .longName = "ignored", .description = "With --tree, show what git ignores too", .maxNumParams = 0 },
             .{ .longName = "depth", .description = "With --tree, how many levels to show below each directory (default all)", .minNumParams = 1, .maxNumParams = 1, .valueName = "n" },
             .{ .longName = "help", .description = "Print this help and exit", .skipsPositionalChecks = true },
             .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
@@ -132,6 +133,8 @@ pub fn main(init: std.process.Init) !void {
         null;
 
     const as_tree = args.hasOption("tree");
+    const show_ignored = args.hasOption("ignored");
+    if (show_ignored and !as_tree) cli.fail(io, "gw-ls: --ignored needs --tree\n", .{});
     const depth: ?usize = if (args.optionVal("depth")) |text| depth: {
         if (!as_tree) cli.fail(io, "gw-ls: --depth needs --tree\n", .{});
         const n = std.fmt.parseInt(usize, text, 10) catch 0;
@@ -176,12 +179,14 @@ pub fn main(init: std.process.Init) !void {
         .raw_bytes = raw_bytes,
         .git = git_flag,
         .tree = as_tree,
+        .ignored = show_ignored,
         .depth_flag = if (depth) |n| try std.fmt.bufPrint(&depth_buf, "--depth={d}", .{n}) else null,
     }, &args_buf);
 
     if (as_tree) {
         try runTree(init, operands, &problems, .{
             .show_hidden = show_hidden,
+            .show_ignored = show_ignored,
             .stat = long_list,
             .depth = depth,
         }, .{
@@ -1349,21 +1354,26 @@ fn runTree(init: std.process.Init, operands: []const []const u8, problems: *Prob
 
     var git: pathgit.PathGit = .init(io, alloc, arena);
     defer git.deinit();
-    var opts = options;
+    // Added even with git status off: what's ignored is then read from the
+    // `.gitignore` files of the same repositories.
+    for (kept.items) |op| try git.add(op.path, op.is_dir);
     if (style.git_timeout_ms) |timeout_ms| {
         const deadline = std.Io.Timestamp.now(io, .awake).toMilliseconds() + timeout_ms;
-        for (kept.items) |op| try git.add(op.path, op.is_dir);
         try git.start();
         git.finish(deadline);
-        opts.git = &git;
     }
+    var opts = options;
+    opts.git = &git;
 
     // Connected before the walk, so the row limit is only for a window.
     var client = glyphwire.Client.connectFromEnv(io, alloc, init.environ_map) catch {
         const built = try tree.build(io, arena, kept.items, opts);
         try treeProblems(alloc, built, problems);
         problems.printToStderr(io);
-        return ignoreClosedPipe(writePlainTree(io, arena, built, options.stat, style.raw_bytes));
+        try ignoreClosedPipe(writePlainTree(io, arena, built, options.stat, style.raw_bytes));
+        // On stderr, so `| wc -l` and the like only get the tree.
+        if (try hiddenNote(arena, built)) |note| std.debug.print("{s}\n", .{note});
+        return;
     };
     defer client.deinit();
     opts.max_entries = max_tree_rows;
@@ -1371,6 +1381,27 @@ fn runTree(init: std.process.Init, operands: []const []const u8, problems: *Prob
     try treeProblems(alloc, built, problems);
     try problems.draw(&client);
     try writeTree(&client, arena, built, options.stat, style);
+    if (try hiddenNote(arena, built)) |note| {
+        try client.writeText(note, .{ .fg = detail_color });
+        try client.writeText("\n", .{});
+    }
+}
+
+/// The closing line saying how much git ignores was left out, or null for
+/// nothing.
+fn hiddenNote(arena: std.mem.Allocator, built: tree.Tree) !?[]const u8 {
+    const files = built.hidden_files;
+    const dirs = built.hidden_dirs;
+    if (files + dirs == 0) return null;
+    const file_text = try std.fmt.allocPrint(arena, "{d} ignored {s}", .{ files, if (files == 1) "file" else "files" });
+    const dir_text = try std.fmt.allocPrint(arena, "{d} ignored {s}", .{ dirs, if (dirs == 1) "directory" else "directories" });
+    const what = if (dirs == 0)
+        file_text
+    else if (files == 0)
+        dir_text
+    else
+        try std.fmt.allocPrint(arena, "{s} and {s}", .{ file_text, dir_text });
+    return try std.fmt.allocPrint(arena, "{s} not shown (--ignored shows them)", .{what});
 }
 
 /// Notes the directory operands that couldn't be read. One further down

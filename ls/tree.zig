@@ -12,13 +12,18 @@
 //! that hold nothing but one more directory are drawn as one row
 //! (`/media/video/`), or an absolute path would start with a staircase.
 //!
-//! **What isn't opened.** A symlink to a directory (which also means a
-//! link can't loop the tree), a directory git ignores, and `.git` are
-//! listed but not opened. Naming one on the command line opens it, and
-//! inside an ignored directory named that way everything is. Whether a
-//! directory is ignored comes from `git status` when it answered
-//! (`Options.git`), else from the `.gitignore` files met on the way down,
-//! so a slow or switched-off git doesn't dump `zig-cache` on the screen.
+//! **Ignored entries.** What git ignores is left out and counted
+//! (`Tree.hidden_files`, `hidden_dirs`) unless `Options.show_ignored`.
+//! That goes for operands too: the shell expands `**/*.md` without
+//! looking at `.gitignore`, and gw-ls can't tell those paths from typed
+//! ones. A single operand is always shown, with everything in it, so
+//! `gw-ls --tree zig-out` works. Whether an entry is ignored comes from
+//! `git status` when it answered (`Options.git`), else from the
+//! `.gitignore` files, so a slow or switched-off git doesn't dump
+//! `zig-cache` on the screen.
+//!
+//! A symlink to a directory (which also means a link can't loop the tree)
+//! and `.git` are listed but not opened, unless named.
 //!
 //! Every allocation comes from the arena given to `build`.
 
@@ -39,7 +44,10 @@ pub const Options = struct {
     depth: ?usize = null,
     /// Stop after this many entries (`Tree.truncated`), or null.
     max_entries: ?usize = null,
-    /// Finished git runs covering the operands, or null for none.
+    /// Show what git ignores, and open such directories.
+    show_ignored: bool = false,
+    /// Has every operand `add`ed, and finished if git status is wanted.
+    /// Null looks at `.gitignore` files from each operand down only.
     git: ?*PathGit = null,
 };
 
@@ -61,6 +69,8 @@ pub const Node = struct {
 
     /// A directory operand: listed whatever its depth or ignore state.
     listed: bool = false,
+    /// An operand or on the way to one, so never left out.
+    placed: bool = false,
     /// Only here to hold operands below it.
     implied: bool = false,
     /// The path to open it by.
@@ -77,16 +87,34 @@ pub const Tree = struct {
     roots: []const *Node,
     /// `max_entries` was reached and entries are missing.
     truncated: bool,
+    /// Ignored entries left out. What is in a directory left out isn't
+    /// counted, since it was never read.
+    hidden_files: usize,
+    hidden_dirs: usize,
 };
 
 pub fn build(io: std.Io, arena: std.mem.Allocator, operands: []const Operand, opts: Options) !Tree {
     var b: Builder = .{ .io = io, .arena = arena, .opts = opts, .ignores = .{ .alloc = arena } };
     var top: std.StringArrayHashMapUnmanaged(*Node) = .empty;
-    for (operands) |op| try b.place(&top, op);
-    for (top.values()) |node| try b.expand(node, 0, "");
+    for (operands) |op| {
+        if (operands.len > 1 and !opts.show_ignored and try b.operandIgnored(op)) {
+            b.hide(op.is_dir);
+            continue;
+        }
+        try b.place(&top, op);
+    }
+    for (top.values()) |node| {
+        if (b.gitState(node)) |state| node.git = state;
+        try b.expand(node, 0, "");
+    }
     sortNodes(&top);
     for (top.values()) |*node| node.* = try b.merged(node.*);
-    return .{ .roots = top.values(), .truncated = b.truncated };
+    return .{
+        .roots = top.values(),
+        .truncated = b.truncated,
+        .hidden_files = b.hidden_files,
+        .hidden_dirs = b.hidden_dirs,
+    };
 }
 
 const Builder = struct {
@@ -97,6 +125,13 @@ const Builder = struct {
     ignores: gitignore.Stack,
     count: usize = 0,
     truncated: bool = false,
+    hidden_files: usize = 0,
+    hidden_dirs: usize = 0,
+
+    fn operandIgnored(self: *Builder, op: Operand) !bool {
+        const g = self.opts.git orelse return false;
+        return g.isIgnored(try g.realPath(op.path, op.is_dir) orelse return false, op.is_dir);
+    }
 
     /// Finds or makes the node for `op` and every directory leading to it.
     fn place(self: *Builder, top: *std.StringArrayHashMapUnmanaged(*Node), op: Operand) !void {
@@ -118,6 +153,7 @@ const Builder = struct {
                 gop.value_ptr.* = try self.arena.create(Node);
                 gop.value_ptr.*.* = try self.nodeAt(path, part);
                 gop.value_ptr.*.implied = !last;
+                gop.value_ptr.*.placed = true;
                 self.count += 1;
             }
             const node = gop.value_ptr.*;
@@ -157,56 +193,76 @@ const Builder = struct {
     }
 
     /// Lists `node` when it is an operand or `levels` allow, then goes on
-    /// below it. `rel` is its path from the last operand above it, which
-    /// the `.gitignore` files in scope are relative to.
+    /// below it. `rel` is its path as the `.gitignore` files in scope see
+    /// it: from the repository's top, or from the last operand above it
+    /// outside one.
     fn expand(self: *Builder, node: *Node, levels: usize, rel: []const u8) anyerror!void {
         // An operand starts afresh: its own depth, its own ignore files.
         const base = self.ignores.base;
-        defer self.ignores.base = base;
-        if (node.listed) self.ignores.base = self.ignores.frames.items.len;
-        const here = if (node.listed) "" else rel;
+        const frames = self.ignores.frames.items.len;
+        defer {
+            while (self.ignores.frames.items.len > frames) self.ignores.pop();
+            self.ignores.base = base;
+        }
+        var here = rel;
+        if (node.listed) {
+            self.ignores.base = frames;
+            here = "";
+            if (node.real) |real| if (self.opts.git) |g| {
+                here = try g.pushScope(&self.ignores, real);
+                if (try g.isIgnored(real, true)) node.git = .ignored;
+            };
+        }
         const left = if (node.listed) self.opts.depth orelse std.math.maxInt(usize) else levels;
 
-        if (node.real) |real| {
-            if (self.opts.git) |g| node.git = g.state(real) orelse node.git;
+        if (left > 0) {
+            _ = try self.ignores.pushDir(self.io, node.path, here);
+            try self.list(node);
         }
 
-        const pushed = left > 0 and try self.ignores.pushDir(self.io, node.path, here);
-        defer if (pushed) self.ignores.pop();
-        if (left > 0) try self.list(node);
-
+        var kept: std.StringArrayHashMapUnmanaged(*Node) = .empty;
         for (node.children.values()) |child| {
             const child_rel = try joinPath(self.arena, here, child.entry.name);
-            if (child.real) |real| {
-                if (self.opts.git) |g| child.git = g.state(real) orelse .none;
-            }
             const is_dir = child.entry.kind == .directory;
-            const closed = is_dir and self.staysClosed(node, child, child_rel);
+            const known = self.gitState(child);
+            if (known) |state| child.git = state;
+            if (self.isIgnored(child, known, child_rel, is_dir)) {
+                child.git = .ignored;
+                // Everything in an ignored directory is ignored; one that
+                // is shown anyway was asked for.
+                if (!child.placed and !self.opts.show_ignored and node.git != .ignored) {
+                    self.hide(is_dir);
+                    self.count -= 1;
+                    continue;
+                }
+            }
+            // Never worth reading, and as good as ignored.
+            const closed = std.mem.eql(u8, child.entry.name, ".git");
+            if (closed) child.git = .ignored;
             if (is_dir or child.listed or child.children.count() > 0) {
                 try self.expand(child, if (closed or !is_dir) 0 else left -| 1, child_rel);
             }
+            try kept.put(self.arena, child.entry.name, child);
         }
+        node.children = kept;
         sortNodes(&node.children);
     }
 
-    /// Whether `child`, a directory `node` lists, is shown without its
-    /// contents. Marks one ignored that only a `.gitignore` says is, so it
-    /// is dimmed the same.
-    fn staysClosed(self: *Builder, node: *const Node, child: *Node, rel: []const u8) bool {
-        if (std.mem.eql(u8, child.entry.name, ".git")) {
-            child.git = .ignored;
-            return true;
-        }
-        // Everything in an ignored directory is ignored; one that was
-        // opened anyway was asked for.
-        if (child.git == .ignored) return node.git != .ignored;
-        const known = if (child.real) |real| (if (self.opts.git) |g| g.state(real) != null else false) else false;
+    fn gitState(self: *const Builder, node: *const Node) ?gitstatus.State {
+        const g = self.opts.git orelse return null;
+        return g.state(node.real orelse return null);
+    }
+
+    fn isIgnored(self: *const Builder, child: *const Node, known: ?gitstatus.State, rel: []const u8, is_dir: bool) bool {
+        if (child.git == .ignored) return true;
         // To the repository around it, a repository nested in it is one
         // untracked directory, whose own ignore files it doesn't read.
-        if (known and child.git != .untracked) return false;
-        if (!self.ignores.isIgnored(rel, true)) return false;
-        child.git = .ignored;
-        return true;
+        if (known) |state| if (state != .untracked) return false;
+        return self.ignores.isIgnored(rel, is_dir);
+    }
+
+    fn hide(self: *Builder, is_dir: bool) void {
+        if (is_dir) self.hidden_dirs += 1 else self.hidden_files += 1;
     }
 
     /// Adds `node`'s directory entries that aren't among its children yet.

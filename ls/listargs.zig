@@ -22,12 +22,13 @@ pub const Display = struct {
     /// `--git` / `--no-git` as given, or null to leave it to `ls.conf.lua`.
     git: ?bool = null,
     tree: bool = false,
+    ignored: bool = false,
     /// `--depth N` as given, already a flag (`--depth=N`), or null.
     depth_flag: ?[]const u8 = null,
 };
 
 /// The most `args` ever returns.
-pub const max = 7;
+pub const max = 8;
 
 /// `d` as gw-ls flags, in `buf`.
 pub fn args(d: Display, buf: *[max][]const u8) []const []const u8 {
@@ -52,6 +53,10 @@ pub fn args(d: Display, buf: *[max][]const u8) []const []const u8 {
     }
     if (d.tree) {
         buf[n] = "--tree";
+        n += 1;
+    }
+    if (d.ignored) {
+        buf[n] = "--ignored";
         n += 1;
     }
     if (d.depth_flag) |flag| {

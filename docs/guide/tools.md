@@ -24,6 +24,7 @@ table. The table is kept by the window, not the program, so long after
 | `--bytes` | Sizes as a byte count instead of KB / MB / GB |
 | `--git` / `--no-git` | Show or hide git status (shown by default) |
 | `--tree` | A tree of everything below each directory |
+| `--ignored` | With `--tree`, include what git ignores |
 | `--depth n` | With `--tree`, show only `n` levels below each directory |
 
 Inside a git working tree, files git ignores are dimmed and changed ones
@@ -62,9 +63,11 @@ expands:
 gw-ls --tree **/*.mkv
 ```
 
-Directories git ignores, and `.git`, are shown dimmed but not opened
-unless you name them, and symlinks are never followed. Deleted files
-aren't in a tree. With `-l`, size and modified time follow the name; `-L`
+What git ignores is left out, including files a wildcard matched, and a
+dim line at the end says how many entries that was. `--ignored` shows
+them. A single path is always shown, so `gw-ls --tree zig-out` works on
+an ignored directory. Symlinks aren't followed, and deleted files aren't
+in a tree. With `-l`, size and modified time follow the name; `-L`
 and `-S` change nothing. A tree in a window stops at 20,000 entries and
 says so; outside glyphwire it is printed with `├──` lines and no limit.
 

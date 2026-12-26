@@ -11,6 +11,7 @@
 //! as typed may go through a symlink or `..`.
 
 const std = @import("std");
+const gitignore = @import("applib").gitignore;
 const gitstatus = @import("applib").gitstatus;
 
 pub const PathGit = struct {
@@ -54,6 +55,68 @@ pub const PathGit = struct {
         if (!gop.found_existing) gop.value_ptr.* = .{};
         const below = relative(top, real) orelse return;
         try gop.value_ptr.pathspecs.append(self.arena, if (below.len == 0) "." else below);
+
+        // A repository checked out inside the one we're in (a vendored
+        // clone) doesn't know that the outer one ignores it: ask that too.
+        const outer = ((try self.lookUp(".")) orelse return).top orelse return;
+        const inner = relative(outer, top) orelse return;
+        if (inner.len == 0) return;
+        const outer_gop = try self.repos.getOrPut(self.arena, outer);
+        if (!outer_gop.found_existing) outer_gop.value_ptr.* = .{};
+        const specs = &outer_gop.value_ptr.pathspecs;
+        for (specs.items) |spec| if (std.mem.eql(u8, spec, inner)) return;
+        try specs.append(self.arena, inner);
+    }
+
+    /// Whether a repository `add` found ignores `real`. Goes by git where
+    /// it answered, else by the `.gitignore` files from the repository's
+    /// top down, so this works without `start` too.
+    pub fn isIgnored(self: *const PathGit, real: []const u8, is_dir: bool) !bool {
+        for (self.repos.keys(), self.repos.values()) |top, *repo| {
+            const below = relative(top, real) orelse continue;
+            if (below.len == 0) continue;
+            if (repo.marks) |*marks| {
+                if (marks.get(below) == .ignored) return true;
+                continue;
+            }
+            var ignores: gitignore.Stack = .{ .alloc = self.alloc };
+            defer ignores.deinit();
+            if (try self.pushAbove(&ignores, top, below)) return true;
+            if (ignores.isIgnored(below, is_dir)) return true;
+        }
+        return false;
+    }
+
+    /// Pushes the `.gitignore` files that govern `real` (a listed
+    /// directory) from above it, and returns its path from the
+    /// repository's top, which those are relative to. Empty outside a
+    /// repository. The caller pops.
+    pub fn pushScope(self: *const PathGit, ignores: *gitignore.Stack, real: []const u8) ![]const u8 {
+        var best: ?struct { top: []const u8, below: []const u8 } = null;
+        for (self.repos.keys()) |top| {
+            const below = relative(top, real) orelse continue;
+            if (best == null or below.len < best.?.below.len) best = .{ .top = top, .below = below };
+        }
+        const b = best orelse return "";
+        if (b.below.len > 0) _ = try self.pushAbove(ignores, b.top, b.below);
+        return b.below;
+    }
+
+    /// Pushes the ignore files of `top` and every directory between it
+    /// and `below`. True when one of those directories is itself ignored,
+    /// and `below` with it.
+    fn pushAbove(self: *const PathGit, ignores: *gitignore.Stack, top: []const u8, below: []const u8) !bool {
+        _ = try ignores.pushDir(self.io, top, "");
+        var ignored = false;
+        var at: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, below, at, '/')) |slash| : (at = slash + 1) {
+            const dir = below[0..slash];
+            if (ignores.isIgnored(dir, true)) ignored = true;
+            const path = try std.fs.path.join(self.alloc, &.{ top, dir });
+            defer self.alloc.free(path);
+            _ = try ignores.pushDir(self.io, path, dir);
+        }
+        return ignored;
     }
 
     /// Starts one git per repository. One that can't be started leaves
