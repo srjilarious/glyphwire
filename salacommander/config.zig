@@ -25,6 +25,7 @@ const glyphwire = @import("glyphwire");
 const dividerconf = @import("dividerconf");
 const themeconf = @import("themeconf");
 const shellpanel = @import("applib").shellpanel;
+const names = @import("applib").names;
 const WatchMode = @import("applib").inotify.Mode;
 const gitmarks = @import("gitmarks.zig");
 
@@ -52,6 +53,9 @@ pub const OperationQuestions = enum {
 pub const Config = struct {
     view: pane_mod.ViewMode = .small,
     show_hidden: bool = false,
+    /// Where a file name too long for its column is cut; null follows the
+    /// window's `name_ellipsis` (`applib/names.zig`).
+    name_ellipsis: ?names.Ellipsis = null,
     /// Icon height caps in pixels, as `gw-ls` has them.
     large_icon_px: u32 = 32,
     small_icon_px: u32 = 16,
@@ -177,6 +181,7 @@ const Apply = struct {
         const cfg = self.cfg;
         if (conf.enumValue(lua, pane_mod.ViewMode, "view")) |v| cfg.view = v;
         if (conf.boolean(lua, "show_hidden")) |v| cfg.show_hidden = v;
+        if (conf.enumValue(lua, names.Ellipsis, "name_ellipsis")) |v| cfg.name_ellipsis = v;
         if (conf.boolean(lua, "restore_session")) |v| cfg.restore_session = v;
         if (conf.enumValue(lua, WatchMode, "dir_watch")) |v| cfg.dir_watch = v;
         if (conf.boolean(lua, "git_status")) |v| cfg.git_status = v;

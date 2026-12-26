@@ -2372,6 +2372,79 @@ pub fn lsTreeRowsCarryAbsolutePathsTest(_: std.Io, alloc: std.mem.Allocator) !vo
     }
 }
 
+/// `gw-ls -G -l` on a directory with an ignored file: that one is left out
+/// and counted, and a name too long for its column keeps its extension.
+pub fn lsHidesIgnoredAndCutsNamesInTheMiddleTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const tmp_name = try std.fmt.allocPrint(alloc, "gwignored-{d}", .{std.Thread.getCurrentId()});
+    defer alloc.free(tmp_name);
+    try std.Io.Dir.cwd().createDirPath(io, tmp_name);
+    defer std.Io.Dir.cwd().deleteTree(io, tmp_name) catch {};
+    var dir = try std.Io.Dir.cwd().openDir(io, tmp_name, .{});
+    defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = ".gitignore", .data = "*.tmp\n" });
+    try dir.writeFile(io, .{ .sub_path = "junk.tmp", .data = "" });
+    try dir.writeFile(io, .{ .sub_path = "a-very-long-name-that-can-not-fit-in-the-column-at-all.mkv", .data = "" });
+
+    var ctx = try glyphwire.Context.init(alloc, 80, 24, 0);
+    defer ctx.deinit();
+    try ctx.registerIcon("file/video", @enumFromInt(1));
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-ls-ignored-e2e-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
+
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try std.process.currentPath(io, &cwd_buf)];
+    const ls_path = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/gw-ls", .{cwd});
+    defer alloc.free(ls_path);
+    var environ_map = std.process.Environ.Map.init(alloc);
+    defer environ_map.deinit();
+    try helpers.putSessionEnv(&environ_map, socket_path);
+
+    var child = try spawnChecked(io, .{
+        .argv = &.{ ls_path, "-G", "-l", "-S", tmp_name },
+        .environ_map = &environ_map,
+    });
+    const term = try child.wait(io);
+    try testz.expectTrue(term.success());
+
+    var reporter = try helpers.connectReporter(io, alloc, socket_path);
+    defer reporter.deinit();
+    var attempts: usize = 0;
+    while (true) : (attempts += 1) {
+        var snap = try reporter.getCells(.{});
+        defer snap.deinit();
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(alloc);
+        for (0..24) |row| {
+            for (0..80) |col| {
+                const g = snap.cellAt(row, col).grapheme;
+                try text.appendSlice(alloc, if (g.len == 0) " " else g);
+            }
+            try text.append(alloc, '\n');
+        }
+        // The note is the last thing drawn.
+        if (std.mem.indexOf(u8, text.items, "1 ignored file not shown (-g shows them)") == null) {
+            if (attempts == 500) return error.NoNote;
+            try io.sleep(.fromMilliseconds(10), .awake);
+            continue;
+        }
+        try testz.expectTrue(std.mem.indexOf(u8, text.items, "junk") == null);
+        const cut = std.mem.indexOf(u8, text.items, "\u{2026}") orelse return error.NotCut;
+        const end = std.mem.indexOf(u8, text.items, ".mkv") orelse return error.NotCut;
+        try testz.expectTrue(cut < end);
+        return;
+    }
+}
+
 /// Polls get_cells (briefly) until `cell(row,col)`'s grapheme matches, so
 /// this test doesn't race the shell's own asynchronous processing with a
 /// guessed fixed delay. 1000 attempts (~10s worst case) rather than a

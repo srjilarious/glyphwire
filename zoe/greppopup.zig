@@ -20,6 +20,7 @@
 //! are cut by `previewRuns`, which is pure and tested.
 
 const std = @import("std");
+const names = @import("applib").names;
 const glyphwire = @import("glyphwire");
 const applib = @import("applib");
 const popupframe = applib.popupframe;
@@ -385,7 +386,10 @@ pub const Popup = struct {
             const fg = if (selected) s.selected_fg else s.text_fg;
 
             label.clearRetainingCapacity();
-            try label.print(self.alloc, "{s}:{d} ", .{ displayPath(h.path, self.cwd), h.line.number });
+            // At most half the row, so the matched line always shows.
+            var fit_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const path = names.fit(&fit_buf, displayPath(h.path, self.cwd), self.list_cols / 2);
+            try label.print(self.alloc, "{s}:{d} ", .{ path, h.line.number });
             runs.clearRetainingCapacity();
             try runs.append(self.alloc, .{ .text = label.items, .fg = s.dim_fg });
             // The line without its indentation, its matches marked.

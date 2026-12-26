@@ -514,6 +514,10 @@ pub const Session = struct {
     /// glyphwire-host sets it from `host.conf.lua`'s
     /// `remote_clipboard_read` before serving.
     remote_clipboard_read: bool = true,
+    /// Where programs cut a file name too long for its place
+    /// (`get_display_options`). glyphwire-host sets it from
+    /// `host.conf.lua`'s `name_ellipsis` before serving.
+    name_ellipsis: core.NameEllipsis = .middle,
     /// The largest image `load_image` / `update_image` accept (review
     /// S4). glyphwire-host sets it from `host.conf.lua`'s
     /// `max_image_side` / `max_image_pixels` before serving, clamped.

@@ -7,6 +7,7 @@ const glyphwire = @import("glyphwire");
 const build_info = @import("build_info");
 const zargs = @import("zargunaught");
 const cli = @import("applib").cli;
+const names = @import("applib").names;
 const gridlayout = @import("applib").gridlayout;
 const lsfmt = @import("applib").format;
 const lsicons = @import("applib").icons;
@@ -96,8 +97,9 @@ pub fn main(init: std.process.Init) !void {
             .{ .longName = "bytes", .description = "Show sizes as a raw byte count instead of KB/MB/GB (wins unless -h is also given)", .maxNumParams = 0 },
             .{ .longName = "git", .description = "Show git status: ignored entries dimmed, a mark after changed ones (on by default; ls.conf.lua git). Wins over --no-git if both are given", .maxNumParams = 0 },
             .{ .longName = "no-git", .description = "Don't show git status", .maxNumParams = 0 },
-            .{ .longName = "tree", .description = "Show directories with everything below them, and named files under their directories, as a tree. What git ignores is left out and counted at the end. With -l, size and time follow the name", .maxNumParams = 0 },
-            .{ .longName = "ignored", .description = "With --tree, show what git ignores too", .maxNumParams = 0 },
+            .{ .longName = "tree", .description = "Show directories with everything below them, and named files under their directories, as a tree. What git ignores is left out and counted at the end unless -g is given. With -l, size and time follow the name", .maxNumParams = 0 },
+            .{ .longName = "ignored", .shortName = "g", .description = "Show what git ignores, dimmed: the default without --tree (ls.conf.lua show_ignored, tree_show_ignored). -a does too", .maxNumParams = 0 },
+            .{ .longName = "no-ignored", .shortName = "G", .description = "Leave out what git ignores and count it at the end. The last of -g and -G wins, so either can go in an alias", .maxNumParams = 0 },
             .{ .longName = "depth", .description = "With --tree, how many levels to show below each directory (default all)", .minNumParams = 1, .maxNumParams = 1, .valueName = "n" },
             .{ .longName = "help", .description = "Print this help and exit", .skipsPositionalChecks = true },
             .{ .longName = "version", .shortName = "V", .description = "Print the version and exit", .maxNumParams = 0, .skipsPositionalChecks = true },
@@ -133,8 +135,13 @@ pub fn main(init: std.process.Init) !void {
         null;
 
     const as_tree = args.hasOption("tree");
-    const show_ignored = args.hasOption("ignored");
-    if (show_ignored and !as_tree) cli.fail(io, "gw-ls: --ignored needs --tree\n", .{});
+    // `-g` / `-G` as given, the last one winning: an alias comes first on
+    // the command line, so what's typed after it can undo it either way.
+    var ignored_flag: ?bool = null;
+    for (args.options.items) |option| {
+        if (std.mem.eql(u8, option.name, "ignored")) ignored_flag = true;
+        if (std.mem.eql(u8, option.name, "no-ignored")) ignored_flag = false;
+    }
     const depth: ?usize = if (args.optionVal("depth")) |text| depth: {
         if (!as_tree) cli.fail(io, "gw-ls: --depth needs --tree\n", .{});
         const n = std.fmt.parseInt(usize, text, 10) catch 0;
@@ -153,6 +160,8 @@ pub fn main(init: std.process.Init) !void {
         defer alloc.free(dir);
         break :cfg lsconfig.loadFromDir(alloc, io, dir);
     };
+    const show_ignored = ignored_flag orelse
+        (show_hidden or if (as_tree) cfg.tree_show_ignored else cfg.show_ignored);
 
     // Operands that couldn't be read. Reported only after connecting:
     // gw-shell runs a job on a pty, which merges stderr into stdout, so
@@ -179,7 +188,7 @@ pub fn main(init: std.process.Init) !void {
         .raw_bytes = raw_bytes,
         .git = git_flag,
         .tree = as_tree,
-        .ignored = show_ignored,
+        .ignored = ignored_flag,
         .depth_flag = if (depth) |n| try std.fmt.bufPrint(&depth_buf, "--depth={d}", .{n}) else null,
     }, &args_buf);
 
@@ -193,18 +202,32 @@ pub fn main(init: std.process.Init) !void {
             .git_timeout_ms = if (git_flag orelse cfg.git) cfg.git_timeout_ms else null,
             .raw_bytes = raw_bytes,
             .list_args = list_args,
+            .name_ellipsis = cfg.name_ellipsis,
         });
         if (problems.lines.items.len > 0) std.process.exit(2);
         return;
     }
 
-    const listings = try classifyAndList(io, alloc, operands, show_hidden, long_list, &problems);
+    var listings = try classifyAndList(io, alloc, operands, show_hidden, long_list, &problems);
     defer freeListings(alloc, listings);
-    if (git_flag orelse cfg.git) try addGitStates(io, alloc, listings, cfg.git_timeout_ms, show_hidden);
+    const git_timeout: ?u32 = if (git_flag orelse cfg.git) cfg.git_timeout_ms else null;
+    var hidden: Hidden = .{};
+    if (git_timeout != null or !show_ignored) {
+        var git_arena: std.heap.ArenaAllocator = .init(alloc);
+        defer git_arena.deinit();
+        var paths: pathgit.PathGit = .init(io, alloc, git_arena.allocator());
+        defer paths.deinit();
+        try addGitStates(io, alloc, listings, &paths, git_timeout, show_hidden, show_ignored);
+        if (!show_ignored) hidden = try dropIgnored(alloc, &listings, &paths, operands.len == 1);
+    }
+    var note_arena: std.heap.ArenaAllocator = .init(alloc);
+    defer note_arena.deinit();
+    const note = try hiddenNote(note_arena.allocator(), hidden);
 
     if (glyphwire.Client.connectFromEnv(io, alloc, init.environ_map)) |connected| {
         var client = connected;
         defer client.deinit();
+        names.load(&client, cfg.name_ellipsis);
         try problems.draw(&client);
         for (listings, 0..) |listing, i| {
             // A blank separator row between blocks (only when there's more
@@ -226,9 +249,11 @@ pub fn main(init: std.process.Init) !void {
                 try writeGrid(&client, listing.entries, listing.git, large, cfg, list_args);
             }
         }
+        if (note) |text| try drawNote(&client, text);
     } else |_| {
         problems.printToStderr(io);
         try ignoreClosedPipe(writePlain(io, listings, long_list, raw_bytes));
+        printNote(note);
     }
     // Like coreutils `ls`: an operand that couldn't be listed is exit 2.
     if (problems.lines.items.len > 0) std.process.exit(2);
@@ -299,6 +324,8 @@ const Listing = struct {
     /// Each entry's git state, parallel to `entries`, or empty when git
     /// status is off or unavailable (`addGitStates`). Owned.
     git: []GitState = &.{},
+    /// Left out by `dropIgnored`, which frees it.
+    dropped: bool = false,
 };
 
 /// The `FileEntry` for a path named on the command line that isn't a
@@ -387,12 +414,14 @@ fn isDirOperand(io: std.Io, op: []const u8) bool {
 }
 
 fn freeListings(alloc: std.mem.Allocator, listings: []Listing) void {
-    for (listings) |l| {
-        if (l.header) |h| alloc.free(h);
-        freeEntries(alloc, l.entries);
-        alloc.free(l.git);
-    }
+    for (listings) |l| freeListing(alloc, l);
     alloc.free(listings);
+}
+
+fn freeListing(alloc: std.mem.Allocator, l: Listing) void {
+    if (l.header) |h| alloc.free(h);
+    freeEntries(alloc, l.entries);
+    alloc.free(l.git);
 }
 
 /// One `git status` run feeding a directory operand's listing.
@@ -410,13 +439,19 @@ const GitRun = struct {
 /// (`addDeleted`), so it runs even for a directory that's empty on disk.
 /// The loose files take one run per repository (`pathgit`), not one per
 /// file or per directory: `gw-ls **/*.zig` names files in hundreds.
-fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeout_ms: u32, show_hidden: bool) !void {
-    const deadline = std.Io.Timestamp.now(io, .awake).toMilliseconds() + timeout_ms;
-
-    var arena_state: std.heap.ArenaAllocator = .init(alloc);
-    defer arena_state.deinit();
-    var loose: pathgit.PathGit = .init(io, alloc, arena_state.allocator());
-    defer loose.deinit();
+///
+/// Unless `show_ignored`, `loose` covers the listed directories too, for
+/// `dropIgnored`. That needs no git: with a null `timeout_ms` none runs,
+/// and `loose` goes by the `.gitignore` files.
+fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, loose: *pathgit.PathGit, timeout_ms: ?u32, show_hidden: bool, show_ignored: bool) !void {
+    for (listings) |listing| {
+        if (listing.dir) |dir| {
+            if (!show_ignored) try loose.add(dir, true);
+        } else {
+            for (listing.entries) |entry| try loose.add(entry.name, false);
+        }
+    }
+    const deadline = std.Io.Timestamp.now(io, .awake).toMilliseconds() + (timeout_ms orelse return);
 
     var runs: std.ArrayList(GitRun) = .empty;
     defer runs.deinit(alloc);
@@ -429,8 +464,6 @@ fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeo
             if (try gitstatus.start(io, alloc, dir, &.{"."})) |p| {
                 runs.appendAssumeCapacity(.{ .pending = p, .listing = li });
             }
-        } else {
-            for (listing.entries) |entry| try loose.add(entry.name, false);
         }
     }
     try loose.start();
@@ -458,6 +491,85 @@ fn addGitStates(io: std.Io, alloc: std.mem.Allocator, listings: []Listing, timeo
             state.* = (if (real) |r| loose.state(r) else null) orelse .none;
         }
     }
+}
+
+/// How many ignored entries a listing left out.
+const Hidden = struct { files: usize = 0, dirs: usize = 0 };
+
+/// Takes what git ignores out of `listings`, and counts it. Operands go
+/// too, since the shell expands `**/*.md` without looking at `.gitignore`,
+/// but not a lone one (`ls/tree.zig` has the same rule): that was asked
+/// for, with everything in it if it is itself ignored.
+fn dropIgnored(alloc: std.mem.Allocator, listings: *[]Listing, git: *pathgit.PathGit, lone_operand: bool) !Hidden {
+    var hidden: Hidden = .{};
+    var kept: usize = 0;
+    for (listings.*) |*listing| {
+        // A directory that couldn't be resolved keeps all its entries.
+        const dir_real = if (listing.dir) |dir| try git.realPath(dir, true) else null;
+        const dir_ignored = if (dir_real) |real| try git.isIgnored(real, true) else false;
+        if (dir_ignored and !lone_operand) {
+            hidden.dirs += 1;
+            listing.dropped = true;
+            continue;
+        }
+        const asked_for = dir_ignored or listing.dir != null and dir_real == null or listing.dir == null and lone_operand;
+        if (!asked_for) try dropIgnoredEntries(alloc, listing, git, dir_real, &hidden);
+        // Loose files that all went leave no block behind.
+        if (listing.dir == null and listing.entries.len == 0) listing.dropped = true;
+        if (!listing.dropped) kept += 1;
+    }
+
+    const left = try alloc.alloc(Listing, kept);
+    var n: usize = 0;
+    for (listings.*) |listing| {
+        if (listing.dropped) {
+            freeListing(alloc, listing);
+        } else {
+            left[n] = listing;
+            n += 1;
+        }
+    }
+    alloc.free(listings.*);
+    listings.* = left;
+    return hidden;
+}
+
+/// `dropIgnored` for one block's entries; `dir_real` is null for the loose
+/// files.
+fn dropIgnoredEntries(alloc: std.mem.Allocator, listing: *Listing, git: *pathgit.PathGit, dir_real: ?[]const u8, hidden: *Hidden) !void {
+    const drop = try alloc.alloc(bool, listing.entries.len);
+    defer alloc.free(drop);
+    var kept: usize = 0;
+    for (listing.entries, drop) |entry, *gone| {
+        const is_dir = entry.kind == .directory;
+        const real: ?[]const u8 = if (dir_real) |dir|
+            try std.fs.path.join(git.arena, &.{ dir, entry.name })
+        else
+            try git.realPath(entry.name, false);
+        // A deleted entry is there because git tracks it.
+        gone.* = !entry.deleted and real != null and try git.isIgnored(real.?, is_dir);
+        if (!gone.*) kept += 1;
+    }
+    if (kept == listing.entries.len) return;
+
+    const entries = try alloc.alloc(FileEntry, kept);
+    errdefer alloc.free(entries);
+    const states = try alloc.alloc(GitState, if (listing.git.len > 0) kept else 0);
+    var n: usize = 0;
+    for (listing.entries, drop, 0..) |entry, gone, i| {
+        if (gone) {
+            if (entry.kind == .directory) hidden.dirs += 1 else hidden.files += 1;
+            lsentries.freeEntry(alloc, entry);
+            continue;
+        }
+        entries[n] = entry;
+        if (states.len > 0) states[n] = listing.git[i];
+        n += 1;
+    }
+    alloc.free(listing.entries);
+    alloc.free(listing.git);
+    listing.entries = entries;
+    listing.git = states;
 }
 
 /// `addGitStates` for one directory listing whose git has finished.
@@ -839,13 +951,12 @@ fn writeGrid(client: *glyphwire.Client, entries: []const FileEntry, git: []const
                     entry.name,
                 else => entry.name,
             };
-            // A multi-column grid clips names to the column's name area
-            // (`gridlayout.truncateToCols`, same trailing-`…` shape the
-            // server-side table cells use) so a long name doesn't spill
+            // A multi-column grid cuts names to the column's name area
+            // (`names.fit`) so a long name doesn't spill
             // into the next column. A single-column listing keeps the
             // full name -- nothing to collide with.
             const name_text = if (grid.cols > 1)
-                gridlayout.truncateToCols(&name_buf, raw_name, grid.name_cols -| mark_cols)
+                names.fit(&name_buf, raw_name, grid.name_cols -| mark_cols)
             else
                 raw_name;
             const git_state = gitStateAt(git, index);
@@ -1115,7 +1226,7 @@ fn writeLongTable(client: *glyphwire.Client, entries: []const FileEntry, git: []
         // `focus`: every cell in a row shares one metadata id, so without
         // it Ctrl+PgUp would stop on the permissions column at the far
         // left. The filename is what you actually want the cursor on.
-        .{ .name = "Name", .width = name_width, .sortable = true, .case_insensitive = true, .focus = true },
+        .{ .name = "Name", .width = name_width, .sortable = true, .case_insensitive = true, .focus = true, .overflow = names.tableOverflow() },
     }, .{
         .borders = false,
         .alt_row_bg = role(.table_alt_row_bg),
@@ -1331,6 +1442,8 @@ const TreeStyle = struct {
     git_timeout_ms: ?u32,
     raw_bytes: bool,
     list_args: []const []const u8,
+    /// `ls.conf.lua`'s own setting.
+    name_ellipsis: ?names.Ellipsis,
 };
 
 /// `--tree`: builds the tree (`ls/tree.zig`) and draws it, as an outline
@@ -1371,27 +1484,36 @@ fn runTree(init: std.process.Init, operands: []const []const u8, problems: *Prob
         try treeProblems(alloc, built, problems);
         problems.printToStderr(io);
         try ignoreClosedPipe(writePlainTree(io, arena, built, options.stat, style.raw_bytes));
-        // On stderr, so `| wc -l` and the like only get the tree.
-        if (try hiddenNote(arena, built)) |note| std.debug.print("{s}\n", .{note});
+        printNote(try hiddenNote(arena, .{ .files = built.hidden_files, .dirs = built.hidden_dirs }));
         return;
     };
     defer client.deinit();
+    names.load(&client, style.name_ellipsis);
     opts.max_entries = max_tree_rows;
     const built = try tree.build(io, arena, kept.items, opts);
     try treeProblems(alloc, built, problems);
     try problems.draw(&client);
     try writeTree(&client, arena, built, options.stat, style);
-    if (try hiddenNote(arena, built)) |note| {
-        try client.writeText(note, .{ .fg = detail_color });
-        try client.writeText("\n", .{});
-    }
+    if (try hiddenNote(arena, .{ .files = built.hidden_files, .dirs = built.hidden_dirs })) |note| try drawNote(&client, note);
+}
+
+/// Draws `hiddenNote`'s line at the cursor, below the listing.
+fn drawNote(client: *glyphwire.Client, note: []const u8) !void {
+    try client.writeText(note, .{ .fg = detail_color });
+    try client.writeText("\n", .{});
+}
+
+/// The same without a window: on stderr, so `| wc -l` and the like only
+/// get the listing.
+fn printNote(note: ?[]const u8) void {
+    if (note) |text| std.debug.print("{s}\n", .{text});
 }
 
 /// The closing line saying how much git ignores was left out, or null for
 /// nothing.
-fn hiddenNote(arena: std.mem.Allocator, built: tree.Tree) !?[]const u8 {
-    const files = built.hidden_files;
-    const dirs = built.hidden_dirs;
+fn hiddenNote(arena: std.mem.Allocator, hidden: Hidden) !?[]const u8 {
+    const files = hidden.files;
+    const dirs = hidden.dirs;
     if (files + dirs == 0) return null;
     const file_text = try std.fmt.allocPrint(arena, "{d} ignored {s}", .{ files, if (files == 1) "file" else "files" });
     const dir_text = try std.fmt.allocPrint(arena, "{d} ignored {s}", .{ dirs, if (dirs == 1) "directory" else "directories" });
@@ -1401,7 +1523,7 @@ fn hiddenNote(arena: std.mem.Allocator, built: tree.Tree) !?[]const u8 {
         dir_text
     else
         try std.fmt.allocPrint(arena, "{s} and {s}", .{ file_text, dir_text });
-    return try std.fmt.allocPrint(arena, "{s} not shown (--ignored shows them)", .{what});
+    return try std.fmt.allocPrint(arena, "{s} not shown (-g shows them)", .{what});
 }
 
 /// Notes the directory operands that couldn't be read. One further down
@@ -1427,6 +1549,8 @@ fn writeTree(client: *glyphwire.Client, arena: std.mem.Allocator, built: tree.Tr
     var rows: std.ArrayList(TreeRow) = .empty;
     for (built.roots) |root| try flattenTree(arena, &rows, root, 0);
 
+    const layer = try client.getSize();
+    const indent = 2;
     // Tagged in batches: a round trip each would take seconds.
     const batch_size = 1000;
     const nodes = try arena.alloc(glyphwire.Client.OutlineNodeInput, rows.items.len);
@@ -1443,9 +1567,12 @@ fn writeTree(client: *glyphwire.Client, arena: std.mem.Allocator, built: tree.Tr
         var results = try batch.send();
         defer results.deinit();
         for (chunk, 0..) |row, i| {
+            // What the outline puts before the text: the indent, the ▾ and
+            // the icon with a space after it.
+            const row_cols = layer.cols -| (@as(usize, row.depth) * indent + glyphwire.outline_marker_cols + 2);
             nodes[start + i] = .{
                 .depth = row.depth,
-                .runs = try treeRuns(arena, row.node, long_list, style.raw_bytes),
+                .runs = try treeRuns(arena, row.node, long_list, style.raw_bytes, row_cols),
                 .icon = iconForEntry(row.node.entry),
                 .metadata_id = try results.metadataHandle(slots[i]),
                 .collapsible = row.node.children.count() > 0,
@@ -1453,9 +1580,8 @@ fn writeTree(client: *glyphwire.Client, arena: std.mem.Allocator, built: tree.Tr
         }
     }
 
-    const layer = try client.getSize();
     const cursor = try client.getCursor(.{});
-    const outline = try client.createOutline(null, cursor.row, 0, layer.cols, .{});
+    const outline = try client.createOutline(null, cursor.row, 0, layer.cols, .{ .indent = indent });
     try client.outlineSetNodes(outline, nodes);
 
     const state = try client.outlineGetState(outline);
@@ -1482,8 +1608,9 @@ fn flattenTree(arena: std.mem.Allocator, rows: *std.ArrayList(TreeRow), node: *c
     for (node.children.values()) |child| try flattenTree(arena, rows, child, depth +| 1);
 }
 
-/// One row's text: name, git mark, then dimmed what `-l` adds.
-fn treeRuns(arena: std.mem.Allocator, node: *const tree.Node, long_list: bool, raw_bytes: bool) ![]const glyphwire.Client.OutlineRunInput {
+/// One row's text: name, git mark, then dimmed what `-l` adds. The name is
+/// cut so all of it fits in `cols`, if given.
+fn treeRuns(arena: std.mem.Allocator, node: *const tree.Node, long_list: bool, raw_bytes: bool, cols: ?usize) ![]const glyphwire.Client.OutlineRunInput {
     var runs: std.ArrayList(glyphwire.Client.OutlineRunInput) = .empty;
     try runs.append(arena, .{ .text = try treeName(arena, node), .fg = nameColor(node.entry.kind, node.git) });
     if (node.git.mark()) |mark| {
@@ -1495,6 +1622,14 @@ fn treeRuns(arena: std.mem.Allocator, node: *const tree.Node, long_list: bool, r
     }
     if (node.problem) |err| {
         try runs.append(arena, .{ .text = try std.fmt.allocPrint(arena, "  ({s})", .{describeError(err)}), .fg = error_color });
+    }
+    if (cols) |limit| {
+        var rest: usize = 0;
+        for (runs.items[1..]) |run| rest += gridlayout.displayWidth(run.text);
+        const name = &runs.items[0].text;
+        const buf = try arena.alloc(u8, name.len + 3);
+        // In a very narrow window it's the details that go off the edge.
+        name.* = names.fit(buf, name.*, @max(limit -| rest, min_name_width));
     }
     return runs.items;
 }
@@ -1529,7 +1664,7 @@ fn writePlainTree(io: std.Io, arena: std.mem.Allocator, built: tree.Tree, long_l
 }
 
 fn writePlainNode(w: *std.Io.Writer, arena: std.mem.Allocator, node: *const tree.Node, long_list: bool, raw_bytes: bool) !void {
-    for (try treeRuns(arena, node, long_list, raw_bytes)) |run| try w.writeAll(run.text);
+    for (try treeRuns(arena, node, long_list, raw_bytes, null)) |run| try w.writeAll(run.text);
     try w.writeByte('\n');
 }
 

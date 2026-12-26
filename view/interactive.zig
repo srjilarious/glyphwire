@@ -47,6 +47,7 @@ const glyphwire = @import("glyphwire");
 const applib = @import("applib");
 const fullscreen = applib.fullscreen;
 const imagefolder = applib.imagefolder;
+const names = applib.names;
 const zoom = glyphwire.zoom;
 const view_support = @import("view_support");
 const actions = view_support.actions;
@@ -525,7 +526,8 @@ pub const Ui = struct {
         try b.clear(.{ .layer = layer, .bg = bg_status });
 
         const name = self.folder.currentName();
-        try b.writeText(name, .{ .layer = layer, .row = 0, .col = 1, .fg = fg_name, .bg = bg_status, .max_cols = self.win.cols -| 2 });
+        var fit_buf: [std.fs.max_path_bytes]u8 = undefined;
+        try b.writeText(names.fit(&fit_buf, name, self.win.cols -| 2), .{ .layer = layer, .row = 0, .col = 1, .fg = fg_name, .bg = bg_status, .max_cols = self.win.cols -| 2 });
 
         // Where in the folder, the size, then the notice or the key hints.
         var buf: [160]u8 = undefined;

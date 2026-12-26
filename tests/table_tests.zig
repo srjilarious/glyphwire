@@ -1508,3 +1508,36 @@ pub fn tableWrapColumnGrowsRowTest(io: std.Io, alloc: std.mem.Allocator) !void {
     const sorted = try client.tableGetState(table);
     try testz.expectEqual(sorted.painted.rows, 4);
 }
+
+/// `.ellipsis_middle` keeps both ends, and a span after the name (gw-ls's
+/// git mark) keeps its own colour past the cut.
+pub fn tableCellCutInTheMiddleKeepsLaterSpanColoursTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 5, 0);
+    defer ctx.deinit();
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-table-cut-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    const thread = try std.Thread.spawn(.{}, serveOne, .{ &srv, alloc });
+    defer thread.join();
+    var client = try glyphwire.Client.connect(io, alloc, socket_path);
+    defer client.deinit();
+
+    const red: glyphwire.Color = .{ .r = 200, .g = 0, .b = 0, .a = 255 };
+    const blue: glyphwire.Color = .{ .r = 0, .g = 0, .b = 200, .a = 255 };
+    const table = try client.createTable(null, 0, 0, &.{
+        .{ .name = "Name", .width = 9, .overflow = .ellipsis_middle },
+    }, .{ .borders = false, .header_separator = false });
+    try client.tableSetRows(table, &.{
+        &.{.{ .display = "", .fg = blue, .spans = &.{ .{ .text = "abcdefghij.mkv" }, .{ .text = " *", .fg = red } } }},
+    });
+
+    var snap = try client.getCells(.{});
+    defer snap.deinit();
+    for ([_][]const u8{ "a", "b", "c", "d", "\u{2026}", "k", "v", " ", "*" }, 0..) |want, col| {
+        try testz.expectEqualStr(want, snap.cellAt(1, col).grapheme);
+    }
+    try testz.expectEqual(snap.cellAt(1, 6).fg.b, 200);
+    try testz.expectEqual(snap.cellAt(1, 8).fg.r, 200);
+}

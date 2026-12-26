@@ -66,10 +66,11 @@ pub const TableError = error{
 pub const ColumnKind = enum { text, number };
 
 /// What a body cell does with text wider than its column: `.ellipsis`
-/// (the default) keeps one line and ends it in "…"; `.wrap` word-wraps it
+/// (the default) keeps one line and ends it in "…"; `.ellipsis_middle`
+/// puts the "…" in its middle, for file names (`core.cutName`); `.wrap` word-wraps it
 /// (`WrapIterator`) onto as many lines as it needs, making its row taller.
 /// Headers always ellipsize.
-pub const TableOverflow = enum { ellipsis, wrap };
+pub const TableOverflow = enum { ellipsis, ellipsis_middle, wrap };
 
 pub const SortDirection = enum { none, ascending, descending };
 
@@ -791,6 +792,7 @@ pub const Table = struct {
             };
             switch (column.overflow) {
                 .ellipsis => writeCellRun(layer, mid_row, text_col, cell.display, text_width, column.h_align, pen, column.focus),
+                .ellipsis_middle => writeCutCellRun(layer, mid_row, text_col, cell.display, text_width, column.h_align, pen, column.focus, .middle),
                 .wrap => {
                     // Wrapped at the nominal width (see `wrapWidth`), each
                     // line padded out to the header's. The first line sits
@@ -926,18 +928,21 @@ fn drawBorderTile(layer: *Layer, ctx: *const Context, row: i64, col: usize, box_
 /// glyph's, so a cut-off struck run stays struck to the edge, and the
 /// padding takes the cell's plain ink, never a run's line or link.
 fn writeCellRun(layer: *Layer, row: i64, col: usize, text: []const u8, width: usize, h_align: HAlign, pen: CellPen, focus: bool) void {
+    writeCutCellRun(layer, row, col, text, width, h_align, pen, focus, .end);
+}
+
+/// `writeCellRun` with the "…" where `cut_at` puts it.
+fn writeCutCellRun(layer: *Layer, row: i64, col: usize, text_in: []const u8, width: usize, h_align: HAlign, pen: CellPen, focus: bool, cut_at: core.NameEllipsis) void {
     if (width == 0 or col >= layer.width) return;
     if (layer.rowAtSigned(row) == null) return; // row not in the retained buffer
     const end_col = @min(col + width, layer.width);
 
-    const text_width = stringWidth(text);
-    const truncate = text_width > width;
-    const keep: usize = if (truncate) width -| 1 else text_width;
-    const pad: usize = if (truncate) 0 else width - text_width;
-    const lead: usize = if (truncate) 0 else switch (h_align) {
+    const text = if (std.unicode.utf8ValidateSlice(text_in)) text_in else "";
+    var cut = core.cutName(text, width, cut_at);
+    const lead: usize = if (cut != null) 0 else switch (h_align) {
         .start => 0,
-        .end => pad,
-        .center => pad / 2,
+        .end => width - stringWidth(text),
+        .center => (width - stringWidth(text)) / 2,
     };
 
     const plain = pen.plain();
@@ -948,17 +953,21 @@ fn writeCellRun(layer: *Layer, row: i64, col: usize, text: []const u8, width: us
         c += 1;
     }
 
-    const view = std.unicode.Utf8View.init(text) catch (std.unicode.Utf8View.init("") catch unreachable);
-    var it = view.iterator();
-    var written: usize = 0; // display cells of the body written so far
+    var i: usize = 0;
     var last = plain; // the ink of the last glyph written, for the "…"
-    while (written < keep and c < end_col) {
-        const cp_bytes = it.nextCodepointSlice() orelse break;
-        const w = codepointWidth(std.unicode.utf8Decode(cp_bytes) catch 0xFFFD);
-        if (written + w > keep) break;
+    while (c < end_col) {
+        if (cut) |k| if (i == k.head) {
+            setCellText(layer, row, c, "\u{2026}", last.fg, last.bg, last.metadata_id, last.deco);
+            c += 1;
+            i = k.tail;
+            cut = null;
+            continue;
+        };
+        if (i >= text.len) break;
+        const cp_bytes = text[i..][0 .. std.unicode.utf8ByteSequenceLength(text[i]) catch 1];
         const body_start = c;
         const ink = pen.at(cp_bytes);
-        if (w == 2) {
+        if (codepointWidth(std.unicode.utf8Decode(cp_bytes) catch 0xFFFD) == 2) {
             if (c + 1 >= end_col) break; // wide glyph won't fit the column tail
             setCellWide(layer, row, c, cp_bytes, ink.fg, ink.bg, ink.metadata_id, ink.deco);
             c += 2;
@@ -969,15 +978,10 @@ fn writeCellRun(layer: *Layer, row: i64, col: usize, text: []const u8, width: us
         last = ink;
         // The first glyph of the body, once it's actually been written --
         // `setCell*` clears `meta_focus`, so the mark has to go on after.
-        if (focus and written == 0) {
+        if (focus and i == 0) {
             if (layer.cellSigned(row, body_start)) |bc| bc.meta_focus = true;
         }
-        written += w;
-    }
-
-    if (truncate and c < end_col) {
-        setCellText(layer, row, c, "\u{2026}", last.fg, last.bg, last.metadata_id, last.deco);
-        c += 1;
+        i += cp_bytes.len;
     }
 
     while (c < end_col) : (c += 1) setCellText(layer, row, c, " ", plain.fg, plain.bg, plain.metadata_id, .{});

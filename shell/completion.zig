@@ -29,6 +29,7 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const wordsplit = @import("applib").wordsplit;
 const lineedit = @import("applib").lineedit;
+const file_names = @import("applib").names;
 const complete = @import("shell_support").complete;
 const compctx = @import("shell_support").compctx;
 const ScriptEngine = @import("shell_support").script_engine.ScriptEngine;
@@ -895,9 +896,10 @@ pub fn recomputeAndDrawPicker(self: *Prompt, move_delta: isize) anyerror!void {
         try b.setCursor(top + i, 0, .{});
         try b.writeText(if (selected) "> " else "  ", .{ .fg = dim });
 
-        const name_cols = clipWidth(cand.name, name_w);
-        try b.writeText(cand.name[0..name_cols.bytes], .{ .fg = dim });
-        if (cand.source == .dir and name_cols.bytes == cand.name.len and name_cols.width < name_w) {
+        var fit_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const shown = file_names.fit(&fit_buf, cand.name, name_w);
+        try b.writeText(shown[0..clipWidth(shown, name_w).bytes], .{ .fg = dim });
+        if (cand.source == .dir and lineedit.cellWidth(cand.name) < name_w) {
             try b.writeText("/", .{ .fg = dim });
         }
 

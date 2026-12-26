@@ -333,7 +333,7 @@ pub const Layout = struct {
                     const cells = try a.alloc([]const u8, row.len);
                     for (0..h) |line| {
                         for (cells, row, tb.columns, wraps) |*out, c, col, *w| out.* = switch (col.overflow) {
-                            .ellipsis => if (line == 0) c.text else "",
+                            .ellipsis, .ellipsis_middle => if (line == 0) c.text else "",
                             .wrap => w.next() orelse "",
                         };
                         try pieces.append(alloc, .{ .row = r, .col = tb.col, .text = try tableRow(a, tb.columns, cells) });

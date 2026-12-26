@@ -5,8 +5,8 @@ Five smaller programs that mostly work from the shell: two that draw
 interactive output into the scrollback, the history picker behind
 Ctrl+R, an image viewer, and the remote end of an ssh session.
 
-This page covers `gw-ls` 0.13.0, `gw-grep` 0.10.1, `gw-hist` 0.9.0,
-`gw-view` 0.12.0 and `gw-agent` 0.10.0.
+This page covers `gw-ls` 0.13.0, `gw-grep` 0.11.0, `gw-hist` 0.10.0,
+`gw-view` 0.13.0 and `gw-agent` 0.10.0.
 
 ## gw-ls
 
@@ -24,7 +24,7 @@ table. The table is kept by the window, not the program, so long after
 | `--bytes` | Sizes as a byte count instead of KB / MB / GB |
 | `--git` / `--no-git` | Show or hide git status (shown by default) |
 | `--tree` | A tree of everything below each directory |
-| `--ignored` | With `--tree`, include what git ignores |
+| `-g`, `--ignored` / `-G`, `--no-ignored` | Show or hide what git ignores (shown by default, hidden with `--tree`) |
 | `--depth n` | With `--tree`, show only `n` levels below each directory |
 
 Inside a git working tree, files git ignores are dimmed and changed ones
@@ -33,6 +33,18 @@ get a mark after the name: ✖ conflict, ● modified, ✚ staged, » renamed,
 status comes from `git status`, and if that takes longer than
 `git_timeout_ms` (250 ms) the listing is drawn without marks rather than
 late.
+
+`-G` leaves ignored entries out, which suits a wildcard
+(`gw-ls -G **/*.md`): a dim line at the end says how many there were.
+`-g` shows them, and so does `-a`. The last of `-g` and `-G` wins, so
+one can go in an alias and the other undo it for a run; `show_ignored`
+and `tree_show_ignored` in `ls.conf.lua` set the defaults. A single path
+is always shown, so `gw-ls -G zig-out` still lists an ignored directory.
+
+A name too long for its column loses its middle (`Some Show…E07.mkv`),
+so the extension stays readable. `name_ellipsis = "end"` in
+[`host.conf.lua`](glyphwire.md#hostconflua) cuts the end instead, for
+every program, or in `ls.conf.lua` for gw-ls alone.
 
 ![gw-ls -S and gw-ls -l -S in a git working tree](../images/ls-git.png)
 
@@ -64,7 +76,7 @@ gw-ls --tree **/*.mkv
 ```
 
 What git ignores is left out, including files a wildcard matched, and a
-dim line at the end says how many entries that was. `--ignored` shows
+dim line at the end says how many entries that was. `-g` shows
 them. A single path is always shown, so `gw-ls --tree zig-out` works on
 an ignored directory. Symlinks aren't followed, and deleted files aren't
 in a tree. With `-l`, size and modified time follow the name; `-L`

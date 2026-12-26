@@ -9,6 +9,7 @@ const zargs = @import("zargunaught");
 const syntax = @import("applib").syntax;
 const homepath = @import("applib").homepath;
 const cli = @import("applib").cli;
+const names = @import("applib").names;
 
 const rg = @import("applib").rg;
 const nodes_mod = @import("nodes.zig");
@@ -178,7 +179,9 @@ pub fn main(init: std.process.Init) !void {
             .colors = .fromTheme(&th.theme),
             .hits_collapsed = !args.hasOption("expand"),
             .files_collapsed = args.hasOption("collapse"),
+            .path_cols = (try client.getSize()).cols -| glyphwire.outline_marker_cols,
         };
+        names.load(&client, null);
 
         if (!args.hasOption("syntax")) {
             try draw(&client, io, alloc, files, opts, cap);

@@ -1348,6 +1348,7 @@ pub const Dispatcher = struct {
         .{ "set_fg", notification(.context, handleSetFg) },
         .{ "set_underline", notification(.context, handleSetUnderline) },
         .{ "get_cell_metrics", request(.context, handleGetCellMetrics) },
+        .{ "get_display_options", request(.open, handleGetDisplayOptions) },
         .{ "create_metadata", request(.context, handleCreateMetadata) },
         .{ "destroy_metadata", notification(.context, handleDestroyMetadata) },
         .{ "get_metadata", request(.context, handleGetMetadata) },
@@ -3610,6 +3611,11 @@ pub const Dispatcher = struct {
             .cell_px_w = self.ctx.cell_px_w,
             .cell_px_h = self.ctx.cell_px_h,
         });
+    }
+
+    fn handleGetDisplayOptions(self: *Dispatcher, alloc: std.mem.Allocator, req: Envelope) anyerror!HandleResult {
+        const names: core.NameEllipsis = if (self.session) |s| s.name_ellipsis else .middle;
+        return self.reply(alloc, req, protocol.DisplayOptionsResult{ .name_ellipsis = @tagName(names) });
     }
 
     /// Builds an owned `core.TableStyle` from wire JSON -- `box_style`

@@ -69,15 +69,20 @@ pub const PathGit = struct {
     }
 
     /// Whether a repository `add` found ignores `real`. Goes by git where
-    /// it answered, else by the `.gitignore` files from the repository's
+    /// it answered for `real` itself, else by the `.gitignore` files from the repository's
     /// top down, so this works without `start` too.
     pub fn isIgnored(self: *const PathGit, real: []const u8, is_dir: bool) !bool {
         for (self.repos.keys(), self.repos.values()) |top, *repo| {
             const below = relative(top, real) orelse continue;
             if (below.len == 0) continue;
             if (repo.marks) |*marks| {
-                if (marks.get(below) == .ignored) return true;
-                continue;
+                switch (marks.get(below)) {
+                    .ignored => return true,
+                    // Git names an untracked directory without looking
+                    // inside, so what it ignores in there isn't known yet.
+                    .untracked => {},
+                    else => continue,
+                }
             }
             var ignores: gitignore.Stack = .{ .alloc = self.alloc };
             defer ignores.deinit();

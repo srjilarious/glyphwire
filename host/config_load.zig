@@ -133,6 +133,7 @@ const Apply = struct {
         readChordField(lua, arena, "command_palette_key", &cfg.command_palette);
         readChordField(lua, arena, "fullscreen_key", &cfg.fullscreen_key);
         if (conf.boolean(lua, "fullscreen")) |v| cfg.start_fullscreen = v;
+        if (conf.enumValue(lua, glyphwire.NameEllipsis, "name_ellipsis")) |v| cfg.name_ellipsis = v;
         if (conf.boolean(lua, "remote_clipboard_read")) |v| cfg.remote_clipboard_read = v;
         const Limits = glyphwire.ImageLimits;
         if (conf.uint(lua, u32, "max_image_side", .{ .min = 1, .max = Limits.ceiling_side })) |v| cfg.image_limits.max_side = v;

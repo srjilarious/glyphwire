@@ -44,4 +44,16 @@
 --     -- Past it the listing draws without marks, so a huge repository
 --     -- never slows a listing down by more than this.
 --     git_timeout_ms = 250,
+--
+--     -- Whether listings show what git ignores (dimmed), without and
+--     -- with --tree. Hidden entries are counted in a line at the end.
+--     -- `-g` shows and `-G` hides them for one run, in both; `-a`
+--     -- shows them too.
+--     show_ignored = true,
+--     tree_show_ignored = false,
+--
+--     -- Where a file name too long for its place is cut: "middle"
+--     -- (`Some Show…E07.mkv`) or "end". Leave it out to follow the
+--     -- window's setting, `name_ellipsis` in host.conf.lua.
+--     name_ellipsis = "middle",
 -- }

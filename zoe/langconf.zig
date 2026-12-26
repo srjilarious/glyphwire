@@ -38,6 +38,7 @@ const actions = @import("actions.zig");
 const editor = @import("editor.zig");
 const lsp = @import("lsp.zig");
 const inotify = @import("applib").inotify;
+const names = @import("applib").names;
 const fileformat = @import("fileformat.zig");
 const session = @import("session.zig");
 
@@ -285,6 +286,9 @@ pub const Config = struct {
     /// only), `"poll"` (a stat a second) or `"off"`. See
     /// `applib/inotify.zig` and `zoe/diskwatch.zig`.
     file_watch: inotify.Mode = .auto,
+    /// Where a file name too long for its column is cut; null follows the
+    /// window's `name_ellipsis` (`applib/names.zig`).
+    name_ellipsis: ?names.Ellipsis = null,
     /// `config.unignore` -- globs, relative to a workspace folder, that
     /// Ctrl+P and the tree's `/` search list even though a `.gitignore`
     /// excludes them. The repository's own linked worktrees need no entry
@@ -442,6 +446,7 @@ const Apply = struct {
         if (conf.boolean(lua, "backups")) |v| cfg.backups = v;
         if (conf.enumValue(lua, shellpanel.Position, "shell_position")) |v| cfg.shell_position = v;
         if (conf.uint(lua, u8, "shell_float_percent", float_percent)) |v| cfg.shell_float_percent = v;
+        if (conf.enumValue(lua, names.Ellipsis, "name_ellipsis")) |v| cfg.name_ellipsis = v;
         if (conf.enumValue(lua, inotify.Mode, "file_watch")) |v| cfg.file_watch = v;
         if (conf.stringList(lua, a, "unignore")) |v| cfg.unignore = v;
         cfg.open_actions = openactionconf.read(conf, lua, a) catch &.{};

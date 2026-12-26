@@ -36,6 +36,11 @@ config = {
 --     --   "off"      never; r reloads by hand
 --     file_watch = "auto",
 --
+--     -- Where a file name too long for its place is cut: "middle"
+--     -- (`Some Show…E07.mkv`) or "end". Leave it out to follow the
+--     -- window's setting, `name_ellipsis` in host.conf.lua.
+--     name_ellipsis = "middle",
+--
 --     -- gwmd's own theme, instead of the window's: a built-in name
 --     -- ("nord", "github-light", ...), a name from `themes` below or from
 --     -- theme.lua's, or a theme table ({ base = "nord", ... }). Absent

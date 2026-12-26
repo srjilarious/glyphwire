@@ -1491,6 +1491,19 @@ pub const Client = struct {
         return .{ .w = parsed.value.result.cell_px_w, .h = parsed.value.result.cell_px_h };
     }
 
+    pub const DisplayOptions = struct { name_ellipsis: core.NameEllipsis };
+
+    /// `get_display_options` -- a request: the user's display preferences
+    /// that programs carry out themselves. `error.RemoteError` from a host
+    /// older than protocol 0.30.0. A value this build doesn't know reads
+    /// as the default.
+    pub fn getDisplayOptions(self: *Client) !DisplayOptions {
+        var parsed = try self.request(protocol.DisplayOptionsResult, "get_display_options", .{});
+        defer parsed.deinit();
+        const name = parsed.value.result.name_ellipsis;
+        return .{ .name_ellipsis = std.meta.stringToEnum(core.NameEllipsis, name) orelse .middle };
+    }
+
     // ─── Table ───────────────────────────────────────────────────────────
     //
     // Unlike every draw call above, a table is real server-side state

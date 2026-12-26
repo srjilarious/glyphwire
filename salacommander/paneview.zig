@@ -21,6 +21,7 @@ const style = @import("style.zig");
 const lsfmt = @import("applib").format;
 const lsentries = @import("applib").entries;
 const gridlayout = @import("applib").gridlayout;
+const names = @import("applib").names;
 const gitmarks = @import("gitmarks.zig");
 
 const Pane = pane_mod.Pane;
@@ -324,6 +325,7 @@ pub fn writeFooter(b: *Batch, layer: glyphwire.LayerHandle, p: *const Pane, row:
         left_max = w -| (total_w + 3);
     }
     if (text.len > 0 and left_max > 0) {
-        try b.writeText(text, .{ .layer = layer, .row = row, .col = 1, .fg = if (marked > 0) style.fg_marked else style.fg_footer, .bg = style.bg_footer, .max_cols = left_max });
+        var fit_buf: [std.Io.Dir.max_path_bytes + 64]u8 = undefined;
+        try b.writeText(names.fit(&fit_buf, text, left_max), .{ .layer = layer, .row = row, .col = 1, .fg = if (marked > 0) style.fg_marked else style.fg_footer, .bg = style.bg_footer, .max_cols = left_max });
     }
 }

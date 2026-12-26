@@ -18,6 +18,11 @@ config = {
 --     -- 1..200.
 --     pan_step = 3,
 --
+--     -- Where a file name too long for its place is cut: "middle"
+--     -- (`Some Show…E07.mkv`) or "end". Leave it out to follow the
+--     -- window's setting, `name_ellipsis` in host.conf.lua.
+--     name_ellipsis = "middle",
+--
 --     -- Rebinds keys by action name over the built-in bindings (list only
 --     -- what you change). `false` takes a key away.
 --     --

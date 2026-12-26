@@ -7,7 +7,7 @@ re-rasterized fonts, GFM tables as real tables, images inline, code
 blocks on their own background, and links you can follow. It is meant
 for reading READMEs and notes without leaving the window.
 
-This page covers `gwmd` 0.16.0.
+This page covers `gwmd` 0.17.0.
 
 ![gwmd reading docs/protocol.md](../images/gwmd.png)
 
@@ -112,6 +112,7 @@ config = {
     search_case = "smart",   -- or "sensitive", "insensitive"
     search_fuzzy = false,
     file_watch = "auto",     -- or "inotify", "poll", "off"
+    name_ellipsis = "middle", -- or "end"; unset follows the window
     theme = "github-light",  -- absent follows the window's
     keys = { ["ctrl+s"] = "find", ["/"] = false },
     find_keys = { ["ctrl+g"] = "findNext" },

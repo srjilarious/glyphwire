@@ -6,6 +6,7 @@ const glyphwire = @import("glyphwire");
 const build_info = @import("build_info");
 const zargs = @import("zargunaught");
 const cli = @import("applib").cli;
+const names = @import("applib").names;
 const interactive = @import("interactive.zig");
 const view_config = @import("view_support").config;
 
@@ -145,6 +146,7 @@ pub fn main(init: std.process.Init) !void {
     // loading here would hand it a handle that means something else over
     // there.
     if (args.hasOption("interactive")) {
+        names.load(&client, cfg.name_ellipsis);
         const listener = glyphwire.InputListener.connectFromEnv(io, alloc, init.environ_map, &.{
             .key,
             .text,

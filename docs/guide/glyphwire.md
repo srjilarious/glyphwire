@@ -9,7 +9,7 @@ the window rather than to any one program: switching between programs,
 themes, selection and the clipboard, fonts, and the two config files
 that shape it all.
 
-This page covers `glyphwire` 0.40.0.
+This page covers `glyphwire` 0.41.0.
 
 ![gw-demo: truecolor runs, swatches, an icon panel and multi-script text](../images/demo.png)
 
@@ -276,6 +276,7 @@ Every option, grouped:
 | `default_program` | `"gmux"` | What a new window runs; `false` for the bare shell. See [above](#starting-in-gmux-or-anything-else) |
 | `window_close` | `"ask"` | What a window's close button does when it has panes, the same for every window: `"ask"` offers to move them to another window or close them, `"confirm"` asks y/n only when something more than an idle shell is running, `"close"` closes at once. See [Closing windows](#closing-windows) |
 | `pane_scopes` | `true` | Run each pane's program in its own systemd user scope; see [above](#panes-memory-and-closing) |
+| `name_ellipsis` | `"middle"` | Where programs cut a file name or path too long for its place: `"middle"` keeps the start and the extension, `"end"` only the start. gw-ls, zoe, salacommander, gwmd and gw-view take the same key in their own config, which wins; the others follow this one |
 | `remote_clipboard_read` | `true` | Let programs in a remote session (`gwssh`, `glyphwire --ssh`) read this machine's clipboard; see [gw-shell's Remote shells](gw-shell.md#remote-shells) |
 | `max_image_side`, `max_image_pixels` | `16384`, `67108864` | The largest image a program may send (a side, and in all); a larger one gets an error rather than being decoded. At most `32768` and `268435456` |
 | `icon_theme` | `"oxygen"` | File-type icons: `"oxygen"`, `"material"`, `"papirus"` |

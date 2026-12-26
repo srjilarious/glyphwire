@@ -472,6 +472,10 @@ pub const codepointWidth = unicode_width.codepointWidth;
 pub const isZeroWidth = unicode_width.isZeroWidth;
 pub const stringWidth = unicode_width.stringWidth;
 
+const name_ellipsis = @import("name_ellipsis.zig");
+pub const NameEllipsis = name_ellipsis.NameEllipsis;
+pub const cutName = name_ellipsis.cut;
+
 /// Word-wraps `text` into lines at most `width` display cells wide,
 /// yielding slices of `text` (no allocation). Breaks at spaces; a word
 /// wider than `width` is hard-broken at a codepoint boundary, so a wide

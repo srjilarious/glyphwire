@@ -494,6 +494,7 @@ pub fn main(init: std.process.Init) !void {
     srv.setRemoteStarter(remotes.starter());
     // Read by `get_clipboard` from remote programs; set before anything
     // can connect.
+    srv.session.name_ellipsis = host_cfg.name_ellipsis;
     srv.session.remote_clipboard_read = host_cfg.remote_clipboard_read;
     srv.session.image_limits = host_cfg.image_limits.clamped();
 

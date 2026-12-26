@@ -60,6 +60,11 @@
 --     -- name.
 --     git_mark_position = "column",
 --
+--     -- Where a file name too long for its place is cut: "middle"
+--     -- (`Some Show…E07.mkv`) or "end". Leave it out to follow the
+--     -- window's setting, `name_ellipsis` in host.conf.lua.
+--     name_ellipsis = "middle",
+--
 --     -- How long git status may take (100..60000 ms) before it's
 --     -- stopped and that listing goes without marks.
 --     git_timeout_ms = 2000,

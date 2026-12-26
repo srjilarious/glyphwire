@@ -43,6 +43,7 @@ const glyphwire = @import("glyphwire");
 const popupframe = @import("popupframe.zig");
 const lineedit = @import("lineedit.zig");
 const homepath = @import("homepath.zig");
+const names = @import("names.zig");
 const format = @import("format.zig");
 const filepicker = @import("filepicker.zig");
 
@@ -567,20 +568,20 @@ pub const Dialog = struct {
         const s = self.style;
         self.crumb_count = 0;
         // The crumbs' text and the folder each names, before placing.
-        var names: [max_crumbs][]const u8 = undefined;
+        var crumb_names: [max_crumbs][]const u8 = undefined;
         var lens: [max_crumbs]usize = undefined;
         var n: usize = 0;
         var rest_start: usize = 1;
         if (p.home) |h| {
             if (h.len > 1 and std.mem.startsWith(u8, p.dir, h) and (p.dir.len == h.len or p.dir[h.len] == '/')) {
-                names[0] = "~";
+                crumb_names[0] = "~";
                 lens[0] = h.len;
                 n = 1;
                 rest_start = h.len + 1;
             }
         }
         if (n == 0) {
-            names[0] = "/";
+            crumb_names[0] = "/";
             lens[0] = 1;
             n = 1;
         }
@@ -588,7 +589,7 @@ pub const Dialog = struct {
             var it = std.mem.tokenizeScalar(u8, p.dir[rest_start..], '/');
             while (it.next()) |part| {
                 if (n == max_crumbs) break;
-                names[n] = part;
+                crumb_names[n] = part;
                 lens[n] = @intFromPtr(part.ptr) - @intFromPtr(p.dir.ptr) + part.len;
                 n += 1;
             }
@@ -603,7 +604,7 @@ pub const Dialog = struct {
         const room = cols -| 2;
         while (first + 1 < n) {
             var w: usize = if (first > 0) 2 else 0; // `…/`
-            for (names[first..n], first..) |name, i| {
+            for (crumb_names[first..n], first..) |name, i| {
                 w += glyphwire.stringWidth(name);
                 if (i + 1 < n) w += sepAfter(name).len;
             }
@@ -617,7 +618,7 @@ pub const Dialog = struct {
             try b.writeText("\u{2026}/", .{ .layer = self.header_layer, .row = 1, .col = col, .fg = s.dim_fg });
             col += 2;
         }
-        for (names[first..n], first..) |name, i| {
+        for (crumb_names[first..n], first..) |name, i| {
             if (col >= cols) break;
             const last = i + 1 == n;
             const w = glyphwire.stringWidth(name);
@@ -644,7 +645,8 @@ pub const Dialog = struct {
                 const here = current != null and current.? == i;
                 const fg = if (focused) s.selected_fg else if (here) s.inactive_fg else s.text_fg;
                 const bg: ?Color = if (focused) s.selected_bg else if (here) s.inactive_bg else null;
-                try b.writeSpans(&.{ .{ .text = " " }, .{ .text = p.places[i].label } }, .{ .layer = self.places_layer, .row = i, .col = 0, .fg = fg, .bg = bg, .max_cols = w, .pad = true });
+                var fit_buf: [std.fs.max_path_bytes]u8 = undefined;
+                try b.writeSpans(&.{ .{ .text = " " }, .{ .text = names.fit(&fit_buf, p.places[i].label, w -| 1) } }, .{ .layer = self.places_layer, .row = i, .col = 0, .fg = fg, .bg = bg, .max_cols = w, .pad = true });
             }
             try b.writeText("\u{2502}", .{ .layer = self.places_layer, .row = i, .col = w, .fg = s.divider_fg });
         }
@@ -690,7 +692,8 @@ pub const Dialog = struct {
         _ = self;
         const right_w: usize = (if (l.show_size) size_cols + 1 else 0) + (if (l.show_date) date_cols + 2 else 0);
         const name_w = l.list_cols -| right_w;
-        try b.writeText(name, withFg(withMax(opts, name_w), name_fg));
+        var fit_buf: [std.fs.max_name_bytes + 40]u8 = undefined;
+        try b.writeText(names.fit(&fit_buf, name, name_w), withFg(withMax(opts, name_w), name_fg));
         var col = opts.col.? + name_w;
         if (l.show_size) {
             const w = @min(glyphwire.stringWidth(size), size_cols);

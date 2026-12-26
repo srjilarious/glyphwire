@@ -259,6 +259,11 @@
 --     --   "off"      never; :e picks up a change by hand
 --     file_watch = "auto",
 --
+--     -- Where a file name too long for its place is cut: "middle"
+--     -- (`Some Show…E07.mkv`) or "end". Leave it out to follow the
+--     -- window's setting, `name_ellipsis` in host.conf.lua.
+--     name_ellipsis = "middle",
+--
 --     -- Paths Ctrl+P and the tree's / search list even though a
 --     -- .gitignore excludes them, as globs from the folder's root. A
 --     -- matched directory is searched under its own .gitignore files

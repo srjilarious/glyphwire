@@ -34,6 +34,7 @@ const zargs = @import("zargunaught");
 const sala = @import("salacommander_support");
 const interrupt = @import("applib").interrupt;
 const cli = @import("applib").cli;
+const names = @import("applib").names;
 const themeconf = @import("themeconf");
 
 pub fn main(init: std.process.Init) !void {
@@ -136,6 +137,7 @@ pub fn main(init: std.process.Init) !void {
     });
     defer conn.deinit();
 
+    names.load(&conn.client, cfg.name_ellipsis);
     const ui = sala.Ui.init(alloc, io, &conn.client, conn.listener, .{
         .left = left,
         .right = right,

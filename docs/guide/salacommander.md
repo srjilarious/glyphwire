@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.22.2.
+This page covers `salacommander` 0.23.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -211,6 +211,7 @@ config = {
     dir_watch = "auto",          -- or "inotify", "poll", "off"
     git_status = true,           -- git marks by the names
     git_mark_position = "column", -- or "after_name"
+    name_ellipsis = "middle",    -- or "end"; unset follows the window
     page_lines = 6,
 
     -- What Enter runs, by extension. {sel} is the file's path.

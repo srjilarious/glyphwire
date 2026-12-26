@@ -21,6 +21,7 @@ const style = @import("style.zig");
 
 const Batch = glyphwire.Client.Batch;
 const fileops = @import("applib").fileops;
+const names = @import("applib").names;
 
 /// Rows per job.
 pub const job_rows = 2;
@@ -449,7 +450,8 @@ fn writeJob(b: *Batch, layer: glyphwire.LayerHandle, io: std.Io, queue: *opqueue
             if (filled > 0) try b.clear(.{ .layer = layer, .row = r2, .rows = 1, .col = 5, .cols = filled, .bg = fill });
             var nbuf: [256]u8 = undefined;
             const name = j.control.currentName(io, &nbuf);
-            try b.writeText(name, .{ .layer = layer, .row = r2, .col = 5 + bar_w + 2, .fg = style.fg_detail, .bg = bg, .max_cols = w -| (bar_w + 9) });
+            var fit_buf: [264]u8 = undefined;
+            try b.writeText(names.fit(&fit_buf, name, w -| (bar_w + 9)), .{ .layer = layer, .row = r2, .col = 5 + bar_w + 2, .fg = style.fg_detail, .bg = bg, .max_cols = w -| (bar_w + 9) });
         },
     }
 }

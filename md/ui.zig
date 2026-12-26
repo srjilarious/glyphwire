@@ -49,6 +49,7 @@
 const std = @import("std");
 const glyphwire = @import("glyphwire");
 const homepath = @import("applib").homepath;
+const names = @import("applib").names;
 const StatusMessage = @import("applib").StatusMessage;
 const inotify = @import("applib").inotify;
 const openexternal = @import("applib").openexternal;
@@ -920,9 +921,12 @@ pub const Ui = struct {
 
         const right_w = glyphwire.stringWidth(right);
         const left_max = cols -| right_w;
+        // Only the bare file name: a message or a link reads from its start.
+        var fit_buf: [512]u8 = undefined;
+        const shown = if (self.message.text() == null and self.shownLink() == null) names.fit(&fit_buf, left, left_max) else left;
         var b = self.client.batch();
         defer b.deinit();
-        try b.writeText(left, .{
+        try b.writeText(shown, .{
             .layer = self.status_layer,
             .row = 0,
             .col = 0,

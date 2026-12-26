@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const luaconf = @import("luaconf");
+const names = @import("applib").names;
 const Lua = luaconf.Lua;
 
 const conf: luaconf.Conf = .{ .prog = "glyphwire-ls", .name = "ls.conf.lua" };
@@ -36,6 +37,13 @@ pub const LsConfig = struct {
     /// without marks. gw-ls runs on every `cd` the shell lists, so this is
     /// what a huge repository can add to a prompt, at most.
     git_timeout_ms: u32 = 250,
+    /// Whether a listing shows what git ignores, without and with
+    /// `--tree`. `-g` / `-G` (and `-a`, which shows) override them.
+    show_ignored: bool = true,
+    tree_show_ignored: bool = false,
+    /// Where a file name too long for its column is cut; null follows the
+    /// window's `name_ellipsis` (`applib/names.zig`).
+    name_ellipsis: ?names.Ellipsis = null,
 };
 
 /// Bounds for `git_timeout_ms`: at least long enough for git to start,
@@ -79,6 +87,9 @@ fn apply(cfg: *LsConfig, lua: *Lua) void {
     if (conf.uint(lua, u32, "small_icon_px", icon_px)) |v| cfg.small_icon_px = v;
     if (conf.boolean(lua, "git")) |v| cfg.git = v;
     if (conf.uint(lua, u32, "git_timeout_ms", git_timeout)) |v| cfg.git_timeout_ms = v;
+    if (conf.boolean(lua, "show_ignored")) |v| cfg.show_ignored = v;
+    if (conf.boolean(lua, "tree_show_ignored")) |v| cfg.tree_show_ignored = v;
+    if (conf.enumValue(lua, names.Ellipsis, "name_ellipsis")) |v| cfg.name_ellipsis = v;
 }
 
 /// `load`, but reading the file from `config_dir`. A missing file is the

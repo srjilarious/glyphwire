@@ -40,6 +40,7 @@
 //!                F5/F6/F8, zoe's sidebar `p`)
 //!   `trash`      the freedesktop.org trash: move an entry to it
 //!                (`fileops`, salacommander's F8, zoe's sidebar `d`)
+//!   `names`      file names cut to fit, by the window's setting
 //!   `homepath`   `~` <-> `$HOME` (gw-shell, zoe, salacommander's
 //!                titles), and a typed path
 //!                made absolute (gw-ls, gw-grep, gw-read, gwmd,
@@ -139,6 +140,7 @@ pub const format = @import("format.zig");
 pub const gridlayout = @import("gridlayout.zig");
 pub const icons = @import("icons.zig");
 pub const homepath = @import("homepath.zig");
+pub const names = @import("names.zig");
 pub const cli = @import("cli.zig");
 pub const fullscreen = @import("fullscreen.zig");
 pub const splittree = @import("splittree.zig");

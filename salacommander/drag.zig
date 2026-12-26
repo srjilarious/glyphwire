@@ -16,6 +16,7 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const pane_mod = @import("pane.zig");
 const fileops = @import("applib").fileops;
+const names = @import("applib").names;
 const style = @import("style.zig");
 
 const Pane = pane_mod.Pane;
@@ -155,7 +156,8 @@ pub fn paintCard(b: *glyphwire.Client.Batch, layer: glyphwire.LayerHandle, d: *c
     try b.setLayerCellPosition(layer, row, col);
     try b.clear(.{ .layer = layer, .bg = style.bg_dialog });
     if (d.copy) try b.writeText("+", .{ .layer = layer, .row = 0, .col = 1, .fg = style.fg_marked, .bg = style.bg_dialog });
-    try b.writeText(label, .{ .layer = layer, .row = 0, .col = 6, .fg = style.fg_dialog, .bg = style.bg_dialog, .max_cols = label_cols });
+    var fit_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    try b.writeText(names.fit(&fit_buf, label, label_cols), .{ .layer = layer, .row = 0, .col = 6, .fg = style.fg_dialog, .bg = style.bg_dialog, .max_cols = label_cols });
     try b.drawIcon(0, 3, d.icon, .{
         .layer = layer,
         .scale = .natural,

@@ -20,6 +20,7 @@ const script_engine = @import("shell_support").script_engine;
 const themeconf = @import("themeconf");
 const history = @import("applib").history;
 const homepath = @import("applib").homepath;
+const names = @import("applib").names;
 const ListCursor = @import("applib").listcursor.ListCursor;
 const zjump = @import("applib").zjump;
 const flushgate = @import("shell_support").flushgate;
@@ -677,6 +678,7 @@ fn runPrompt(
         return;
     };
     defer client.deinit();
+    names.load(&client, null);
 
     // `mouse_move` is subscribed session-wide but only consumed by the
     // pty foreground loop (`runCommand`) when a child turns on motion

@@ -301,6 +301,9 @@ pub const HostConfig = struct {
     /// can paste; `false` keeps the clipboard from the remote box, and the
     /// host's own paste key still sends text as typed input.
     remote_clipboard_read: bool = true,
+    /// `name_ellipsis`: where programs cut a file name too long for its
+    /// place, unless their own config says otherwise.
+    name_ellipsis: glyphwire.NameEllipsis = .middle,
     /// `max_image_side` / `max_image_pixels`: the largest image a program
     /// may send (`load_image`), past which it gets `ImageTooLarge`
     /// instead of being decoded (`glyphwire.ImageLimits`). Clamped to the

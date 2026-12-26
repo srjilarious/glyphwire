@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.29.1 — pre-1.0 draft.**
+**Version 0.30.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -1317,7 +1317,8 @@ when the id was destroyed but is still referenced.
 sorting a text column.
 
 `overflow` decides what a body cell wider than its column does:
-`"ellipsis"` (default) keeps one line ending in `…`; `"wrap"` word-wraps
+`"ellipsis"` (default) keeps one line ending in `…`; `"ellipsis_middle"`
+(0.30.0) puts the `…` in the middle, for file names; `"wrap"` word-wraps
 it. Wrapping breaks at spaces, hard-breaks a word longer than the line at
 a character boundary (a wide character never splits), and treats `\n` as
 a break. A row is as tall as its tallest wrapped cell (at least
@@ -1851,6 +1852,7 @@ the change from the next press, never mid-hold.
 |---|---|---|---|
 | `subscribe` | request | `events`, `context?`, `pane?`, `token?` | `{subscribed}` |
 | `get_cell_metrics` | request | — | `{cell_px_w, cell_px_h}` |
+| `get_display_options` | request | — | `{name_ellipsis}` |
 | `get_errors` | request | — | `{errors, dropped}` |
 | `get_version` | request | — | `{program, version, suite_version, git, protocol}` |
 | `sync` | request | — | `{}` |

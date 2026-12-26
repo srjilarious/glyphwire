@@ -56,6 +56,7 @@ const history = @import("applib").history;
 const fuzzy = @import("applib").fuzzy;
 const interrupt = @import("applib").interrupt;
 const cli = @import("applib").cli;
+const names = @import("applib").names;
 const listcursor = @import("applib").listcursor;
 const ListCursor = listcursor.ListCursor;
 const keybind = @import("applib").keybind;
@@ -106,6 +107,7 @@ pub fn main(init: std.process.Init) !void {
     });
     defer conn.deinit();
 
+    names.load(&conn.client, null);
     const ui = try Ui.init(alloc, &conn.client, conn.listener, entries, dirs, args.mode, args.seed);
     defer ui.deinit();
 
@@ -630,9 +632,11 @@ const Ui = struct {
                     first = false;
                     try self.scratch.appendSlice(self.alloc, part);
                 }
+                var fit_buf: [std.fs.max_path_bytes + 8]u8 = undefined;
+                const shown = if (self.mode == .dirs) names.fit(&fit_buf, self.scratch.items, self.cols) else self.scratch.items;
                 const fg = if (idx == self.list.selected) fg_selected else fg_list;
                 const bg = if (idx == self.list.selected) bg_selected else bg_list;
-                try self.writeLine(b, self.list_layer, row, self.scratch.items, fg, bg);
+                try self.writeLine(b, self.list_layer, row, shown, fg, bg);
             } else {
                 // Rows past the last match: back to transparent, which
                 // the layer background paints.

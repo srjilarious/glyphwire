@@ -347,7 +347,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.29.1";
+pub const protocol_version = "0.30.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -383,7 +383,7 @@ pub const TableColumn = struct {
     min_width: usize = 1,
     /// "start" (default), "center", or "end".
     h_align: ?[]const u8 = null,
-    /// "ellipsis" (default) or "wrap" -- see `core.TableOverflow`.
+    /// "ellipsis" (default), "ellipsis_middle" or "wrap" -- see `core.TableOverflow`.
     overflow: ?[]const u8 = null,
 };
 
@@ -1225,6 +1225,13 @@ pub const FindMetadataResult = struct {
 
 pub const CellMetricsResult = struct { cell_px_w: u32, cell_px_h: u32 };
 
+/// `get_display_options`' result: the user's display preferences that
+/// programs carry out themselves. Defaults for a field a host doesn't send.
+pub const DisplayOptionsResult = struct {
+    /// "middle" or "end" (`core.NameEllipsis`).
+    name_ellipsis: []const u8 = "middle",
+};
+
 pub const ReportKeyParams = struct {
     key: []const u8,
     pressed: bool,
@@ -1615,6 +1622,7 @@ pub const Methods = struct {
     set_fg: SetFgParams,
     set_underline: SetUnderlineParams,
     get_cell_metrics: NoParams,
+    get_display_options: NoParams,
     // Layers and splits.
     create_layer: CreateLayerParams,
     destroy_layer: DestroyLayerParams,

@@ -23,6 +23,7 @@ const std = @import("std");
 const glyphwire = @import("glyphwire");
 const finder_mod = @import("finder.zig");
 const popupframe = @import("popupframe.zig");
+const names = @import("names.zig");
 
 pub const Finder = finder_mod.Finder;
 const Color = glyphwire.Color;
@@ -223,7 +224,8 @@ pub const Popup = struct {
         if (f.matchCount() == 0) return self.chrome.drawEmpty(b);
         try b.clear(.{ .layer = self.chrome.list_layer });
         for (0..rows) |i| {
-            const path = f.matchAt(f.list.top + i) orelse break;
+            var fit_buf: [std.fs.max_path_bytes + 8]u8 = undefined;
+            const path = names.fit(&fit_buf, f.matchAt(f.list.top + i) orelse break, cols -| 1);
             const is_selected = f.list.top + i == f.list.selected;
             const is_dir = std.mem.endsWith(u8, path, "/");
             // The name is everything after the last separator that isn't

@@ -10,9 +10,9 @@
 //! `-L` or `-S` is always there, so an alias that adds `-S` to `gw-ls`
 //! can't turn a large listing small on the way down, and the operands
 //! never are, since the picked directory replaces them. `--depth` goes as
-//! one `--depth=N` word, which the shell accepts as a plain flag. Git marks are
-//! the exception: a flag only when one was given, so a listing without
-//! one keeps following `ls.conf.lua`.
+//! one `--depth=N` word, which the shell accepts as a plain flag. Git marks and
+//! ignored entries are the exception: a flag only when one was given, so a
+//! listing without one keeps following `ls.conf.lua`.
 
 pub const Display = struct {
     hidden: bool,
@@ -22,7 +22,8 @@ pub const Display = struct {
     /// `--git` / `--no-git` as given, or null to leave it to `ls.conf.lua`.
     git: ?bool = null,
     tree: bool = false,
-    ignored: bool = false,
+    /// `-g` / `-G` as given, or null to leave it to `ls.conf.lua`.
+    ignored: ?bool = null,
     /// `--depth N` as given, already a flag (`--depth=N`), or null.
     depth_flag: ?[]const u8 = null,
 };
@@ -55,8 +56,8 @@ pub fn args(d: Display, buf: *[max][]const u8) []const []const u8 {
         buf[n] = "--tree";
         n += 1;
     }
-    if (d.ignored) {
-        buf[n] = "--ignored";
+    if (d.ignored) |g| {
+        buf[n] = if (g) "-g" else "-G";
         n += 1;
     }
     if (d.depth_flag) |flag| {

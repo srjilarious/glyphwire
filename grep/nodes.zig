@@ -41,6 +41,7 @@ const themes = @import("applib").theme;
 const role = glyphwire.Color.role;
 
 const rg = @import("applib").rg;
+const names = @import("applib").names;
 
 const NodeInput = glyphwire.Client.OutlineNodeInput;
 const RunInput = glyphwire.Client.OutlineRunInput;
@@ -119,6 +120,9 @@ pub const Options = struct {
     files_collapsed: bool = false,
     /// Syntax colours for the lines, or null to draw them all plain.
     spans: ?FileSpans = null,
+    /// Cells a file's row has for its path and count; the path is cut to
+    /// fit (`names.fit`).
+    path_cols: usize = std.math.maxInt(usize),
 };
 
 /// Owns everything the node list points at. The wire types hold borrowed
@@ -158,7 +162,7 @@ pub fn build(
         const file_spans: ?[]const []const syntax.Span = if (opts.spans) |sp| sp[fi] else null;
         const count_text = try std.fmt.allocPrint(alloc, "  ({d})", .{file.match_count});
         const file_runs = try alloc.alloc(RunInput, 2);
-        file_runs[0] = .{ .text = try alloc.dupe(u8, file.path), .fg = opts.colors.path };
+        file_runs[0] = .{ .text = names.fit(try alloc.alloc(u8, file.path.len + 3), file.path, opts.path_cols -| count_text.len), .fg = opts.colors.path };
         file_runs[1] = .{ .text = count_text, .fg = opts.colors.count };
         try nodes.append(alloc, .{
             .depth = 0,

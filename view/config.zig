@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const luaconf = @import("luaconf");
+const names = @import("applib").names;
 const actions = @import("actions.zig");
 
 const Lua = luaconf.Lua;
@@ -33,6 +34,9 @@ pub const Config = struct {
     auto_orient: bool = true,
     /// Cells one pan keystroke moves.
     pan_step: usize = 3,
+    /// Where a file name too long for its column is cut; null follows the
+    /// window's `name_ellipsis` (`applib/names.zig`).
+    name_ellipsis: ?names.Ellipsis = null,
     /// `config.keys`, validated, in the arena.
     keys: []const actions.Override = &.{},
 
@@ -63,5 +67,6 @@ pub fn parse(gpa: std.mem.Allocator, source: [:0]const u8, cfg: *Config) ?[]u8 {
 fn apply(cfg: *Config, lua: *Lua) void {
     if (conf.boolean(lua, "auto_orient")) |v| cfg.auto_orient = v;
     if (conf.uint(lua, usize, "pan_step", .{ .min = 1, .max = pan_step_max })) |v| cfg.pan_step = v;
+    if (conf.enumValue(lua, names.Ellipsis, "name_ellipsis")) |v| cfg.name_ellipsis = v;
     cfg.keys = conf.keys(lua, cfg.arena.allocator(), actions.Action);
 }

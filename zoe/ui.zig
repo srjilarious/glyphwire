@@ -105,6 +105,7 @@ const finderpopup = @import("applib").finderpopup;
 const palette_mod = @import("applib").palette;
 const filetype = @import("applib").filetype;
 const homepath = @import("applib").homepath;
+const names = @import("applib").names;
 const syntax = @import("applib").syntax;
 const themes = @import("applib").theme;
 const fullscreen = @import("applib").fullscreen;
@@ -1089,6 +1090,7 @@ pub const Ui = struct {
         // to fail bringing the editor up. Done before the first buffer,
         // which builds its own highlighter against what this leaves.
         self.loadConfig(cfg_owned.?, environ);
+        names.load(client, cfg_owned.?.name_ellipsis);
         cfg_owned = null;
         // Before the first buffer, whose file may have a backup to put back.
         backupglue.startBackups(self);

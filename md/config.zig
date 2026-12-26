@@ -21,6 +21,7 @@ const themes = @import("glyphwire").theme;
 const actions = @import("actions.zig");
 const search = @import("search.zig");
 const inotify = @import("applib").inotify;
+const names = @import("applib").names;
 
 const Lua = luaconf.Lua;
 
@@ -44,6 +45,9 @@ pub const Config = struct {
     /// network and FUSE mounts), `inotify`, `poll` or `off`. The same
     /// values as zoe's `file_watch` (`applib/inotify.zig`).
     file_watch: inotify.Mode = .auto,
+    /// Where a file name too long for its column is cut; null follows the
+    /// window's `name_ellipsis` (`applib/names.zig`).
+    name_ellipsis: ?names.Ellipsis = null,
     /// `config.keys` and `config.find_keys`, validated, in the arena.
     keys: []const actions.Override = &.{},
     find_keys: []const actions.FindOverride = &.{},
@@ -95,6 +99,7 @@ fn apply(cfg: *Config, lua: *Lua) void {
     if (conf.enumValue(lua, search.CaseMode, "search_case")) |v| cfg.search_case = v;
     if (conf.boolean(lua, "search_fuzzy")) |v| cfg.search_fuzzy = v;
     if (conf.enumValue(lua, inotify.Mode, "file_watch")) |v| cfg.file_watch = v;
+    if (conf.enumValue(lua, names.Ellipsis, "name_ellipsis")) |v| cfg.name_ellipsis = v;
     cfg.keys = conf.keys(lua, cfg.arena.allocator(), actions.Action);
     cfg.find_keys = conf.keysNamed(lua, cfg.arena.allocator(), "find_keys", actions.FindAction);
     cfg.themes = themeconf.read(lua, cfg.arena.allocator(), conf_name);

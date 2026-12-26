@@ -276,9 +276,10 @@ pub const NameLayout = struct {
 
 pub fn nameLayout(buf: []u8, name: []const u8, state: State, position: Position, name_col: usize, name_w: usize) NameLayout {
     const gridlayout = @import("applib").gridlayout;
-    const mark = state.mark() orelse return .{ .text = gridlayout.truncateToCols(buf, name, name_w) };
-    if (name_w < 3) return .{ .text = gridlayout.truncateToCols(buf, name, name_w) };
-    const text = gridlayout.truncateToCols(buf, name, name_w - 2);
+    const names = @import("applib").names;
+    const mark = state.mark() orelse return .{ .text = names.fit(buf, name, name_w) };
+    if (name_w < 3) return .{ .text = names.fit(buf, name, name_w) };
+    const text = names.fit(buf, name, name_w - 2);
     const col = switch (position) {
         .column => name_col + name_w - 1,
         .after_name => name_col + gridlayout.displayWidth(text) + 1,

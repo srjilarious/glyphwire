@@ -152,7 +152,7 @@ const requests = [_][2][]const u8{
     .{ "create_rect", "{\"x\":^,\"y\":^,\"w\":^,\"h\":^,\"line_width\":^,\"color\":{\"r\":1,\"g\":2,\"b\":3}}" },
     .{ "update_rect", "{\"rect\":1,\"x\":^,\"y\":^,\"w\":^,\"h\":^}" },
     .{ "set_drop_target", "{\"mode\":\"cells\",\"row\":#,\"col\":#,\"rows\":#,\"cols\":#}" },
-    .{ "create_table", "{\"row\":#,\"col\":#,\"columns\":[{\"name\":\"A\",\"width\":#,\"min_width\":#},{\"name\":\"B\",\"width\":4,\"overflow\":\"wrap\"}],\"style\":{\"row_height\":@}}" },
+    .{ "create_table", "{\"row\":#,\"col\":#,\"columns\":[{\"name\":\"A\",\"width\":#,\"min_width\":#,\"overflow\":\"ellipsis_middle\"},{\"name\":\"B\",\"width\":4,\"overflow\":\"wrap\"}],\"style\":{\"row_height\":@}}" },
     .{ "table_set_rows", "{\"table\":1,\"rows\":[[{\"display\":\"one\"},{\"display\":\"two three\"}],[{\"display\":\"漢字\"},{\"display\":\"\"}]]}" },
     .{ "table_set_sort", "{\"table\":1,\"column\":#}" },
     .{ "create_outline", "{\"row\":#,\"col\":#,\"width\":#,\"style\":{\"indent\":#}}" },

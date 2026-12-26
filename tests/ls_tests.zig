@@ -415,7 +415,7 @@ pub fn listArgsCarryTreeTest(_: std.Io, _: std.mem.Allocator) !void {
     const got = listargs.args(.{ .hidden = true, .long = true, .large = true, .raw_bytes = true, .git = true, .tree = true, .ignored = true, .depth_flag = "--depth=2" }, &buf);
     try testz.expectEqual(got.len, listargs.max);
     try testz.expectEqualStr(got[5], "--tree");
-    try testz.expectEqualStr(got[6], "--ignored");
+    try testz.expectEqualStr(got[6], "-g");
     try testz.expectEqualStr(got[7], "--depth=2");
 }
 
@@ -431,6 +431,68 @@ pub fn lsConfigGitDefaultsAndOverridesTest(_: std.Io, alloc: std.mem.Allocator) 
     defer r.deinit(alloc);
     try testz.expectFalse(r.config.git);
     try testz.expectEqual(r.config.git_timeout_ms, lsconfig.git_timeout_max);
+}
+
+/// Only a tree hides what git ignores by default, and names follow the
+/// window's setting until the file has its own.
+pub fn lsConfigIgnoredAndNamesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var d = lsconfig.load(alloc, "");
+    defer d.deinit(alloc);
+    try testz.expectTrue(d.config.show_ignored);
+    try testz.expectFalse(d.config.tree_show_ignored);
+    try testz.expectTrue(d.config.name_ellipsis == null);
+
+    var r = lsconfig.load(alloc, "config = { show_ignored = false, tree_show_ignored = true, name_ellipsis = 'end' }");
+    defer r.deinit(alloc);
+    try testz.expectFalse(r.config.show_ignored);
+    try testz.expectTrue(r.config.tree_show_ignored);
+    try testz.expectTrue(r.config.name_ellipsis.? == .end);
+}
+
+/// `-G` is carried as given; without a flag nothing is, so the listing
+/// follows `ls.conf.lua`.
+pub fn listArgsCarryIgnoredOnlyWhenGivenTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [listargs.max][]const u8 = undefined;
+    const base: listargs.Display = .{ .hidden = false, .long = false, .large = false, .raw_bytes = false };
+    try testz.expectEqual(listargs.args(base, &buf).len, 1);
+    var off = base;
+    off.ignored = false;
+    try testz.expectEqualStr(listargs.args(off, &buf)[1], "-G");
+}
+
+// ─── names.fitAs ────────────────────────────────────────────────────────
+
+const file_names = @import("applib").names;
+
+fn expectFit(text: []const u8, cols: usize, mode: file_names.Ellipsis, want: []const u8) !void {
+    var buf: [128]u8 = undefined;
+    try testz.expectEqualStr(file_names.fitAs(&buf, text, cols, mode), want);
+}
+
+pub fn namesFitCutsTheMiddleOrTheEndTest(_: std.Io, _: std.mem.Allocator) !void {
+    try expectFit("short.txt", 9, .middle, "short.txt");
+    try expectFit("abcdefghij.mkv", 9, .middle, "abcd\u{2026}.mkv");
+    try expectFit("abcdefghij.mkv", 9, .end, "abcdefgh\u{2026}");
+    try expectFit("abcdef", 1, .middle, "\u{2026}");
+    try expectFit("abcdef", 0, .middle, "");
+}
+
+/// A path keeps its last name whole when that leaves room for a start.
+pub fn namesFitKeepsAPathsLastNameTest(_: std.Io, _: std.mem.Allocator) !void {
+    try expectFit("/media/video/shows/movie-1.mkv", 17, .middle, "/med\u{2026}/movie-1.mkv");
+    try expectFit("src/some/deep/folder/", 13, .middle, "src/\u{2026}/folder/");
+    // Too long to keep whole: both ends, as for any name.
+    try expectFit("a/bcdefghijklmnopqrstuvwxyz", 9, .middle, "a/bc\u{2026}wxyz");
+}
+
+/// Wide characters are never split, and the result never runs over.
+pub fn namesFitNeverSplitsWideCharactersTest(_: std.Io, _: std.mem.Allocator) !void {
+    try expectFit("漢字漢字漢字", 8, .middle, "漢字\u{2026}字");
+    var buf: [64]u8 = undefined;
+    for (1..12) |cols| {
+        const out = file_names.fitAs(&buf, "漢字漢字漢字", cols, .middle);
+        try testz.expectTrue(@import("glyphwire").stringWidth(out) <= cols);
+    }
 }
 
 // ─── gitstatus.parse ────────────────────────────────────────────────────

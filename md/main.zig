@@ -20,6 +20,7 @@ const build_info = @import("build_info");
 const zargs = @import("zargunaught");
 const md = @import("md_support");
 const cli = @import("applib").cli;
+const names = @import("applib").names;
 
 pub fn main(init: std.process.Init) !void {
     const alloc = init.gpa;
@@ -116,6 +117,7 @@ pub fn main(init: std.process.Init) !void {
     }) catch return dump(alloc, io, path, dump_width, max_width);
     defer conn.deinit();
 
+    names.load(&conn.client, cfg.name_ellipsis);
     const ui = try md.Ui.init(alloc, io, &conn.client, conn.listener, &cfg, start_theme, max_width, init.environ_map.get("HOME"));
     defer ui.deinit();
 

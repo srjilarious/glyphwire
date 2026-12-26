@@ -351,6 +351,26 @@ pub fn remoteStopRemoteIsLimitedToItsOwnPaneTest(io: std.Io, alloc: std.mem.Allo
     try testz.expectTrue(fake.stop_only_pane == null);
 }
 
+/// The name setting reaches programs in a remote session too.
+pub fn getDisplayOptionsReportsTheHostSettingTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    _ = io;
+    var root = try glyphwire.Context.init(alloc, 40, 10, 0);
+    defer root.deinit();
+    var session = try glyphwire.Session.init(alloc, &root);
+    defer session.deinit();
+    var remote = try remoteConnection(&session, 5);
+
+    const get =
+        \\{"jsonrpc":"2.0","id":1,"method":"get_display_options"}
+    ;
+    for ([_]glyphwire.NameEllipsis{ .middle, .end }, [_][]const u8{ "\"middle\"", "\"end\"" }) |mode, want| {
+        session.name_ellipsis = mode;
+        const res = try remote.handle(alloc, get);
+        defer if (res.response) |r| alloc.free(r);
+        try testz.expectTrue(std.mem.indexOf(u8, res.response.?, want) != null);
+    }
+}
+
 /// Remote clipboard reads follow `remote_clipboard_read`; local ones
 /// don't.
 pub fn remoteGetClipboardFollowsTheHostSettingTest(io: std.Io, alloc: std.mem.Allocator) !void {

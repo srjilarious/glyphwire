@@ -166,6 +166,17 @@
 --     -- inside the host's own unit instead.
 --     pane_scopes = true,
 --
+--     ---- File names ---------------------------------------------------
+--
+--     -- Where programs cut a file name or path too long for its column:
+--     --   "middle"  "Some Show - S01…E07.mkv", keeping the start and the
+--     --             end; of a path, the directories in the middle go
+--     --   "end"     "Some Show - S01E0…"
+--     -- gw-ls, zoe, salacommander, gwmd and gw-view take the same key in
+--     -- their own config files, which wins over this one. Read by a
+--     -- program when it starts.
+--     name_ellipsis = "middle",
+--
 --     ---- Remote sessions --------------------------------------------
 --
 --     -- Whether programs in a remote session (gwssh, glyphwire --ssh)

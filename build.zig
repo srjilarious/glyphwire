@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.40.0",
+        .version = "0.41.0",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `applib` is the
         // command palette's model and line editor.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-server",
-        .version = "0.27.1",
+        .version = "0.28.0",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -122,7 +122,7 @@ const apps = [_]App{
     // them.
     .{
         .name = "gw-hist",
-        .version = "0.9.0",
+        .version = "0.10.0",
         .root = "hist/main.zig",
         .imports = &.{ "glyphwire", "applib" },
         .libc = true,
@@ -134,7 +134,7 @@ const apps = [_]App{
     // `dlopen` of each grammar both need libc.
     .{
         .name = "gw-grep",
-        .version = "0.10.1",
+        .version = "0.11.0",
         .root = "grep/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "applib" },
         .libc = true,
@@ -155,7 +155,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-view",
-        .version = "0.12.0",
+        .version = "0.13.0",
         .root = "view/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "applib", "view_support" },
         // view.conf.lua.
@@ -166,7 +166,7 @@ const apps = [_]App{
     },
     .{
         .name = "gwmd",
-        .version = "0.16.0",
+        .version = "0.17.0",
         .root = "md/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "md_support", "applib" },
         // md.conf.lua.
@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.38.1",
+        .version = "0.39.0",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,
@@ -211,7 +211,7 @@ const apps = [_]App{
     // with `lua` (salacommander.conf.lua).
     .{
         .name = "salacommander",
-        .version = "0.22.2",
+        .version = "0.23.0",
         .root = "salacommander/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "dividerconf", "applib", "zargunaught", "salacommander_support" },
         .lua = true,
