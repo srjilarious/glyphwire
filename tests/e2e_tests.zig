@@ -2309,6 +2309,69 @@ pub fn lsMultipleOperandsGroupsLooseFilesThenDirsTest(_: std.Io, alloc: std.mem.
     try testz.expectTrue(saw_colon);
 }
 
+/// `gw-ls --tree` of one file in a real session: an outline whose rows
+/// still carry each entry's absolute path once gw-ls has exited, which is
+/// what clicking and copying paths go by.
+pub fn lsTreeRowsCarryAbsolutePathsTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const tmp_name = try std.fmt.allocPrint(alloc, "gwtree-{d}", .{std.Thread.getCurrentId()});
+    defer alloc.free(tmp_name);
+    const file_operand = try std.fmt.allocPrint(alloc, "{s}/movie.mkv", .{tmp_name});
+    defer alloc.free(file_operand);
+    try std.Io.Dir.cwd().createDirPath(io, tmp_name);
+    defer std.Io.Dir.cwd().deleteTree(io, tmp_name) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file_operand, .data = "" });
+
+    var ctx = try glyphwire.Context.init(alloc, 80, 24, 0);
+    defer ctx.deinit();
+    // The icons a host would have loaded: an outline refuses an unknown
+    // name. Nothing renders them here, so any handle does.
+    try ctx.registerIcon("file/folder", @enumFromInt(1));
+    try ctx.registerIcon("file/video", @enumFromInt(2));
+
+    const socket_path = try std.fmt.allocPrint(alloc, "/tmp/glyphwire-ls-tree-e2e-{d}.sock", .{std.Thread.getCurrentId()});
+    defer alloc.free(socket_path);
+    defer std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
+    var srv = try helpers.bindServer(io, &ctx, socket_path);
+    defer srv.deinit(alloc);
+    const serve = try helpers.ServeLoop.start(&srv, alloc);
+    defer serve.stop();
+
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try std.process.currentPath(io, &cwd_buf)];
+    const ls_path = try std.fmt.allocPrint(alloc, "{s}/zig-out/bin/gw-ls", .{cwd});
+    defer alloc.free(ls_path);
+    var environ_map = std.process.Environ.Map.init(alloc);
+    defer environ_map.deinit();
+    try helpers.putSessionEnv(&environ_map, socket_path);
+
+    var child = try spawnChecked(io, .{
+        .argv = &.{ ls_path, "--tree", file_operand },
+        .environ_map = &environ_map,
+    });
+    const term = try child.wait(io);
+    try testz.expectTrue(term.success());
+
+    var reporter = try helpers.connectReporter(io, alloc, socket_path);
+    defer reporter.deinit();
+    // Row 0 is the directory (marker, icon, name), row 1 the file one
+    // indent step in.
+    try waitForCell(&reporter, 0, 0, "▾");
+    try waitForCell(&reporter, 0, 4, "g");
+    try waitForCell(&reporter, 1, 6, "m");
+    for ([_][]const u8{ tmp_name, file_operand }, [_]usize{ 4, 6 }, 0..) |rel, col, row| {
+        const got = try reporter.getMetadata(null, row, col, 0);
+        const json = got.json orelse return error.NoMetadata;
+        defer alloc.free(json);
+        const want = try std.fmt.allocPrint(alloc, "\"path\":\"{s}/{s}\"", .{ cwd, rel });
+        defer alloc.free(want);
+        try testz.expectTrue(std.mem.indexOf(u8, json, want) != null);
+    }
+}
+
 /// Polls get_cells (briefly) until `cell(row,col)`'s grapheme matches, so
 /// this test doesn't race the shell's own asynchronous processing with a
 /// guessed fixed delay. 1000 attempts (~10s worst case) rather than a

@@ -178,7 +178,7 @@ fn replaceOwned(alloc: std.mem.Allocator, haystack: []const u8, needle: []const 
 /// like the one clicked in. Owned result.
 ///
 /// Null when any argument isn't a plain flag (a `-`, then letters,
-/// digits and `-`). Any program can tag cells, and this line runs as
+/// digits, `-` and `=`, as in `--depth=3`). Any program can tag cells, and this line runs as
 /// typed, so nothing that could be a word of shell syntax gets through;
 /// the caller falls back to `on{ chdir = { command } }`.
 pub fn carriedListLine(alloc: std.mem.Allocator, args: []const []const u8) !?[]u8 {
@@ -196,7 +196,7 @@ pub fn carriedListLine(alloc: std.mem.Allocator, args: []const []const u8) !?[]u
 fn isPlainFlag(arg: []const u8) bool {
     if (arg.len < 2 or arg[0] != '-') return false;
     for (arg[1..]) |c| {
-        if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '=') return false;
     }
     return true;
 }

@@ -5,7 +5,7 @@ Five smaller programs that mostly work from the shell: two that draw
 interactive output into the scrollback, the history picker behind
 Ctrl+R, an image viewer, and the remote end of an ssh session.
 
-This page covers `gw-ls` 0.12.1, `gw-grep` 0.10.1, `gw-hist` 0.9.0,
+This page covers `gw-ls` 0.13.0, `gw-grep` 0.10.1, `gw-hist` 0.9.0,
 `gw-view` 0.12.0 and `gw-agent` 0.10.0.
 
 ## gw-ls
@@ -23,6 +23,8 @@ table. The table is kept by the window, not the program, so long after
 | `-L`, `--large` / `-S`, `--small` | Large icons (the default) or small, compact rows |
 | `--bytes` | Sizes as a byte count instead of KB / MB / GB |
 | `--git` / `--no-git` | Show or hide git status (shown by default) |
+| `--tree` | A tree of everything below each directory |
+| `--depth n` | With `--tree`, show only `n` levels below each directory |
 
 Inside a git working tree, files git ignores are dimmed and changed ones
 get a mark after the name: ✖ conflict, ● modified, ✚ staged, » renamed,
@@ -47,6 +49,24 @@ and files open by type (text in zoe, images in gw-view). Ctrl+click marks
 several, and Alt+drag carries an entry into another Wayland program,
 even from far back in the scrollback. What each type opens with is
 gw-shell's `open_actions` (see [gw-shell](gw-shell.md#shellconflua)).
+
+**Trees.** `gw-ls --tree` lists a directory with everything below it, as
+an outline kept by the window: click ▾ to fold a directory, also after
+`gw-ls` has exited. Each entry works as in the other listings (click,
+Ctrl+click and Ctrl+Shift+C for full paths, Alt+drag), and a directory
+picked in a tree is listed as a tree again. Given files instead, it shows
+just those under their directories, which suits a wildcard that gw-shell
+expands:
+
+```
+gw-ls --tree **/*.mkv
+```
+
+Directories git ignores, and `.git`, are shown dimmed but not opened
+unless you name them, and symlinks are never followed. Deleted files
+aren't in a tree. With `-l`, size and modified time follow the name; `-L`
+and `-S` change nothing. A tree in a window stops at 20,000 entries and
+says so; outside glyphwire it is printed with `├──` lines and no limit.
 
 `gw-ls` is not `ls`: alias it if you want it to be
 (`alias("ls", "gw-ls -S")` in `shell.conf.lua`).

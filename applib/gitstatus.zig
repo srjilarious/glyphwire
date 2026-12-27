@@ -250,26 +250,85 @@ pub fn parse(alloc: std.mem.Allocator, output: []const u8, prefix: []const u8) !
     var marks: Marks = .{};
     errdefer marks.deinit(alloc);
 
-    var fields = std.mem.splitScalar(u8, output, 0);
-    while (fields.next()) |record| {
-        if (record.len < 2) continue;
-        const parsed: struct { state: State, path: []const u8 } = switch (record[0]) {
-            '1' => .{ .state = changed(record, false), .path = afterSpaces(record, 8) orelse continue },
-            '2' => blk: {
-                // A rename or copy carries its original path as the next
-                // NUL-separated field; it says nothing about this listing.
-                _ = fields.next();
-                break :blk .{ .state = changed(record, true), .path = afterSpaces(record, 9) orelse continue };
-            },
-            'u' => .{ .state = .conflict, .path = afterSpaces(record, 10) orelse continue },
-            '?' => .{ .state = .untracked, .path = afterSpaces(record, 1) orelse continue },
-            '!' => .{ .state = .ignored, .path = afterSpaces(record, 1) orelse continue },
-            else => continue, // `#` headers, anything newer than v2
-        };
-        try place(&marks, alloc, parsed.path, parsed.state, prefix);
-    }
+    var records: Records = .{ .fields = std.mem.splitScalar(u8, output, 0) };
+    while (records.next()) |r| try place(&marks, alloc, r.path, r.state, prefix);
     return marks;
 }
+
+/// The path records of a porcelain v2 `-z` output, malformed ones skipped.
+const Records = struct {
+    fields: std.mem.SplitIterator(u8, .scalar),
+
+    const Record = struct { state: State, path: []const u8 };
+
+    fn next(self: *Records) ?Record {
+        while (self.fields.next()) |record| {
+            if (record.len < 2) continue;
+            switch (record[0]) {
+                '1' => return .{ .state = changed(record, false), .path = afterSpaces(record, 8) orelse continue },
+                '2' => {
+                    // A rename or copy carries its original path as the next
+                    // NUL-separated field; it says nothing about this listing.
+                    _ = self.fields.next();
+                    return .{ .state = changed(record, true), .path = afterSpaces(record, 9) orelse continue };
+                },
+                'u' => return .{ .state = .conflict, .path = afterSpaces(record, 10) orelse continue },
+                '?' => return .{ .state = .untracked, .path = afterSpaces(record, 1) orelse continue },
+                '!' => return .{ .state = .ignored, .path = afterSpaces(record, 1) orelse continue },
+                else => continue, // `#` headers, anything newer than v2
+            }
+        }
+        return null;
+    }
+};
+
+/// The states of paths at any depth, by their path from the working
+/// tree's top: `Marks` for a listing that isn't one directory (`gw-ls`'s
+/// loose files and `--tree`), read with one git however many directories
+/// the paths are in.
+pub const PathMarks = struct {
+    arena: std.heap.ArenaAllocator,
+    map: std.StringHashMapUnmanaged(State) = .empty,
+    /// Directories git reported whole, untracked or ignored: everything
+    /// below shares the state.
+    whole: std.StringHashMapUnmanaged(State) = .empty,
+
+    pub fn parse(alloc: std.mem.Allocator, output: []const u8) !PathMarks {
+        var self: PathMarks = .{ .arena = .init(alloc) };
+        errdefer self.deinit();
+        const arena = self.arena.allocator();
+        // The keys are slices of this one copy.
+        var records: Records = .{ .fields = std.mem.splitScalar(u8, try arena.dupe(u8, output), 0) };
+        while (records.next()) |r| {
+            const path = std.mem.trimEnd(u8, r.path, "/");
+            if (path.len < r.path.len) try self.whole.put(arena, path, r.state);
+            try self.put(path, r.state);
+            var dir = std.fs.path.dirnamePosix(path);
+            while (dir) |d| : (dir = std.fs.path.dirnamePosix(d)) try self.put(d, r.state.rollup());
+        }
+        return self;
+    }
+
+    fn put(self: *PathMarks, path: []const u8, state: State) !void {
+        if (state == .none) return;
+        const gop = try self.map.getOrPut(self.arena.allocator(), path);
+        gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.worse(state) else state;
+    }
+
+    /// The state of `path`, an entry on disk (see `Marks.get`).
+    pub fn get(self: *const PathMarks, path: []const u8) State {
+        var at: ?[]const u8 = path;
+        while (at) |p| : (at = std.fs.path.dirnamePosix(p)) {
+            if (self.whole.get(p)) |state| return state;
+        }
+        const state = self.map.get(path) orelse return .none;
+        return state.onDisk();
+    }
+
+    pub fn deinit(self: *PathMarks) void {
+        self.arena.deinit();
+    }
+};
 
 /// The state of an ordinary (`1`) or renamed/copied (`2`) record from its
 /// `XY` field: X the index, Y the working tree, `.` for unchanged.
@@ -606,14 +665,36 @@ fn parseHeader(arena: std.mem.Allocator, line: []const u8) !?Header {
 /// frees `p`.
 pub fn finish(io: std.Io, alloc: std.mem.Allocator, p: *Pending, deadline_ms: i64) ?Marks {
     defer p.free(alloc);
+    const output = collect(io, alloc, p, deadline_ms) orelse return null;
+    defer alloc.free(output);
+    return parse(alloc, output, p.prefix) catch null;
+}
+
+/// `finish`, keeping the states of every path rather than of one
+/// directory's children.
+pub fn finishPaths(io: std.Io, alloc: std.mem.Allocator, p: *Pending, deadline_ms: i64) ?PathMarks {
+    defer p.free(alloc);
+    const output = collect(io, alloc, p, deadline_ms) orelse return null;
+    defer alloc.free(output);
+    return PathMarks.parse(alloc, output) catch null;
+}
+
+/// Everything `p`'s git writes, or null as `finish` describes. Reaps git;
+/// `p` is still the caller's to free.
+fn collect(io: std.Io, alloc: std.mem.Allocator, p: *Pending, deadline_ms: i64) ?[]u8 {
     const output = readUntil(io, alloc, p.child.stdout.?.handle, deadline_ms) orelse {
         p.child.kill(io);
         return null;
     };
-    defer alloc.free(output);
-    const term = p.child.wait(io) catch return null;
-    if (!term.success()) return null;
-    return parse(alloc, output, p.prefix) catch null;
+    const term = p.child.wait(io) catch {
+        alloc.free(output);
+        return null;
+    };
+    if (!term.success()) {
+        alloc.free(output);
+        return null;
+    }
+    return output;
 }
 
 /// What a `step` found.

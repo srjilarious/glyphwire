@@ -164,6 +164,12 @@ pub fn carriedListLineWithNoFlagsIsBareTest(_: std.Io, alloc: std.mem.Allocator)
     try testz.expectEqualStr(out, "gw-ls");
 }
 
+pub fn carriedListLineTakesFlagValuesTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const out = (try openaction.carriedListLine(alloc, &.{ "--tree", "--depth=3" })).?;
+    defer alloc.free(out);
+    try testz.expectEqualStr(out, "gw-ls --tree --depth=3");
+}
+
 /// Anything that isn't a plain flag refuses the whole line, so a tagged
 /// cell can't smuggle shell syntax into what runs.
 pub fn carriedListLineRefusesNonFlagsTest(_: std.Io, alloc: std.mem.Allocator) !void {

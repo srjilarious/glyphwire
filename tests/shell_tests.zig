@@ -1646,3 +1646,64 @@ pub fn mergeEnvDropsNamedVariablesTest(_: std.Io, alloc: std.mem.Allocator) !voi
     try testz.expectEqualStr(std.mem.span(env[0].?), "HOME=/home/u");
     try testz.expectEqualStr(std.mem.span(env[1].?), "GLYPHWIRE_SOCK=/s");
 }
+
+// ─── glob.expand ──────────────────────────────────────────────────────
+
+/// Makes a small tree under the cwd, expands `pattern` below it and
+/// expects `want`, both given without the tree's own path.
+fn expectExpands(io: std.Io, alloc: std.mem.Allocator, pattern: []const u8, want: []const []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    const root = try std.fmt.allocPrint(alloc, "glob-test-{d}/", .{std.Thread.getCurrentId()});
+    defer alloc.free(root);
+    cwd.deleteTree(io, root) catch {};
+    defer cwd.deleteTree(io, root) catch {};
+    for ([_][]const u8{ "top.mkv", "a/one.mkv", "a/one.txt", "a/deep/er/two.mkv", "b/three.mkv", ".hid/four.mkv", "b/.five.mkv" }) |name| {
+        const path = try std.mem.concat(alloc, u8, &.{ root, name });
+        defer alloc.free(path);
+        try cwd.createDirPath(io, std.fs.path.dirname(path).?);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = "" });
+    }
+    // A link back up: `**` must not follow it, `*/` may.
+    const link = try std.mem.concat(alloc, u8, &.{ root, "b/up" });
+    defer alloc.free(link);
+    try cwd.symLink(io, "../a", link, .{});
+
+    const full = try std.mem.concat(alloc, u8, &.{ root, pattern });
+    defer alloc.free(full);
+    const got = try glob.expand(alloc, io, full);
+    defer glob.freePaths(alloc, got);
+    try testz.expectEqual(got.len, want.len);
+    for (got, want) |g, w| {
+        try testz.expectTrue(std.mem.startsWith(u8, g, root));
+        try testz.expectEqualStr(w, g[root.len..]);
+    }
+}
+
+pub fn globExpandOneLevelOfDirectoriesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    try expectExpands(io, alloc, "*/*.mkv", &.{ "a/one.mkv", "b/three.mkv" });
+    try expectExpands(io, alloc, "*.mkv", &.{"top.mkv"});
+    try expectExpands(io, alloc, "a/*.mkv", &.{"a/one.mkv"});
+    try expectExpands(io, alloc, "*/one.txt", &.{"a/one.txt"});
+    try expectExpands(io, alloc, "*/nope", &.{});
+}
+
+pub fn globExpandAnyDepthTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    const all = [_][]const u8{ "a/deep/er/two.mkv", "a/one.mkv", "b/three.mkv", "top.mkv" };
+    try expectExpands(io, alloc, "**/*.mkv", &all);
+    try expectExpands(io, alloc, "**/**/*.mkv", &all);
+    try expectExpands(io, alloc, "a/**/*.mkv", &.{ "a/deep/er/two.mkv", "a/one.mkv" });
+    // Two ways to one path is still one path.
+    try expectExpands(io, alloc, "**/deep/**/*.mkv", &.{"a/deep/er/two.mkv"});
+    try expectExpands(io, alloc, "a/**", &.{ "a/deep", "a/deep/er", "a/deep/er/two.mkv", "a/one.mkv", "a/one.txt" });
+}
+
+pub fn globExpandDotfilesOnlyWhenAskedTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    try expectExpands(io, alloc, ".*/*.mkv", &.{".hid/four.mkv"});
+    try expectExpands(io, alloc, "*/.*.mkv", &.{"b/.five.mkv"});
+}
+
+pub fn globExpandTrailingSlashIsDirectoriesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    try expectExpands(io, alloc, "*/", &.{ "a/", "b/" });
+    // A plain segment goes through a symlinked directory.
+    try expectExpands(io, alloc, "b/*/*.txt", &.{"b/up/one.txt"});
+}

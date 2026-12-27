@@ -402,11 +402,20 @@ pub fn listArgsCarryGitOnlyWhenGivenTest(_: std.Io, _: std.mem.Allocator) !void 
     try testz.expectEqual(unset.len, 1);
 
     const off = listargs.args(.{ .hidden = true, .long = true, .large = false, .raw_bytes = true, .git = false }, &buf);
-    try testz.expectEqual(off.len, listargs.max);
+    try testz.expectEqual(off.len, 5);
     try testz.expectEqualStr(off[4], "--no-git");
 
     const on = listargs.args(.{ .hidden = false, .long = false, .large = true, .raw_bytes = false, .git = true }, &buf);
     try testz.expectEqualStr(on[1], "--git");
+}
+
+/// `--tree` and its depth ride along, the depth as one word.
+pub fn listArgsCarryTreeTest(_: std.Io, _: std.mem.Allocator) !void {
+    var buf: [listargs.max][]const u8 = undefined;
+    const got = listargs.args(.{ .hidden = true, .long = true, .large = true, .raw_bytes = true, .git = true, .tree = true, .depth_flag = "--depth=2" }, &buf);
+    try testz.expectEqual(got.len, listargs.max);
+    try testz.expectEqualStr(got[5], "--tree");
+    try testz.expectEqualStr(got[6], "--depth=2");
 }
 
 // ─── ls.conf.lua git keys ───────────────────────────────────────────────
@@ -668,4 +677,92 @@ pub fn gitStatusArgvGuardsTest(_: std.Io, alloc: std.mem.Allocator) !void {
     }
     try testz.expectTrue(argIndex(argv, "--ignore-submodules=all").? > status);
     try testz.expectEqualStr(argv[argv.len - 1], ".");
+}
+
+/// `PathMarks` keeps full paths: directories roll up at every level, and
+/// what is below a directory git reported whole shares its state.
+pub fn gitPathMarksTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var m = try gitstatus.PathMarks.parse(alloc, porcelain_top);
+    defer m.deinit();
+    try testz.expectEqual(m.get("build.zig"), .modified);
+    try testz.expectEqual(m.get("src"), .modified);
+    try testz.expectEqual(m.get("src/a.zig"), .modified);
+    try testz.expectEqual(m.get("src/gen.zig"), .ignored);
+    try testz.expectEqual(m.get("src/clean.zig"), .none);
+    try testz.expectEqual(m.get("deep/x"), .conflict);
+    try testz.expectEqual(m.get("zig-out"), .ignored);
+    try testz.expectEqual(m.get("zig-out/bin/gw-ls"), .ignored);
+}
+
+// ─── tree ───────────────────────────────────────────────────────────────
+
+const tree = @import("ls_support").tree;
+
+/// Files made under a throwaway directory, and the tree of `operands`
+/// (paths below it) as indented lines.
+fn expectTree(io: std.Io, alloc: std.mem.Allocator, operands: []const tree.Operand, opts: tree.Options, want: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cwd = std.Io.Dir.cwd();
+    const root = try std.fmt.allocPrint(arena, "ls-tree-test-{d}", .{std.Thread.getCurrentId()});
+    cwd.deleteTree(io, root) catch {};
+    defer cwd.deleteTree(io, root) catch {};
+    for ([_][]const u8{ "top.mkv", "a/one.mkv", "a/one.txt", "a/deep/two.mkv", "b/three.mkv", "out/gen.o", ".hid/x" }) |name| {
+        const path = try std.fs.path.join(arena, &.{ root, name });
+        try cwd.createDirPath(io, std.fs.path.dirname(path).?);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = "" });
+    }
+    try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ root, ".gitignore" }), .data = "out/\n" });
+    try cwd.symLink(io, "../a", try std.fs.path.join(arena, &.{ root, "b/up" }), .{});
+
+    const placed = try arena.alloc(tree.Operand, operands.len);
+    for (operands, placed) |op, *p| p.* = .{ .path = try std.fs.path.join(arena, &.{ root, op.path }), .is_dir = op.is_dir };
+    const built = try tree.build(io, arena, placed, opts);
+
+    var out: std.ArrayList(u8) = .empty;
+    for (built.roots) |node| {
+        try testz.expectTrue(std.fs.path.isAbsolute(node.entry.abs_path));
+        try printNode(arena, &out, node, 0);
+    }
+    if (built.truncated) try out.appendSlice(arena, "...\n");
+    const got = try std.mem.replaceOwned(u8, arena, out.items, root, "R");
+    try testz.expectEqualStr(want, got);
+}
+
+fn printNode(arena: std.mem.Allocator, out: *std.ArrayList(u8), node: *const tree.Node, depth: usize) !void {
+    try out.appendNTimes(arena, ' ', depth);
+    try out.appendSlice(arena, node.label);
+    try out.append(arena, '\n');
+    for (node.children.values()) |child| try printNode(arena, out, child, depth + 1);
+}
+
+/// Matched files come under their directories, without what else is there;
+/// the directories they all share are one row.
+pub fn treeOfFilesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    try expectTree(io, alloc, &.{
+        .{ .path = "b/three.mkv", .is_dir = false },
+        .{ .path = "a/one.mkv", .is_dir = false },
+        .{ .path = "a/deep/two.mkv", .is_dir = false },
+    }, .{}, "R\n a\n  deep\n   two.mkv\n  one.mkv\n b\n  three.mkv\n");
+    try expectTree(io, alloc, &.{.{ .path = "a/deep/two.mkv", .is_dir = false }}, .{}, "R/a/deep\n two.mkv\n");
+}
+
+/// A directory is listed whole, except what `.gitignore` names, dotfiles,
+/// and through symlinks.
+pub fn treeOfDirectoryTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    const all: []const tree.Operand = &.{.{ .path = "", .is_dir = true }};
+    try expectTree(io, alloc, all, .{}, "R\n a\n  deep\n   two.mkv\n  one.mkv\n  one.txt\n b\n  three.mkv\n  up\n out\n top.mkv\n");
+    try expectTree(io, alloc, all, .{ .depth = 1 }, "R\n a\n b\n out\n top.mkv\n");
+    try expectTree(io, alloc, all, .{ .max_entries = 3 }, "R\n a\n b\n...\n");
+}
+
+/// Naming an ignored directory opens it, also inside a directory that is
+/// listed as well.
+pub fn treeOpensNamedDirectoriesTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    try expectTree(io, alloc, &.{.{ .path = "out", .is_dir = true }}, .{}, "R/out\n gen.o\n");
+    try expectTree(io, alloc, &.{
+        .{ .path = "", .is_dir = true },
+        .{ .path = "out", .is_dir = true },
+    }, .{ .depth = 1 }, "R\n a\n b\n out\n  gen.o\n top.mkv\n");
 }

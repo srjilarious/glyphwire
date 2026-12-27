@@ -166,6 +166,52 @@ pub fn listDir(io: std.Io, alloc: std.mem.Allocator, dir_path: []const u8, opts:
     return entries.toOwnedSlice(alloc);
 }
 
+/// The entry for one path, for a caller that was handed it rather than
+/// reading its directory. Doesn't follow symlinks, the choice `listDir`
+/// makes too: a link is listed as `name -> target`, not as its target.
+/// `name` is `path` as given. The caller owns the strings (`freeEntry`).
+pub fn statPath(io: std.Io, alloc: std.mem.Allocator, path: []const u8, stat: bool) !FileEntry {
+    const cwd = std.Io.Dir.cwd();
+    const st = try cwd.statFile(io, path, .{ .follow_symlinks = false });
+
+    const kind: EntryKind = switch (st.kind) {
+        .directory => .directory,
+        .file => .file,
+        .sym_link => .sym_link,
+        else => .other,
+    };
+
+    var link_target: ?[]const u8 = null;
+    var link_target_kind: ?EntryKind = null;
+    if (kind == .sym_link) {
+        var target_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        if (cwd.readLink(io, path, &target_buf)) |len| {
+            link_target = try alloc.dupe(u8, target_buf[0..len]);
+        } else |_| {}
+        link_target_kind = followSymlinkKind(io, cwd, path);
+    }
+    errdefer if (link_target) |t| alloc.free(t);
+
+    const name_copy = try alloc.dupe(u8, path);
+    errdefer alloc.free(name_copy);
+    const abs_path = try homepath.absolute(io, alloc, path);
+
+    const ids = if (stat) ownerIds(cwd.handle, path) else OwnerIds{ .uid = 0, .gid = 0 };
+
+    return .{
+        .name = name_copy,
+        .kind = kind,
+        .link_target = link_target,
+        .link_target_kind = link_target_kind,
+        .abs_path = abs_path,
+        .size = if (stat) st.size else 0,
+        .mtime_sec = if (stat) st.mtime.toSeconds() else 0,
+        .mode = if (stat) @truncate(st.permissions.toMode()) else 0,
+        .uid = ids.uid,
+        .gid = ids.gid,
+    };
+}
+
 /// Case-insensitive by name (ASCII fold), with a raw-byte tie-break so
 /// `"Foo"`/`"foo"` keep a fixed order -- matches the `case_insensitive`
 /// Name column in the `-l` table, so the plain listing and a Name-header

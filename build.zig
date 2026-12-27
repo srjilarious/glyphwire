@@ -85,7 +85,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-shell",
-        .version = "0.24.0",
+        .version = "0.25.0",
         .root = "shell/main.zig",
         .imports = &.{ "glyphwire", "shell_support", "applib", "ziglua", "themeconf" },
         .lua = true,
@@ -109,7 +109,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-ls",
-        .version = "0.12.1",
+        .version = "0.13.0",
         .root = "ls/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "ls_support", "applib" },
         .lua = true,

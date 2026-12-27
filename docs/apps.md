@@ -264,6 +264,8 @@ into another program. Clicking a directory in its output `cd`s there and
 lists it with the same flags (`gw-ls -aS` stays `-aS`). Inside a git
 working tree, ignored entries are dimmed and changed ones carry a mark
 after the name, from one time-boxed `git status` per listed directory.
+`--tree` draws directories, or the files a wildcard matched, as a
+collapsible outline with the same clickable entries.
 
 ## gw-grep
 

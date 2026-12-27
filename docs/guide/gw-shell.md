@@ -8,7 +8,7 @@ like `gw-ls` and `gw-grep` draw tables and outlines into its scrollback
 that stay interactive after they exit. It is configured, and scripted, in
 Lua.
 
-This page covers `gw-shell` 0.24.0.
+This page covers `gw-shell` 0.25.0.
 
 ![gw-shell with the example powerline prompt, a gw-ls listing, git output and a failed command](../images/shell.png)
 
@@ -77,6 +77,13 @@ and everything on `$PATH`), then arguments: from a Lua `defcomplete` for
 that command if there is one, else from fish's completions when fish is
 installed (subcommands, flags and branches, with descriptions), else file
 names. On a path suggestion, Tab takes one segment at a time.
+
+**Wildcards.** `*`, `?` and `[a-z]` work in any part of a path, for every
+command: `gw-ls */*.mkv` lists the `.mkv` files one directory down. `**`
+stands for any number of directories, none included, so `**/*.mkv` finds
+them at every depth. `**` doesn't follow symlinks, and dotfiles only match
+a part that starts with a dot itself. A trailing `/` matches directories
+only. A pattern that matches nothing, or is quoted, is passed on as typed.
 
 **Scrollback browsing.** Ctrl+Up leaves the prompt for a cursor in the
 scrollback. Arrows move it, Ctrl+arrows jump, Enter acts on what is under

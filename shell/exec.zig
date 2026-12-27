@@ -16,7 +16,6 @@ const wordsplit = @import("applib").wordsplit;
 const parse = @import("shell_support").parse;
 const envassign = @import("shell_support").envassign;
 const pipeexec = @import("shell_support").pipeexec;
-const complete = @import("shell_support").complete;
 const glob = @import("shell_support").glob;
 const jobstop = @import("shell_support").jobstop;
 const keyencode = @import("shell_support").keyencode;
@@ -805,20 +804,15 @@ pub fn expandAliases(self: *Prompt, words: []const wordsplit.Arg) ![]wordsplit.A
     return list.toOwnedSlice(alloc);
 }
 
-/// Expands single-segment `*` / `?` / `[...]` globs in `args` into a
-/// plain owned token list (the `quoted` flag is consumed here and
-/// dropped). For each arg: a quoted token or one with no wildcard
-/// passes through unchanged; otherwise its final path segment is
-/// matched against the entries of the directory its `dir/` prefix
-/// names (cwd if none; `~`/`~/` expanded), and the sorted matches
-/// replace it -- each with the original `dir/` prefix kept. A pattern
-/// with no matches is left literally in place (bash's default,
-/// nullglob off). Only the last segment is a pattern; a wildcard in
-/// the `dir/` part is not expanded yet. Free the
-/// result with `wordsplit.freeTokens`.
+/// Expands `*` / `?` / `[...]` / `**` globs in `args` into a plain owned
+/// token list (the `quoted` flag is consumed here and dropped). For each
+/// arg: a quoted token or one with no wildcard passes through unchanged;
+/// otherwise the sorted paths it matches (`glob.expand`; a wildcard can be
+/// in any segment, `*/*.mkv` or `**/*.mkv`) replace it. A pattern with no
+/// matches is left literally in place (bash's default, nullglob off).
+/// Free the result with `wordsplit.freeTokens`.
 pub fn expandGlobs(self: *Prompt, args: []const wordsplit.Arg) ![]const []const u8 {
     const alloc = self.client.alloc;
-    const io = self.client.io;
 
     var out: std.ArrayList([]const u8) = .empty;
     errdefer {
@@ -827,46 +821,21 @@ pub fn expandGlobs(self: *Prompt, args: []const wordsplit.Arg) ![]const []const 
     }
 
     for (args) |arg| {
-        if (arg.quoted or !glob.hasWildcard(arg.text)) {
-            try out.append(alloc, try alloc.dupe(u8, arg.text));
-            continue;
-        }
-
-        const dp = complete.dirPrefix(arg.text);
-        const scan_dir = try self.completionDir(dp.dir);
-        defer alloc.free(scan_dir);
-
-        var dir = std.Io.Dir.cwd().openDir(io, scan_dir, .{ .iterate = true }) catch {
-            try out.append(alloc, try alloc.dupe(u8, arg.text));
-            continue;
-        };
-        defer dir.close(io);
-
-        var matches: std.ArrayList([]const u8) = .empty;
-        defer {
-            for (matches.items) |m| alloc.free(m);
-            matches.deinit(alloc);
-        }
-
-        const want_hidden = dp.prefix.len > 0 and dp.prefix[0] == '.';
-        var it = dir.iterate();
-        while (it.next(io) catch null) |entry| {
-            if (!want_hidden and std.mem.startsWith(u8, entry.name, ".")) continue;
-            if (!glob.match(dp.prefix, entry.name)) continue;
-            try matches.append(alloc, try std.fmt.allocPrint(alloc, "{s}{s}", .{ dp.dir, entry.name }));
-        }
-
-        if (matches.items.len == 0) {
-            try out.append(alloc, try alloc.dupe(u8, arg.text));
-            continue;
-        }
-
-        std.mem.sort([]const u8, matches.items, {}, struct {
-            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.lessThan(u8, a, b);
+        if (!arg.quoted and glob.hasWildcard(arg.text)) {
+            const paths = try glob.expand(alloc, self.client.io, arg.text);
+            if (paths.len > 0) {
+                // The strings move to `out`; only the slice is freed.
+                defer alloc.free(paths);
+                out.appendSlice(alloc, paths) catch |err| {
+                    for (paths) |p| alloc.free(p);
+                    return err;
+                };
+                continue;
             }
-        }.lessThan);
-        for (matches.items) |m| try out.append(alloc, try alloc.dupe(u8, m));
+            alloc.free(paths);
+        }
+        try out.ensureUnusedCapacity(alloc, 1);
+        out.appendAssumeCapacity(try alloc.dupe(u8, arg.text));
     }
 
     return out.toOwnedSlice(alloc);
