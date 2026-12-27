@@ -9,11 +9,10 @@
 //! text runs and icon placements. `shell/main.zig`'s `writePromptPrefix`
 //! walks that list, emitting `write_text` for text and `draw_icon` for icons.
 //!
-//! No libc, no IO, no glyphwire import -- it's string math, unit-tested in
-//! `tests/prompt_template_tests.zig`. Column widths are counted in UTF-8
-//! codepoints (every codepoint one column); a CJK-wide glyph in a prompt is
-//! rare enough that the right-aligned section's placement being off by a
-//! column in that case is acceptable.
+//! No libc, no IO -- it's string math, unit-tested in
+//! `tests/prompt_template_tests.zig`. Column widths are the grid's own
+//! (`glyphwire.stringWidth`), so a prompt in a Japanese directory still
+//! ends where it should.
 //!
 //! ## Token syntax
 //!
@@ -44,6 +43,7 @@
 //!                   -- meant for use inside the `remote` sub-template
 
 const std = @import("std");
+const glyphwire = @import("glyphwire");
 
 /// One thing to draw, in order. `text` runs are already unescaped and have
 /// their fields interpolated; `icon` carries an icon-registry name. Both
@@ -336,20 +336,13 @@ pub fn formatDuration(buf: []u8, ms: u64) []const u8 {
     return std.fmt.bufPrint(buf, "{d}h{d}m", .{ total_m / 60, total_m % 60 }) catch "";
 }
 
-/// Display width of `text` in columns, counting one column per UTF-8
-/// codepoint (a continuation byte is `0b10xxxxxx`). `\n` resets the count:
-/// the result is the width of the final line only, which is what the
+/// Display width of `text` in columns, as the grid draws it: a wide
+/// character is two, a combining mark none. `\n` resets the count: the
+/// result is the width of the final line only, which is what the
 /// right-aligned prompt section needs.
 pub fn displayWidth(text: []const u8) usize {
-    var width: usize = 0;
-    for (text) |b| {
-        if (b == '\n') {
-            width = 0;
-        } else if (b & 0xC0 != 0x80) {
-            width += 1;
-        }
-    }
-    return width;
+    const line = if (std.mem.lastIndexOfScalar(u8, text, '\n')) |nl| text[nl + 1 ..] else text;
+    return glyphwire.stringWidth(line);
 }
 
 /// What `ellipsizeMiddle` puts in place of the cut: one column.
@@ -358,15 +351,17 @@ pub const ellipsis = "…";
 /// `text` cut down to `max_cols` columns (as `displayWidth` counts them)
 /// by replacing its middle with `ellipsis`, written into `buf`. Both ends
 /// survive, so a long path keeps where it starts and the directory you
-/// are actually in; the end gets the odd column. `text` itself when it
+/// are actually in; the end gets the odd column. A wide character that
+/// would straddle a cut is dropped whole, so the result can be a column
+/// or two short. `text` itself when it
 /// already fits, when `max_cols` leaves no room for anything but the
 /// ellipsis, or when `buf` is too small. `buf` must not overlap `text`.
 pub fn ellipsizeMiddle(text: []const u8, max_cols: usize, buf: []u8) []const u8 {
     const w = displayWidth(text);
     if (w <= max_cols or max_cols < 2) return text;
     const keep = max_cols - 1;
-    const head = text[0..byteAtCol(text, keep / 2)];
-    const tail = text[byteAtCol(text, w - (keep - keep / 2))..];
+    const head = text[0..prefixEnd(text, keep / 2)];
+    const tail = text[suffixStart(text, w, keep - keep / 2)..];
     const total = head.len + ellipsis.len + tail.len;
     if (total > buf.len) return text;
     @memcpy(buf[0..head.len], head);
@@ -375,16 +370,30 @@ pub fn ellipsizeMiddle(text: []const u8, max_cols: usize, buf: []u8) []const u8 
     return buf[0..total];
 }
 
-/// The byte offset where column `col` of `text` starts (a codepoint per
-/// column, as `displayWidth` counts), or `text.len` past the end.
-fn byteAtCol(text: []const u8, col: usize) usize {
-    var seen: usize = 0;
-    for (text, 0..) |b, i| {
-        if (b & 0xC0 == 0x80) continue;
-        if (seen == col) return i;
-        seen += 1;
+/// Where the longest start of `text` at most `cols` columns wide ends.
+fn prefixEnd(text: []const u8, cols: usize) usize {
+    var used: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const end = glyphwire.clusterEnd(text, i);
+        used += glyphwire.stringWidth(text[i..end]);
+        if (used > cols) break;
+        i = end;
     }
-    return text.len;
+    return i;
+}
+
+/// Where the longest end of `text` (`width` columns wide) at most `cols`
+/// columns wide starts.
+fn suffixStart(text: []const u8, width: usize, cols: usize) usize {
+    var left = width;
+    var i: usize = 0;
+    while (i < text.len and left > cols) {
+        const end = glyphwire.clusterEnd(text, i);
+        left -|= glyphwire.stringWidth(text[i..end]);
+        i = end;
+    }
+    return i;
 }
 
 /// Total column width an op list occupies on its final line -- text widths

@@ -471,7 +471,7 @@ pub fn ellipsizeMiddleKeepsBothEndsTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectEqualStr(pt.ellipsizeMiddle(path, 10, &tiny), path);
 }
 
-/// Columns are codepoints, so a multi-byte name is never split.
+/// Cuts fall between characters, so a multi-byte name is never split.
 pub fn ellipsizeMiddleCutsOnCodepointsTest(_: std.Io, _: std.mem.Allocator) !void {
     var buf: [64]u8 = undefined;
     const cut = pt.ellipsizeMiddle("/home/ünïcødé/dir", 9, &buf);
@@ -500,4 +500,19 @@ pub fn distroIconReadsOsReleaseTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectEqualStr("distro/raspberrypi", pt.distroIcon("ID=raspbian\nID_LIKE=debian\n"));
     try testz.expectEqualStr(pt.distro_fallback, pt.distroIcon("ID=void\n"));
     try testz.expectEqualStr(pt.distro_fallback, pt.distroIcon(""));
+}
+
+/// Wide characters are two columns and combining marks none, whether a
+/// name is stored composed or not; a cut never splits either.
+pub fn promptWidthsFollowTheGridTest(_: std.Io, _: std.mem.Allocator) !void {
+    try testz.expectEqual(pt.displayWidth("~/\u{30B8}\u{30E3}"), 6);
+    try testz.expectEqual(pt.displayWidth("~/\u{30B7}\u{3099}\u{30E3}"), 6);
+    try testz.expectEqual(pt.displayWidth("long first line\n\u{65E5}"), 2);
+
+    var buf: [64]u8 = undefined;
+    // 12 columns into 8: three before the cut, where only one wide
+    // character fits, and four after it.
+    const cut = pt.ellipsizeMiddle("\u{30B7}\u{3099}\u{65E5}\u{672C}\u{8A9E}\u{30D5}\u{309A}\u{30AB}\u{3099}", 8, &buf);
+    try testz.expectEqualStr(cut, "\u{30B7}\u{3099}…\u{30D5}\u{309A}\u{30AB}\u{3099}");
+    try testz.expectEqual(pt.displayWidth(cut), 7);
 }
