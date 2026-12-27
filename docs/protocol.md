@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The glyphwire protocol
 
-**Version 0.30.0 — pre-1.0 draft.**
+**Version 0.31.0 — pre-1.0 draft.**
 Copyright (c) 2026 Jeff DeWall. Licensed
 [CC-BY-4.0](../LICENSES/CC-BY-4.0.txt).
 
@@ -1100,12 +1100,14 @@ each piece:
   the last column, so the VT operations that must not see it (reports,
   erases, relative moves, backspace) fold it back to the last column
   instead.
-- **Zero-width codepoints join the previous cell only on a `pty_mode`
-  layer.** A pty program lays out with `wcwidth`, which gives combining
-  marks and variation selectors no width; giving them a cell made every
-  column after them drift. A native client lays out with
-  `codepointWidth`, which never answers 0, and changing that contract
-  would move every column those clients compute.
+- **Combining marks, ZWJ and variation selectors join the previous
+  cell**, on every layer and in table and outline cells: a decomposed
+  `シ` + U+3099 is one two-cell character, as `ジ` is. The cell keeps the
+  codepoints as written, so copying a file name gives the name on disk;
+  the host draws the composed glyph. The invisible format controls
+  (zero-width space, bidi controls, U+FEFF) join only on a `pty_mode`
+  layer, because `wcwidth` gives them no width there. Elsewhere they take
+  a cell, so one hidden in a file name or in source shows.
 - **A bare LF keeps the column on a `pty_mode` layer.** A cooked program's
   `\n` reaches the layer as `\r\n` (the kernel's ONLCR), so the old
   newline reading was only ever right by accident; a raw-mode program
@@ -1470,7 +1472,9 @@ contiguous run of following nodes whose `depth` is greater than its own.
 omitted `fg` takes the layer default, an omitted `bg` the row's own
 background, an omitted `metadata_id` the node's.
 
-**Style** — `{indent?=2, marker_collapsed?, marker_expanded?, marker_fg?, alt_row_bg?}`.
+**Style** — `{indent?=2, marker_collapsed?, marker_expanded?, marker_fg?, alt_row_bg?, tag_row?=true}`.
+With `tag_row` false a node's `metadata_id` tags only its icon and the
+space after it, and a run is tagged only by a `metadata_id` of its own.
 Every node reserves **two cells** for its marker at its own indent
 column, whether or not it is collapsible, so sibling text lines up. A
 row wider than `width` is clipped; outlines never wrap.

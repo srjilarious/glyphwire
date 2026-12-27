@@ -471,6 +471,24 @@ const unicode_width = @import("unicode_width.zig");
 pub const codepointWidth = unicode_width.codepointWidth;
 pub const isZeroWidth = unicode_width.isZeroWidth;
 pub const stringWidth = unicode_width.stringWidth;
+pub const clusterEnd = unicode_width.clusterEnd;
+pub const joinsPrevious = unicode_width.joinsPrevious;
+pub const composeCluster = unicode_width.composeCluster;
+
+/// `cluster` as a cell can hold it: unchanged when it fits, else composed
+/// (three Hangul jamo are 9 bytes, their syllable 3), else its first
+/// codepoints. `buf` backs a composed answer.
+pub fn fitCluster(cluster: []const u8, buf: *[32]u8) []const u8 {
+    if (cluster.len <= grapheme_inline_len) return cluster;
+    const composed = composeCluster(cluster, buf);
+    var end: usize = 0;
+    while (end < composed.len) {
+        const next = end + (std.unicode.utf8ByteSequenceLength(composed[end]) catch 1);
+        if (next > grapheme_inline_len) break;
+        end = next;
+    }
+    return composed[0..end];
+}
 
 const name_ellipsis = @import("name_ellipsis.zig");
 pub const NameEllipsis = name_ellipsis.NameEllipsis;

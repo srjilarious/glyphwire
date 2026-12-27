@@ -59,7 +59,8 @@ pub fn tableMakeRoom(layer: *Layer, cur_row: *usize, scrolled: *usize, piece_h: 
 
 pub fn setCellText(layer: *Layer, row: i64, col: usize, grapheme: []const u8, fg: Color, bg: ?Color, metadata_id: ?MetadataHandle, deco: Decoration) void {
     const c = layer.cellSigned(row, col) orelse return;
-    c.setGrapheme(grapheme);
+    var buf: [32]u8 = undefined;
+    c.setGrapheme(core.fitCluster(grapheme, &buf));
     c.style = .{
         .fg = fg,
         .bg = if (bg) |b| .{ .color = b } else default_style.bg,
@@ -83,7 +84,8 @@ pub fn setCellWide(layer: *Layer, row: i64, col: usize, grapheme: []const u8, fg
     if (col + 1 >= layer.width) return;
     const cells = layer.rowAtSigned(row) orelse return;
     const lead = &cells[col];
-    lead.setGrapheme(grapheme);
+    var buf: [32]u8 = undefined;
+    lead.setGrapheme(core.fitCluster(grapheme, &buf));
     lead.style = .{
         .fg = fg,
         .bg = if (bg) |b| .{ .color = b } else default_style.bg,

@@ -347,7 +347,7 @@ pub const ListContextsResult = struct {
 
 /// The version of this protocol, as `docs/protocol.md`'s header gives
 /// it. Bumped with that document, not with any program.
-pub const protocol_version = "0.30.0";
+pub const protocol_version = "0.31.0";
 
 /// `get_version`'s result: the program serving the session and the
 /// protocol it speaks. `program` is its executable name
@@ -520,6 +520,9 @@ pub const OutlineStyle = struct {
     marker_expanded: ?[]const u8 = null,
     marker_fg: ?Color = null,
     alt_row_bg: ?Color = null,
+    /// False tags only a node's icon with its `metadata_id`, and a run
+    /// only with the run's own, instead of the whole row.
+    tag_row: bool = true,
 };
 
 /// One node as reported by `outline_get_state`. `visible` is whether the

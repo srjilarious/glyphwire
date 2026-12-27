@@ -1043,6 +1043,7 @@ pub fn outlineStyleToJson(st: OutlineStyleInput) protocol.OutlineStyle {
         .marker_expanded = st.marker_expanded,
         .marker_fg = colorToJson(st.marker_fg),
         .alt_row_bg = colorToJson(st.alt_row_bg),
+        .tag_row = st.tag_row,
     };
 }
 

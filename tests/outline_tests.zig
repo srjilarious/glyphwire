@@ -761,3 +761,35 @@ pub fn outlineSetCollapsedOverTheWireFollowsTheNodeTest(io: std.Io, alloc: std.m
     const top = ctx.root.viewRow(ctx.root.view_scroll, 0);
     try testz.expectEqualStr("h", top[4].grapheme());
 }
+
+/// With `tag_row` off only the icon and the runs with an id of their own
+/// are tagged; and a combining mark shares its character's cell.
+pub fn outlineTagRowOffTagsOnlyIconAndRunTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var ctx = try glyphwire.Context.init(alloc, 20, 3, 0);
+    defer ctx.deinit();
+    _ = io;
+    const layer = &ctx.root;
+    var st = try style(alloc, null);
+    st.tag_row = false;
+    const handle = try ctx.createOutline(null, 0, 0, 20, st);
+
+    var storage = std.heap.ArenaAllocator.init(alloc);
+    const a = storage.allocator();
+    const id: glyphwire.MetadataHandle = @enumFromInt(7);
+    const nodes = try a.alloc(glyphwire.OutlineNode, 1);
+    nodes[0] = try node(a, 1, "\u{30B7}\u{3099}a", true, false);
+    nodes[0].runs[0].metadata_id = id;
+    nodes[0].metadata_id = id;
+    nodes[0].icon = @enumFromInt(1);
+    const outline = layer.outlines.getPtr(handle).?;
+    outline.setNodes(.{ .storage = storage, .nodes = nodes });
+    try outline.render(layer, &ctx);
+
+    // indent 2, marker 2, icon and space 2, a wide character, "a"
+    var col: usize = 0;
+    while (col < 20) : (col += 1) {
+        const tagged = layer.cell(0, col).metadata_id != null;
+        try testz.expectEqual(tagged, col >= 4 and col < 9);
+    }
+    try testz.expectEqualStr("a", layer.cell(0, 8).grapheme());
+}

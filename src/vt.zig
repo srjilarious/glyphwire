@@ -1128,16 +1128,22 @@ fn repeatLastGlyph(self: *Layer, n: usize) void {
 /// of a wide pair. Dropped when there is nothing to its left on the
 /// row, or when the cluster would outgrow the cell's inline buffer
 /// (a long ZWJ emoji sequence keeps its first few codepoints).
-pub fn attachZeroWidth(self: *Layer, bytes: []const u8) void {
+/// `glyph_col` names the character's cell when it isn't the last one
+/// written, as for a scaled glyph.
+pub fn attachZeroWidth(self: *Layer, bytes: []const u8, glyph_col: ?usize) void {
     if (self.cursor.col == 0) return;
     const row = self.cursor.row;
-    var col = @min(self.cursor.col, self.width) - 1;
+    if (row >= self.height) return;
+    var col = glyph_col orelse @min(self.cursor.col, self.width) - 1;
     if (self.cell(row, col).wide == .wide_spacer and col > 0) col -= 1;
     const c = self.cell(row, col);
     const len: usize = c.grapheme_len;
-    if (len == 0 or len + bytes.len > grapheme_inline_len) return;
-    @memcpy(c.grapheme_bytes[len..][0..bytes.len], bytes);
-    c.grapheme_len = @intCast(len + bytes.len);
+    if (len == 0) return;
+    var joined: [grapheme_inline_len + 4]u8 = undefined;
+    @memcpy(joined[0..len], c.grapheme());
+    @memcpy(joined[len..][0..bytes.len], bytes);
+    var buf: [32]u8 = undefined;
+    c.setGrapheme(core.fitCluster(joined[0 .. len + bytes.len], &buf));
     if (self.vt.last_glyph_len != 0 and self.vt.last_glyph_len + bytes.len <= self.vt.last_glyph.len) {
         @memcpy(self.vt.last_glyph[self.vt.last_glyph_len..][0..bytes.len], bytes);
         self.vt.last_glyph_len += @intCast(bytes.len);

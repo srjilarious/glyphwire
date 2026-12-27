@@ -18,6 +18,7 @@ const GapBuffer = zoe.GapBuffer;
 const Buffer = zoe.Buffer;
 const Editor = zoe.Editor;
 const motion = zoe.motion;
+const display = zoe.display;
 const search = zoe.search;
 const keys = zoe.keys;
 const tabs = zoe.tabs;
@@ -3938,4 +3939,19 @@ pub fn fileFormatConfigIgnoresBadValuesTest(_: std.Io, alloc: std.mem.Allocator)
     defer cfg.deinit();
     try testz.expectEqual(cfg.line_ending, .lf);
     try testz.expectFalse(cfg.saveFixups("markdown").trim_trailing_whitespace);
+}
+
+/// A combining mark shares its character's cell, so the cursor steps over
+/// both and the columns after them don't move.
+pub fn zoeCombiningMarkIsPartOfItsCharacterTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const text = "\u{30B7}\u{3099}b\n\u{3099}";
+    var buf = try Buffer.initFromText(alloc, text);
+    defer buf.deinit();
+    try testz.expectEqual(motion.nextCodepoint(&buf, 0), 6);
+    try testz.expectEqual(motion.prevCodepoint(&buf, 6), 0);
+    // One that starts a line has nothing to join there.
+    try testz.expectEqual(motion.nextCodepoint(&buf, 7), 8);
+    try testz.expectEqual(motion.prevCodepoint(&buf, 11), 8);
+    try testz.expectEqual(display.colOfByte(text[0..7], 6, .{}), 2);
+    try testz.expectEqual(display.byteAtCol(text[0..7], 1, .{}), 0);
 }

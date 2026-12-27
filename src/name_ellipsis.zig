@@ -70,5 +70,7 @@ fn suffix(text: []const u8, total: usize, cols: usize) usize {
         left -|= codepointWidth(std.unicode.utf8Decode(text[i..][0..len]) catch 0xFFFD);
         i += len;
     }
+    // A mark goes with the character that was cut.
+    while (i < text.len and unicode_width.joinsPrevious(text[i..])) i = unicode_width.clusterEnd(text, i);
     return i;
 }

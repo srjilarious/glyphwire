@@ -1029,9 +1029,9 @@ pub fn eraseDisplay3ClearsScrollbackOnlyTest(io: std.Io, alloc: std.mem.Allocato
     try testz.expectEqualStr("d", layer.cell(1, 0).grapheme());
 }
 
-/// On a pty layer a zero-width codepoint joins the character before it
-/// (the program's wcwidth gave it no column); elsewhere it still takes
-/// a cell, matching `codepointWidth`.
+/// A combining mark joins the character before it on any layer. An
+/// invisible format control does only on a pty layer, where the program's
+/// wcwidth gave it no column; elsewhere it shows.
 pub fn zeroWidthJoinsPreviousCellOnPtyLayerTest(io: std.Io, alloc: std.mem.Allocator) !void {
     _ = io;
     var layer = try glyphwire.Layer.init(alloc, 10, 2, 0);
@@ -1051,11 +1051,53 @@ pub fn zeroWidthJoinsPreviousCellOnPtyLayerTest(io: std.Io, alloc: std.mem.Alloc
     var plain = try glyphwire.Layer.init(alloc, 10, 1, 0);
     defer plain.deinit();
     try plain.writeText("e\u{301}x", vt_fg, vt_bg);
-    try testz.expectEqualStr("x", plain.cell(0, 2).grapheme());
+    try testz.expectEqualStr("e\u{301}", plain.cell(0, 0).grapheme());
+    try testz.expectEqualStr("x", plain.cell(0, 1).grapheme());
+    try plain.writeText("\ra\u{202E}b", vt_fg, vt_bg);
+    try testz.expectEqualStr("b", plain.cell(0, 2).grapheme());
 
     try testz.expectTrue(glyphwire.isZeroWidth(0x200D)); // ZWJ
     try testz.expectFalse(glyphwire.isZeroWidth('a'));
     try testz.expectFalse(glyphwire.isZeroWidth(0xAD)); // soft hyphen
+}
+
+/// A decomposed name takes the cells its composed form does, keeps its
+/// own bytes for a copy, and is drawn composed.
+pub fn decomposedTextIsLaidOutLikeComposedTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    const nfd = "\u{30B7}\u{3099}\u{30E3}\u{30D5}\u{309A}5";
+    const nfc = "\u{30B8}\u{30E3}\u{30D7}5";
+    try testz.expectEqual(glyphwire.stringWidth(nfd), glyphwire.stringWidth(nfc));
+
+    var layer = try glyphwire.Layer.init(alloc, 12, 1, 0);
+    defer layer.deinit();
+    try layer.writeText(nfd, vt_fg, vt_bg);
+    try testz.expectEqualStr("\u{30B7}\u{3099}", layer.cell(0, 0).grapheme());
+    try testz.expectEqualStr("\u{30E3}", layer.cell(0, 2).grapheme());
+    try testz.expectEqualStr("5", layer.cell(0, 6).grapheme());
+
+    var buf: [32]u8 = undefined;
+    try testz.expectEqualStr("\u{30B8}", glyphwire.composeCluster("\u{30B7}\u{3099}", &buf));
+    try testz.expectEqualStr("\u{30D7}", glyphwire.composeCluster("\u{30D5}\u{309A}", &buf));
+    try testz.expectEqualStr("\u{E9}", glyphwire.composeCluster("e\u{301}", &buf));
+    try testz.expectEqualStr("\u{1EC7}", glyphwire.composeCluster("e\u{323}\u{302}", &buf));
+    try testz.expectEqualStr("x\u{301}", glyphwire.composeCluster("x\u{301}", &buf));
+    // More marks than compose, and than fit a cell.
+    try testz.expectEqualStr("x\u{301}\u{302}\u{303}\u{304}", glyphwire.composeCluster("x\u{301}\u{302}\u{303}\u{304}", &buf));
+    try layer.writeText("\rx\u{301}\u{302}\u{303}\u{304}", vt_fg, vt_bg);
+    try testz.expectEqualStr("x\u{301}\u{302}\u{303}", layer.cell(0, 0).grapheme());
+    // Three jamo outgrow a cell, so the cell gets the syllable.
+    try layer.writeText("\r\u{1112}\u{1161}\u{11AB}!", vt_fg, vt_bg);
+    try testz.expectEqualStr("\u{D55C}", layer.cell(0, 0).grapheme());
+    try testz.expectEqualStr("!", layer.cell(0, 2).grapheme());
+}
+
+/// A mark after a scaled glyph goes to the glyph, not to the blank cells
+/// of its block.
+pub fn combiningMarkJoinsScaledGlyphTest(_: std.Io, alloc: std.mem.Allocator) !void {
+    var layer = try glyphwire.Layer.init(alloc, 12, 3, 0);
+    defer layer.deinit();
+    try layer.writeRuns(&.{.{ .text = "\u{30B7}\u{3099}", .fg = vt_fg, .bg = null, .scale = .x2 }}, .{});
+    try testz.expectEqualStr("\u{30B7}\u{3099}", layer.cell(0, 0).grapheme());
 }
 
 /// A bare LF on a pty layer keeps the column -- a raw-mode program's

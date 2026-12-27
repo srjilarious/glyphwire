@@ -1540,7 +1540,7 @@ fn nodeProblems(alloc: std.mem.Allocator, node: *const tree.Node, problems: *Pro
 }
 
 /// Draws the tree as a server-side outline: the ▾ beside a directory still
-/// folds it after gw-ls has exited, and a row's text carries the same
+/// folds it after gw-ls has exited, and a row's icon and name carry the same
 /// metadata as a grid entry (open action, path copy, drag). Rows are one
 /// cell tall, so `-L` and `-S` make no difference here. Leaves the cursor
 /// on the row below.
@@ -1570,18 +1570,23 @@ fn writeTree(client: *glyphwire.Client, arena: std.mem.Allocator, built: tree.Tr
             // What the outline puts before the text: the indent, the ▾ and
             // the icon with a space after it.
             const row_cols = layer.cols -| (@as(usize, row.depth) * indent + glyphwire.outline_marker_cols + 2);
+            const metadata_id = try results.metadataHandle(slots[i]);
+            const runs = try treeRuns(arena, row.node, long_list, style.raw_bytes, row_cols);
+            // The first run is the name. With the icon, that is all of
+            // the row a click or a selection picks the entry by.
+            runs[0].metadata_id = metadata_id;
             nodes[start + i] = .{
                 .depth = row.depth,
-                .runs = try treeRuns(arena, row.node, long_list, style.raw_bytes, row_cols),
+                .runs = runs,
                 .icon = iconForEntry(row.node.entry),
-                .metadata_id = try results.metadataHandle(slots[i]),
+                .metadata_id = metadata_id,
                 .collapsible = row.node.children.count() > 0,
             };
         }
     }
 
     const cursor = try client.getCursor(.{});
-    const outline = try client.createOutline(null, cursor.row, 0, layer.cols, .{ .indent = indent });
+    const outline = try client.createOutline(null, cursor.row, 0, layer.cols, .{ .indent = indent, .tag_row = false });
     try client.outlineSetNodes(outline, nodes);
 
     const state = try client.outlineGetState(outline);
@@ -1610,7 +1615,7 @@ fn flattenTree(arena: std.mem.Allocator, rows: *std.ArrayList(TreeRow), node: *c
 
 /// One row's text: name, git mark, then dimmed what `-l` adds. The name is
 /// cut so all of it fits in `cols`, if given.
-fn treeRuns(arena: std.mem.Allocator, node: *const tree.Node, long_list: bool, raw_bytes: bool, cols: ?usize) ![]const glyphwire.Client.OutlineRunInput {
+fn treeRuns(arena: std.mem.Allocator, node: *const tree.Node, long_list: bool, raw_bytes: bool, cols: ?usize) ![]glyphwire.Client.OutlineRunInput {
     var runs: std.ArrayList(glyphwire.Client.OutlineRunInput) = .empty;
     try runs.append(arena, .{ .text = try treeName(arena, node), .fg = nameColor(node.entry.kind, node.git) });
     if (node.git.mark()) |mark| {

@@ -121,7 +121,7 @@ pub const Cells = struct {
         }
 
         const seq = std.unicode.utf8ByteSequenceLength(self.text[start]) catch 1;
-        const end = @min(start + seq, self.text.len);
+        var end = @min(start + seq, self.text.len);
         // A sequence cut short by the end of `text` -- a file with a
         // truncated character, or a prefix measured up to a caret that
         // sits inside one -- is one replacement cell. It must not reach
@@ -131,6 +131,8 @@ pub const Cells = struct {
         else
             null;
         const w = glyphwire.codepointWidth(cp orelse replacement_cp);
+        // Its combining marks are drawn in its cell, so they come along.
+        if (cp != null) end = glyphwire.clusterEnd(self.text, start);
         self.i = end;
         self.col += w;
         return .{

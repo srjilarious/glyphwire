@@ -2294,7 +2294,7 @@ pub const Editor = struct {
         while (i < count and at < limit) : (i += 1) {
             const b = self.buf.byteAt(at);
             const next = motion.nextCodepoint(self.buf, at);
-            if (next == at + 1 and std.ascii.isAlphabetic(b)) {
+            if (std.ascii.isAlphabetic(b)) {
                 const flipped: u8 = if (std.ascii.isLower(b))
                     std.ascii.toUpper(b)
                 else

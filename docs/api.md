@@ -603,7 +603,7 @@ a non-collapsible node one level deeper rather than a second concept.
 | `outline_set_nodes` | notification | `outline, nodes: [{depth, runs, icon?, metadata_id?, collapsible?, collapsed?}]` | — | ✅ replaces every node wholesale and draws fresh at the anchor, scrolling the layer terminal-style — the same `render` path `table_set_rows` takes. Collapse state travels **with** the new nodes rather than carrying over from the old ones: a client replacing the list knows what it wants shown, and matching old state onto new nodes would need an identity a flat list doesn't have. `icon` is an icon-registry name resolved like `draw_icon`'s (`UnknownIcon` on an unknown one) |
 | `outline_set_collapsed` | notification | `outline, node, collapsed?` | — | ✅ the height-changing mutation. An omitted `collapsed` **toggles**, which is what both the host's own marker click and a client keybinding want far more often than a set. Reflows the layer and redraws the outline. A `node` past the end reports `OutlineNodeOutOfRange`; a non-collapsible node is a silent no-op. **Scrolls the layer's view back to the toggled node** if it landed off screen, and broadcasts the move as a `scroll` notification — see "Keeping the toggled node in view" below. Toggling a node currently hidden under a collapsed ancestor changes its stored state without moving anything on screen, so it is already open when its parent expands |
 | `outline_set_all_collapsed` | notification | `outline, collapsed, depth?` | — | ✅ every collapsible node, or every one at `depth`, in **one** reflow and one repaint instead of the N a client would pay sending one `outline_set_collapsed` per node. `depth: 1` closes a `gw-grep` run's hits while leaving its files open; an omitted `depth` closes everything. Follows the view the same way `outline_set_collapsed` does, but anchored on the outline's **top row** — a whole-list change has no one node to point at |
-| `outline_set_style` | notification | `outline, style` | — | ✅ replaces the whole style (`indent`, `marker_collapsed`, `marker_expanded`, `marker_fg`, `alt_row_bg`) and repaints |
+| `outline_set_style` | notification | `outline, style` | — | ✅ replaces the whole style (`indent`, `marker_collapsed`, `marker_expanded`, `marker_fg`, `alt_row_bg`, `tag_row`) and repaints |
 | `outline_get_state` | request | `outline` | `{nodes, node_count, visible_rows, style, painted, revision}` | ✅ structured config, not rendered cells — those are already readable through the layer's `get_cells`, same as for a table. Each `nodes[]` entry reports `depth, collapsible, collapsed, visible`, where **`visible`** is whether the node is on screen right now (no collapsed node above it in the list is shallower) — derived state a client would otherwise re-walk the list for. `painted` is the on-screen footprint, the same shape and purpose `table_get_state`'s has: `painted.row + painted.rows` is the first row below the outline, for a caller placing its own next content there (`gw-grep` parks the next shell prompt with it) |
 
 **Node runs.** A node's `runs` is `write_text`'s `spans` shape —
@@ -613,7 +613,10 @@ tail differently in one row without the server knowing what a match is. A
 run's omitted `fg` takes the layer default; its omitted `bg` takes the
 row's own background (an `alt_row_bg` stripe, or transparent); its
 omitted `metadata_id` takes the node's, so a whole row resolves to one
-span unless a run says otherwise.
+span unless a run says otherwise. With the style's `tag_row` false
+(default true) the node's id covers only its icon and the space after it,
+and a run is tagged only by its own: `gw-ls --tree` tags the icon and the
+name that way, and leaves the rest of the row untagged.
 
 **Rows are clipped, never wrapped.** A row wider than the outline's
 `width` is cut. One row stands for one source line, and a minified

@@ -1693,8 +1693,7 @@ pub fn cursorGrapheme(self: *Ui) ![]u8 {
     {
         return self.alloc.dupe(u8, " ");
     }
-    const seq = std.unicode.utf8ByteSequenceLength(self.buf.ed.buf.byteAt(c)) catch 1;
-    return self.buf.ed.buf.gap.read(self.alloc, c, c + seq);
+    return self.buf.ed.buf.gap.read(self.alloc, c, motion.nextCodepoint(self.buf.ed.buf, c));
 }
 
 pub fn renderTree(self: *Ui, batch: *glyphwire.client.Client.Batch) !void {

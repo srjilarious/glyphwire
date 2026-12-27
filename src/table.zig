@@ -964,10 +964,10 @@ fn writeCutCellRun(layer: *Layer, row: i64, col: usize, text_in: []const u8, wid
             continue;
         };
         if (i >= text.len) break;
-        const cp_bytes = text[i..][0 .. std.unicode.utf8ByteSequenceLength(text[i]) catch 1];
+        const cp_bytes = text[i..core.clusterEnd(text, i)];
         const body_start = c;
         const ink = pen.at(cp_bytes);
-        if (codepointWidth(std.unicode.utf8Decode(cp_bytes) catch 0xFFFD) == 2) {
+        if (stringWidth(cp_bytes) == 2) {
             if (c + 1 >= end_col) break; // wide glyph won't fit the column tail
             setCellWide(layer, row, c, cp_bytes, ink.fg, ink.bg, ink.metadata_id, ink.deco);
             c += 2;

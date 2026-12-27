@@ -3710,6 +3710,7 @@ pub const Dispatcher = struct {
             .marker_expanded = expanded,
             .marker_fg = if (js.marker_fg) |c| try colorFromJson(c) else null,
             .alt_row_bg = if (js.alt_row_bg) |c| try colorFromJson(c) else null,
+            .tag_row = js.tag_row,
         };
     }
 
@@ -3897,6 +3898,7 @@ pub const Dispatcher = struct {
                 .marker_expanded = outline.style.marker_expanded,
                 .marker_fg = if (outline.style.marker_fg) |c| colorToJson(c) else null,
                 .alt_row_bg = if (outline.style.alt_row_bg) |c| colorToJson(c) else null,
+                .tag_row = outline.style.tag_row,
             },
             .painted = .{
                 .row = outline.painted.row,

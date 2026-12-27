@@ -30,7 +30,7 @@ const Context = core.Context;
 const ImageHandle = core.ImageHandle;
 const Layer = core.Layer;
 const MetadataHandle = core.MetadataHandle;
-const codepointWidth = core.codepointWidth;
+const stringWidth = core.stringWidth;
 const default_style = core.default_style;
 const PaintedExtent = cell_paint.PaintedExtent;
 const clearExtent = cell_paint.clearExtent;
@@ -65,7 +65,8 @@ pub const OutlineNode = struct {
     runs: []Layer.TextRun = &.{},
     icon: ?ImageHandle = null,
     /// Tags every cell the row paints, so a click anywhere off the marker
-    /// resolves through `get_metadata` like any other tagged span.
+    /// resolves through `get_metadata` like any other tagged span. Only
+    /// the icon with `OutlineStyle.tag_row` off.
     metadata_id: ?MetadataHandle = null,
     /// Draws a marker and hides its deeper followers when collapsed. A
     /// node with no deeper node after it can still be marked collapsible;
@@ -103,6 +104,11 @@ pub const OutlineStyle = struct {
     /// Stripes every other *visible* row. Computed over visible rows, not
     /// node indices, so the striping stays alternating as nodes collapse.
     alt_row_bg: ?Color = null,
+    /// Whether a node's `metadata_id` tags its whole row, edge to edge.
+    /// Off, it tags only the icon and the space after it, and a run
+    /// carries just its own id: `gw-ls --tree` tags the name but not the
+    /// blank rest of the row.
+    tag_row: bool = true,
 
     pub fn deinit(self: OutlineStyle, alloc: std.mem.Allocator) void {
         alloc.free(self.marker_collapsed);
@@ -515,6 +521,7 @@ pub const Outline = struct {
         _ = ctx;
         const bg: ?Color = if (self.style.alt_row_bg) |c| (if (v.row % 2 == 1) c else null) else null;
         const fg = if (v.node.runs.len > 0) v.node.runs[0].fg else default_style.fg;
+        const row_id = if (self.style.tag_row) v.node.metadata_id else null;
 
         var col = self.col;
         const row_end = self.col + self.width;
@@ -525,7 +532,7 @@ pub const Outline = struct {
         const indent = @as(usize, v.node.depth) * self.style.indent;
         var i: usize = 0;
         while (i < indent and col < row_end) : (i += 1) {
-            setCellText(layer, row, col, " ", fg, bg, v.node.metadata_id, .{});
+            setCellText(layer, row, col, " ", fg, bg, row_id, .{});
             col += 1;
         }
 
@@ -533,17 +540,17 @@ pub const Outline = struct {
             const glyph = if (v.node.collapsed) self.style.marker_collapsed else self.style.marker_expanded;
             const mfg = self.style.marker_fg orelse fg;
             if (col < row_end) {
-                setCellText(layer, row, col, glyph, mfg, bg, v.node.metadata_id, .{});
+                setCellText(layer, row, col, glyph, mfg, bg, row_id, .{});
                 col += 1;
             }
             if (col < row_end) {
-                setCellText(layer, row, col, " ", mfg, bg, v.node.metadata_id, .{});
+                setCellText(layer, row, col, " ", mfg, bg, row_id, .{});
                 col += 1;
             }
         } else {
             var m: usize = 0;
             while (m < outline_marker_cols and col < row_end) : (m += 1) {
-                setCellText(layer, row, col, " ", fg, bg, v.node.metadata_id, .{});
+                setCellText(layer, row, col, " ", fg, bg, row_id, .{});
                 col += 1;
             }
         }
@@ -559,9 +566,9 @@ pub const Outline = struct {
             }
         }
 
-        col = writeRunSequence(layer, row, col, row_end, v.node.runs, bg, v.node.metadata_id);
+        col = writeRunSequence(layer, row, col, row_end, v.node.runs, bg, row_id);
         while (col < row_end) : (col += 1) {
-            setCellText(layer, row, col, " ", fg, bg, v.node.metadata_id, .{});
+            setCellText(layer, row, col, " ", fg, bg, row_id, .{});
         }
     }
 };
@@ -573,7 +580,7 @@ pub const Outline = struct {
 /// shows through a striped row. A run's `metadata_id` falls back to the
 /// node's, so a whole row resolves to one span unless a run says otherwise.
 ///
-/// Truncation is by **display cells** (`codepointWidth`), and a wide
+/// Truncation is by **display cells** (`stringWidth`), and a wide
 /// glyph that won't fit the tail stops the run rather than half-drawing.
 /// Long rows are cut, never wrapped: a grep hit's row stands for one
 /// source line, and a minified 2000-column line wrapping to 30 rows would
@@ -599,17 +606,18 @@ fn writeRunSequence(
             else => row_bg,
         } else row_bg;
         const id = run.metadata_id orelse metadata_id;
-        const view = std.unicode.Utf8View.init(run.text) catch continue;
-        var it = view.iterator();
-        while (it.nextCodepointSlice()) |cp_bytes| {
+        if (!std.unicode.utf8ValidateSlice(run.text)) continue;
+        var i: usize = 0;
+        while (i < run.text.len) {
+            const ch = run.text[i..core.clusterEnd(run.text, i)];
+            i += ch.len;
             if (c >= limit) break;
-            const w = codepointWidth(std.unicode.utf8Decode(cp_bytes) catch 0xFFFD);
-            if (w == 2) {
+            if (stringWidth(ch) == 2) {
                 if (c + 1 >= limit) break;
-                setCellWide(layer, row, c, cp_bytes, run.fg, run_bg, id, .{});
+                setCellWide(layer, row, c, ch, run.fg, run_bg, id, .{});
                 c += 2;
             } else {
-                setCellText(layer, row, c, cp_bytes, run.fg, run_bg, id, .{});
+                setCellText(layer, row, c, ch, run.fg, run_bg, id, .{});
                 c += 1;
             }
         }

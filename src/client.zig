@@ -1665,6 +1665,8 @@ pub const Client = struct {
         marker_expanded: ?[]const u8 = null,
         marker_fg: ?core.Color = null,
         alt_row_bg: ?core.Color = null,
+        /// See `core.OutlineStyle.tag_row`.
+        tag_row: bool = true,
     };
 
     /// `create_outline(layer?, row?, col?, width?, style?)`. `row`/`col`

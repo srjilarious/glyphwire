@@ -491,20 +491,20 @@ pub fn drawPreedit(self: *Renderer, eng: *Engine, root: *const glyphwire.Layer, 
     var cursor_col: ?usize = null;
     var col = cell.col;
     var byte: usize = 0;
-    var it = (std.unicode.Utf8View.initUnchecked(text)).iterator();
-    while (it.nextCodepointSlice()) |cp_bytes| {
+    while (byte < text.len) {
+        const cluster = text[byte..glyphwire.clusterEnd(text, byte)];
         if (cursor_byte) |cb| {
             if (cursor_col == null and byte >= cb) cursor_col = col;
         }
-        const cp = std.unicode.utf8Decode(cp_bytes) catch continue;
-        const w: usize = @max(1, glyphwire.codepointWidth(cp));
+        const w = glyphwire.stringWidth(cluster);
         if (col + w > root.width) break;
-        _ = eng.renderer.drawStringColored(cp_bytes, .{
+        var buf: [32]u8 = undefined;
+        _ = eng.renderer.drawStringColored(glyphwire.composeCluster(cluster, &buf), .{
             .x = origin_x + @as(i32, @intCast(col)) * geometry.cell_w,
             .y = y0,
         }, preedit_fg);
         col += w;
-        byte += cp_bytes.len;
+        byte += cluster.len;
     }
     // Cursor at the very end of the composition: the loop never saw a
     // codepoint at or past it, so it lands on the column after the last.
@@ -764,12 +764,15 @@ pub fn syncDividerCells(self: *Renderer, glyphs: *const dividers.Glyphs) void {
 pub fn drawCellText(eng: *Engine, text: []const u8, col: usize, row: usize, max_cols: usize, color: host_eng.Color) usize {
     const y = @as(i32, @intCast(row)) * geometry.cell_h;
     var used: usize = 0;
-    var it = (std.unicode.Utf8View.init(text) catch return 0).iterator();
-    while (it.nextCodepointSlice()) |cp_bytes| {
-        const cp = std.unicode.utf8Decode(cp_bytes) catch continue;
-        const w: usize = @max(1, glyphwire.codepointWidth(cp));
+    if (!std.unicode.utf8ValidateSlice(text)) return 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const cluster = text[i..glyphwire.clusterEnd(text, i)];
+        i += cluster.len;
+        const w = glyphwire.stringWidth(cluster);
         if (used + w > max_cols) break;
-        _ = eng.renderer.drawStringColored(cp_bytes, .{
+        var buf: [32]u8 = undefined;
+        _ = eng.renderer.drawStringColored(glyphwire.composeCluster(cluster, &buf), .{
             .x = geometry.content_pad_px + @as(i32, @intCast(col + used)) * geometry.cell_w,
             .y = y,
         }, color);

@@ -1735,7 +1735,17 @@ pub const Renderer = struct {
         }
     }
 
-    /// Emits `text`'s glyph quads starting at cell top-left `(px, py)`,
+    /// `g` as it is drawn: composed (`glyphwire.composeCluster`) when a
+    /// font has that glyph, else its codepoints laid over each other.
+    fn drawnForm(atlas: *host_eng.renderer.FontAtlas, g: []const u8, buf: *[32]u8) []const u8 {
+        const composed = glyphwire.composeCluster(g, buf);
+        if (composed.ptr == g.ptr) return g;
+        const len = std.unicode.utf8ByteSequenceLength(composed[0]) catch return g;
+        const cp = std.unicode.utf8Decode(composed[0..len]) catch return g;
+        return if (atlas.hasGlyph(cp)) composed else g;
+    }
+
+    /// Emits a cell's glyph quads starting at cell top-left `(px, py)`,
     /// mirroring `host_eng.renderer.TextRenderer.drawStringColored`:
     /// baseline at `py + atlas.ascent`, each glyph placed by its bearing
     /// and advanced by its `advance`, UVs straight from `atlas`. Always
@@ -1743,7 +1753,9 @@ pub const Renderer = struct {
     /// cell draws from a bigger dedicated atlas (`atlasForScale`) rather
     /// than stretching this one's glyphs, so there is no separate scale
     /// factor here. See `TextScale`'s doc comment.
-    fn emitGlyphs(batch: *GlyphBatch, atlas: *host_eng.renderer.FontAtlas, text: []const u8, px: i32, py: i32, color: host_eng.Color) void {
+    fn emitGlyphs(batch: *GlyphBatch, atlas: *host_eng.renderer.FontAtlas, grapheme: []const u8, px: i32, py: i32, color: host_eng.Color) void {
+        var buf: [32]u8 = undefined;
+        const text = drawnForm(atlas, grapheme, &buf);
         const pos_y = py + atlas.ascent;
         var curr_x = px;
         var it = (std.unicode.Utf8View.initUnchecked(text)).iterator();
@@ -1781,7 +1793,8 @@ pub const Renderer = struct {
         if (colorGlyphFor(atlas, g)) |cp| {
             if (atlas.color.?.getChar(cp) != null) return;
         }
-        atlas.loadBlocksForText(g);
+        var buf: [32]u8 = undefined;
+        atlas.loadBlocksForText(drawnForm(atlas, g, &buf));
     }
 
     /// Uploads what phase 1 packed into `atlas` and its colour companion.
@@ -1823,7 +1836,10 @@ pub const Renderer = struct {
         const batch = self.texBatchFor(&lb.emoji, @intFromEnum(scale), &color.texture) orelse return true;
 
         const factor = textScaleFactor(scale);
-        const cols: f32 = @floatFromInt(std.math.clamp(glyphwire.stringWidth(g), 1, 2));
+        // A narrow symbol with a variation selector (`⚠️`) gets two cells
+        // too: most programs leave it that room.
+        const joined = g.len > (std.unicode.utf8ByteSequenceLength(g[0]) catch g.len);
+        const cols: f32 = if (joined or glyphwire.stringWidth(g) >= 2) 2 else 1;
         const box_w = cols * @as(f32, @floatFromInt(geometry.cell_w)) * factor;
         const box_h = @as(f32, @floatFromInt(geometry.cell_h)) * factor;
         const w: f32 = @floatFromInt(cd.size.x);

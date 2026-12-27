@@ -3,12 +3,13 @@
 
 //! How many terminal cells a codepoint or a string takes: the East Asian
 //! Width table behind every column glyphwire computes (`codepointWidth`,
-//! `stringWidth`), and the zero-width set a pty stream joins onto the
-//! character before it (`isZeroWidth`). Pure tables and lookups;
+//! `stringWidth`), and the zero-width set that joins the character before
+//! it instead of taking a cell (`isZeroWidth`). Pure tables and lookups;
 //! re-exported from `core`, so callers keep spelling them
 //! `core.codepointWidth` / `glyphwire.stringWidth`.
 
 const std = @import("std");
+const unicode_compose = @import("unicode_compose.zig");
 
 
 /// East Asian Width "Wide" (W) and "Fullwidth" (F) codepoint ranges,
@@ -63,11 +64,18 @@ const wide_ranges = [_][2]u21{
 };
 
 /// Display width, in terminal cells, of a single codepoint: 2 for East
-/// Asian Wide/Fullwidth, 1 otherwise. Not grapheme-aware -- a cluster's
-/// width is taken from its base codepoint (combining marks and ZWJ emoji
-/// sequences wait on real UAX #29 segmentation). Control
-/// bytes never reach here; `writeText` strips them first.
+/// Asian Wide/Fullwidth, 0 for what joins the character before it
+/// (combining marks, ZWJ, variation selectors), 1 otherwise. Not real
+/// UAX #29 segmentation: a ZWJ emoji sequence is as wide as its emoji
+/// added up. Control bytes never reach here; `writeText` strips them
+/// first.
+///
+/// The invisible format controls (`isFormatControl`) are 1, unlike in
+/// `isZeroWidth`: in a file name or in source, a hidden bidi override or
+/// zero-width space should show that it is there.
 pub fn codepointWidth(cp: u21) u2 {
+    if (cp < 0x300) return 1; // nothing below is wide or a mark
+    if (isZeroWidth(cp) and !isFormatControl(cp)) return 0;
     var lo: usize = 0;
     var hi: usize = wide_ranges.len;
     while (lo < hi) {
@@ -461,10 +469,19 @@ const zero_width_ranges = [_][2]u21{
     .{ 0xE0100, 0xE01EF },
 };
 
+/// Zero-width spaces, bidi controls and the byte order mark: zero-width
+/// but not part of the character before them. ZWNJ and ZWJ (U+200C,
+/// U+200D) are not in here, since they are.
+fn isFormatControl(cp: u21) bool {
+    return switch (cp) {
+        0x200B, 0x200E...0x206F, 0xFEFF => true,
+        else => false,
+    };
+}
+
 /// Whether `cp` takes no cell of its own on a pty stream -- see
-/// `zero_width_ranges` and `Layer.attachZeroWidth`. Separate from
-/// `codepointWidth`, which never answers 0: native clients lay out with
-/// it, and changing its contract would move every column they compute.
+/// `zero_width_ranges` and `Layer.attachZeroWidth`. That is wcwidth's
+/// answer; `codepointWidth` gives a few of these a cell.
 pub fn isZeroWidth(cp: u21) bool {
     var lo: usize = 0;
     var hi: usize = zero_width_ranges.len;
@@ -492,4 +509,53 @@ pub fn stringWidth(text: []const u8) usize {
         w += codepointWidth(std.unicode.utf8Decode(s) catch 0xFFFD);
     }
     return w;
+}
+
+/// Where the character at `start` ends: past its codepoint and every
+/// zero-width one joined to it (`シ` + U+3099 is one character). What one
+/// cell, or one wide pair, holds. A malformed byte is one character.
+/// `text[start]` must exist.
+pub fn clusterEnd(text: []const u8, start: usize) usize {
+    const len = std.unicode.utf8ByteSequenceLength(text[start]) catch return start + 1;
+    var i = @min(start + len, text.len);
+    while (i < text.len and joinsPrevious(text[i..])) {
+        i += std.unicode.utf8ByteSequenceLength(text[i]) catch unreachable;
+    }
+    return i;
+}
+
+/// Whether `text` starts with a codepoint that joins the character
+/// before it.
+pub fn joinsPrevious(text: []const u8) bool {
+    if (text.len == 0 or text[0] < 0x80) return false;
+    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return false;
+    if (len > text.len) return false;
+    return codepointWidth(std.unicode.utf8Decode(text[0..len]) catch return false) == 0;
+}
+
+/// `cluster` with its marks composed into its character where Unicode has
+/// one codepoint for them (`unicode_compose`), written into `buf`; marks
+/// with none are kept. `cluster` itself when there is nothing to compose
+/// or `buf` is too small. Must be valid UTF-8.
+pub fn composeCluster(cluster: []const u8, buf: []u8) []const u8 {
+    var it = (std.unicode.Utf8View.initUnchecked(cluster)).iterator();
+    var base = it.nextCodepoint() orelse return cluster;
+    if (it.i == cluster.len) return cluster;
+    var len: usize = std.unicode.utf8Encode(base, buf) catch return cluster;
+    var base_len = len;
+    while (it.nextCodepoint()) |cp| {
+        // Only onto the character itself: a mark after one that didn't
+        // compose keeps its place.
+        const joined = if (len == base_len) unicode_compose.compose(base, cp) else null;
+        const add = std.unicode.utf8CodepointSequenceLength(joined orelse cp) catch return cluster;
+        const at = if (joined != null) 0 else len;
+        if (at + add > buf.len) return cluster;
+        _ = std.unicode.utf8Encode(joined orelse cp, buf[at..]) catch return cluster;
+        len = at + add;
+        if (joined) |c| {
+            base = c;
+            base_len = len;
+        }
+    }
+    return buf[0..len];
 }

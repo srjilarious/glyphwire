@@ -459,3 +459,10 @@ pub fn offsetAtColLandsOnBoundariesOnlyTest(_: std.Io, _: std.mem.Allocator) !vo
     try testz.expectEqual(lineedit.offsetAtCol(text, 0, 3), @as(usize, 4));
     try testz.expectEqual(lineedit.offsetAtCol(text, 0, 99), @as(usize, 5));
 }
+
+pub fn lineeditStepsOverCombiningMarksTest(_: std.Io, _: std.mem.Allocator) !void {
+    const s = "a\u{30B7}\u{3099}b";
+    try testz.expectEqual(lineedit.nextBoundary(s, 1), @as(usize, 7));
+    try testz.expectEqual(lineedit.prevBoundary(s, 7), @as(usize, 1));
+    try testz.expectEqual(lineedit.cellWidth(s), @as(usize, 4));
+}

@@ -12,10 +12,9 @@
 //! Two conventions worth stating up front:
 //!
 //!  - **Codepoints, not bytes.** `h`/`l` and the up/down column snap step
-//!    whole UTF-8 codepoints, so a cursor never lands mid-sequence.
-//!    Grapheme clusters (a base plus combining marks) and East Asian
-//!    display width are still one step each; both belong with the
-//!    renderer, which is where glyphwire's `stringWidth` already lives.
+//!    whole UTF-8 codepoints, so a cursor never lands mid-sequence, and
+//!    take the combining marks after one with it: they share its cell,
+//!    so a cursor between the two would have nowhere to show.
 //!  - **`allow_eol`.** Normal mode puts the cursor *on* a character, so
 //!    the rightmost legal offset is the line's last codepoint. Insert
 //!    mode and operator-pending `$` go one further, to the newline
@@ -23,6 +22,7 @@
 //!    copies of each motion.
 
 const std = @import("std");
+const glyphwire = @import("glyphwire");
 const Buffer = @import("buffer.zig").Buffer;
 
 /// vim's three character classes. Bytes >= 0x80 are all `word`, so a run
@@ -58,15 +58,28 @@ pub fn lineLimit(buf: *const Buffer, line: usize, allow_eol: bool) usize {
 pub fn prevCodepoint(buf: *const Buffer, off: usize) usize {
     if (off == 0) return 0;
     var i = @min(off, buf.len()) - 1;
-    while (i > 0 and isContinuation(buf.byteAt(i))) i -= 1;
+    while (i > 0 and (isContinuation(buf.byteAt(i)) or joinsPrevious(buf, i))) i -= 1;
     return i;
+}
+
+/// Whether the codepoint at `off` is drawn in the cell of the one before
+/// it: a combining mark, with something on its line to combine with.
+fn joinsPrevious(buf: *const Buffer, off: usize) bool {
+    if (off == 0 or off >= buf.len() or buf.byteAt(off) < 0x80) return false;
+    if (buf.byteAt(off - 1) == '\n') return false;
+    var bytes: [4]u8 = undefined;
+    const n = @min(bytes.len, buf.len() - off);
+    for (bytes[0..n], 0..) |*b, k| b.* = buf.byteAt(off + k);
+    return glyphwire.joinsPrevious(bytes[0..n]);
 }
 
 pub fn nextCodepoint(buf: *const Buffer, off: usize) usize {
     const n = buf.len();
     if (off >= n) return n;
     const seq = std.unicode.utf8ByteSequenceLength(buf.byteAt(off)) catch 1;
-    return @min(off + seq, n);
+    var i = @min(off + seq, n);
+    while (joinsPrevious(buf, i)) i += std.unicode.utf8ByteSequenceLength(buf.byteAt(i)) catch 1;
+    return i;
 }
 
 /// Snaps `off` back to the nearest codepoint boundary at or before it,
@@ -77,7 +90,7 @@ fn snapInLine(buf: *const Buffer, line: usize, off: usize) usize {
     if (off >= buf.len()) return buf.len();
     const start = buf.lineStart(line);
     var i = off;
-    while (i > start and isContinuation(buf.byteAt(i))) i -= 1;
+    while (i > start and (isContinuation(buf.byteAt(i)) or joinsPrevious(buf, i))) i -= 1;
     return i;
 }
 

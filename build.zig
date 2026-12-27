@@ -62,7 +62,7 @@ const App = struct {
 const apps = [_]App{
     .{
         .name = "glyphwire",
-        .version = "0.41.0",
+        .version = "0.41.1",
         .root = "host/main.zig",
         // `theme.lua` (themeconf) is the window's theme; `applib` is the
         // command palette's model and line editor.
@@ -77,7 +77,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-server",
-        .version = "0.28.0",
+        .version = "0.28.1",
         .root = "server/main.zig",
         .imports = &.{"glyphwire"},
         .step = "server",
@@ -85,7 +85,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-shell",
-        .version = "0.25.0",
+        .version = "0.25.1",
         .root = "shell/main.zig",
         .imports = &.{ "glyphwire", "shell_support", "applib", "ziglua", "themeconf" },
         .lua = true,
@@ -109,7 +109,7 @@ const apps = [_]App{
     },
     .{
         .name = "gw-ls",
-        .version = "0.13.0",
+        .version = "0.13.1",
         .root = "ls/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "ls_support", "applib" },
         .lua = true,
@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.39.0",
+        .version = "0.39.1",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,

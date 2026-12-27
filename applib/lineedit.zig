@@ -404,23 +404,23 @@ fn isNewline(b: u8) bool {
     return b == '\n' or b == '\r';
 }
 
-/// Byte offset of the start of the codepoint that ends at `offset` --
+/// Byte offset of the start of the character that ends at `offset`, its
+/// combining marks included (`glyphwire.clusterEnd`) --
 /// where a Left arrow or Backspace should move to. Walks back over
 /// continuation bytes. Returns 0 when already at the start.
 pub fn prevBoundary(buf: []const u8, offset: usize) usize {
     if (offset == 0) return 0;
     var i = @min(offset, buf.len) - 1;
-    while (i > 0 and isContinuation(buf[i])) : (i -= 1) {}
+    while (i > 0 and (isContinuation(buf[i]) or glyphwire.joinsPrevious(buf[i..]))) : (i -= 1) {}
     return i;
 }
 
-/// Byte offset just past the codepoint that starts at `offset` -- where a
+/// Byte offset just past the character that starts at `offset` -- where a
 /// Right arrow or forward-Delete boundary sits. Clamps to `buf.len`; a
 /// malformed lead byte advances by one so a corrupt buffer can't wedge.
 pub fn nextBoundary(buf: []const u8, offset: usize) usize {
     if (offset >= buf.len) return buf.len;
-    const len = std.unicode.utf8ByteSequenceLength(buf[offset]) catch 1;
-    return @min(offset + len, buf.len);
+    return glyphwire.clusterEnd(buf, offset);
 }
 
 /// Display width, in grid columns, of `buf[0..offset]` -- the caret's

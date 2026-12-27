@@ -1421,16 +1421,19 @@ pub const Layer = struct {
                 }
                 const cp = std.unicode.utf8Decode(cp_bytes) catch 0xFFFD;
                 if (cp_bytes.len > 1 and vt.consumeInSequence(self, cp)) continue;
-                // A program's own column math (wcwidth) gives combining
-                // marks, ZWJ and variation selectors no width, so on a
-                // pty stream they join the character before them rather
-                // than taking a cell. Only there: a native client lays
-                // out with `codepointWidth`, which still counts them as 1.
-                if (self.pty_mode and isZeroWidth(cp)) {
-                    vt.attachZeroWidth(self, cp_bytes);
+                // Combining marks, ZWJ and variation selectors join the
+                // character before them rather than taking a cell. On a
+                // pty stream so does everything else the program's own
+                // column math (wcwidth) gives no width; a native client
+                // lays out with `codepointWidth`, which shows those.
+                const w = codepointWidth(cp);
+                if (w == 0 or (self.pty_mode and isZeroWidth(cp))) {
+                    // The cells left of the cursor are the blank part of
+                    // a scaled glyph's block, not the glyph.
+                    const scaled_col: ?usize = if (r.scale == .x1) null else if (last_glyph) |g| g.col else null;
+                    vt.attachZeroWidth(self, cp_bytes, scaled_col);
                     continue;
                 }
-                const w = codepointWidth(cp);
                 if (self.vt.insert_mode) self.insertCellsFill(w, .{});
                 last_glyph = self.putRunGlyph(cp_bytes, w, eff.fg, eff.bg, r.metadata_id, r.scale, eff.deco, clip_end) orelse break :runs;
                 vt.noteLastGlyph(self, cp_bytes, w, eff.fg, eff.bg, eff.deco);
