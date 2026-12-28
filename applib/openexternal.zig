@@ -22,10 +22,26 @@
 //!    following someone else's link needs to put: a `.desktop` file or an
 //!    executable is a program the opener may start.
 //!
+//! In a remote session (`remoteSession`) nothing is opened at all:
+//! `xdg-open` would run on the far machine, whose desktop, if it has one,
+//! isn't the one the user is sitting at. `spawn` refuses, so no caller can
+//! forget to, and they all say so with `remote_refusal`.
+//!
 //! The spawn is detached (`setsid -f`): some `xdg-open` backends block
 //! until the browser exits, and no caller wants to wait on that.
 
 const std = @import("std");
+
+/// What a caller tells the user on `error.RemoteSession`.
+pub const remote_refusal = "xdg-open doesn't work in a remote session";
+
+/// Whether this program runs on another machine than the window it draws
+/// in: `gw-agent` sets `$GLYPHWIRE_REMOTE` for the remote shell, and
+/// everything started from it inherits it.
+pub fn remoteSession(environ: *const std.process.Environ.Map) bool {
+    const remote = environ.get("GLYPHWIRE_REMOTE") orelse return false;
+    return remote.len > 0;
+}
 
 pub const Verdict = enum {
     /// Open it.
@@ -74,7 +90,10 @@ pub fn localNeedsAsk(io: std.Io, path: []const u8) bool {
 /// Starts the opener on `target`, detached, and reaps the `setsid` that
 /// forked it. `target` must have passed `classify` (and been asked about
 /// on `.ask`); this refuses a leading `-` again rather than trust that.
-pub fn spawn(io: std.Io, target: []const u8) !void {
+/// `environ` is the program's own; `error.RemoteSession` if it says this
+/// is a remote session.
+pub fn spawn(io: std.Io, environ: *const std.process.Environ.Map, target: []const u8) !void {
+    if (remoteSession(environ)) return error.RemoteSession;
     if (classify(target) == .refuse) return error.RefusedTarget;
     var child = try std.process.spawn(io, .{
         .argv = &.{ "setsid", "-f", "xdg-open", target },

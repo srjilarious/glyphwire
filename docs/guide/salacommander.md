@@ -8,7 +8,7 @@ other one. On glyphwire it also has file-type icons, tabs, real
 scrollbars, drag and drop (including out of the window into other
 programs), and root operations behind a password dialog.
 
-This page covers `salacommander` 0.23.0.
+This page covers `salacommander` 0.24.0.
 
 ![salacommander with the repository on the left and docs/ on the right](../images/salacommander.png)
 
@@ -177,7 +177,8 @@ pane to move them, Ctrl+drag to copy, and on Wayland Alt+drag carries a
 file (or the marked set) out into another program. Alt+double-click opens
 an entry with the desktop's own application (`xdg-open`), whatever
 `open_actions` says; `alt_double_click` in the config picks another action
-for it.
+for it. In a remote session nothing goes to `xdg-open`, which would run on
+the far machine; the bar says so instead.
 
 Launches never block the file manager: a file opened in zoe or gwmd
 comes up over it, and salacommander comes back (and rereads both panes)

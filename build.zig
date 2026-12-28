@@ -166,7 +166,7 @@ const apps = [_]App{
     },
     .{
         .name = "gwmd",
-        .version = "0.17.0",
+        .version = "0.18.0",
         .root = "md/main.zig",
         .imports = &.{ "glyphwire", "zargunaught", "md_support", "applib" },
         // md.conf.lua.
@@ -188,7 +188,7 @@ const apps = [_]App{
     // vendored libtree-sitter C runtime; libc comes with `lua`.
     .{
         .name = "zoe",
-        .version = "0.39.1",
+        .version = "0.40.0",
         .root = "zoe/main.zig",
         .imports = &.{ "glyphwire", "applib", "zoe_support", "zargunaught" },
         .lua = true,
@@ -211,7 +211,7 @@ const apps = [_]App{
     // with `lua` (salacommander.conf.lua).
     .{
         .name = "salacommander",
-        .version = "0.23.0",
+        .version = "0.24.0",
         .root = "salacommander/main.zig",
         .imports = &.{ "glyphwire", "themeconf", "dividerconf", "applib", "zargunaught", "salacommander_support" },
         .lua = true,

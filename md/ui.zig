@@ -190,9 +190,9 @@ pub const Ui = struct {
     win: struct { cols: usize, rows: usize },
     cell: struct { w: u32, h: u32 },
     max_width: usize,
-    /// `$HOME`, borrowed from the environment, for spelling the title's
-    /// path with `~`.
-    home: ?[]const u8,
+    /// The process environment, borrowed: `$HOME` for spelling the title's
+    /// path with `~`, and whether this is a remote session (`openLink`).
+    environ: *const std.process.Environ.Map,
 
     page: ?Page = null,
     lay: ?Layout = null,
@@ -289,7 +289,7 @@ pub const Ui = struct {
         cfg: *config_mod.Config,
         start_theme: theming.Choice,
         max_width: usize,
-        home: ?[]const u8,
+        environ: *const std.process.Environ.Map,
     ) !*Ui {
         const self = try alloc.create(Ui);
         errdefer alloc.destroy(self);
@@ -355,7 +355,7 @@ pub const Ui = struct {
             .win = .{ .cols = size.cols, .rows = size.rows },
             .cell = .{ .w = metrics.w, .h = metrics.h },
             .max_width = max_width,
-            .home = home,
+            .environ = environ,
             // Without it the page still follows the file, a second late.
             .watch_mode = cfg.file_watch,
             .watcher = if (inotify.wantsWatcher(cfg.file_watch)) inotify.Watcher.start(alloc, listener) catch null else null,
@@ -485,7 +485,7 @@ pub const Ui = struct {
     fn syncTitle(self: *Ui) void {
         const p = &(self.page orelse return);
         var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const shown = homepath.collapseHome(p.path, self.home, &home_buf);
+        const shown = homepath.collapseHome(p.path, self.environ.get("HOME"), &home_buf);
         var buf: [glyphwire.Context.max_title_len]u8 = undefined;
         const title = std.fmt.bufPrint(&buf, "gwmd {s}", .{shown}) catch "gwmd";
         self.client.setContextTitle(title) catch {};
@@ -1192,7 +1192,15 @@ pub const Ui = struct {
     /// an executable -- asks first, waiting in `pending_open`. The page
     /// is someone else's writing; following it shouldn't start a program
     /// the reader didn't see coming.
+    ///
+    /// In a remote session none of it opens; said before the question
+    /// rather than after a yes, and with the target, so a web address can
+    /// still be read off the bar.
     fn openLink(self: *Ui, target: []const u8, local: bool) !void {
+        if (openexternal.remoteSession(self.environ)) {
+            self.setMessage("{s}: {s}", .{ openexternal.remote_refusal, target });
+            return;
+        }
         var verdict = openexternal.classify(target);
         if (verdict == .open and local and openexternal.localNeedsAsk(self.io, target)) verdict = .ask;
         switch (verdict) {
@@ -1220,7 +1228,7 @@ pub const Ui = struct {
     }
 
     fn spawnOpener(self: *Ui, target: []const u8) void {
-        openexternal.spawn(self.io, target) catch |err| {
+        openexternal.spawn(self.io, self.environ, target) catch |err| {
             self.setMessage("couldn't run xdg-open ({t})", .{err});
             return;
         };

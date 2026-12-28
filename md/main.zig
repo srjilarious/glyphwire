@@ -118,7 +118,7 @@ pub fn main(init: std.process.Init) !void {
     defer conn.deinit();
 
     names.load(&conn.client, cfg.name_ellipsis);
-    const ui = try md.Ui.init(alloc, io, &conn.client, conn.listener, &cfg, start_theme, max_width, init.environ_map.get("HOME"));
+    const ui = try md.Ui.init(alloc, io, &conn.client, conn.listener, &cfg, start_theme, max_width, init.environ_map);
     defer ui.deinit();
 
     try ui.open(path, fragment);

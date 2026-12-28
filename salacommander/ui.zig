@@ -1408,10 +1408,16 @@ pub const Ui = struct {
 
     /// Hands a file to the desktop's opener (`applib/openexternal.zig`).
     /// Not asked about even when it's a `.desktop` file or executable:
-    /// the user picked this entry, it isn't a link someone else wrote.
+    /// the user picked this entry, it isn't a link someone else wrote. In
+    /// a remote session the bar says it can't be done.
     fn openExternal(self: *Ui, path: []const u8) !void {
-        openexternal.spawn(self.io, path) catch |err| {
-            self.setMessage("couldn't run xdg-open ({t})", .{err});
+        // No environment to read is no remote session: `gw-agent` passes one.
+        const no_env: std.process.Environ.Map = .init(self.alloc);
+        openexternal.spawn(self.io, self.environ orelse &no_env, path) catch |err| {
+            switch (err) {
+                error.RemoteSession => self.setMessage("{s}", .{openexternal.remote_refusal}),
+                else => self.setMessage("couldn't run xdg-open ({t})", .{err}),
+            }
             return;
         };
         self.setMessage("opening {s}", .{std.fs.path.basename(path)});
@@ -2405,9 +2411,7 @@ pub const Ui = struct {
     /// desktop's: a path put there would name a local file, and a cut
     /// pasted in Dolphin would move it.
     fn remoteSession(self: *const Ui) bool {
-        const env = self.environ orelse return false;
-        const remote = env.get("GLYPHWIRE_REMOTE") orelse return false;
-        return remote.len > 0;
+        return openexternal.remoteSession(self.environ orelse return false);
     }
 
     fn refuseRemoteClipboard(self: *Ui) !void {

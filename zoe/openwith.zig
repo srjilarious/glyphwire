@@ -5,7 +5,7 @@
 //! (Ctrl+click, Alt+click, Alt+Enter) runs what its extension maps to in
 //! `open_actions` over the built-in table (`applib/openaction.zig`), and
 //! `openSystem` (Ctrl+Alt+click, Super+click, Super+Enter) hands it to
-//! `xdg-open`.
+//! `xdg-open`, except in a remote session, where it only says it can't.
 //!
 //! An associated program is a glyphwire client, or a terminal program
 //! behind `gw-shell --run`. Either way it opens a context of its own,
@@ -74,8 +74,11 @@ pub fn openAssociated(self: *Ui) !void {
 pub fn openSystem(self: *Ui) !void {
     const entry = self.tree.at(self.tree.cursor) orelse return;
     self.status_dirty = true;
-    openexternal.spawn(self.io, entry.path) catch |err| {
-        self.buf.ed.setStatus("E: couldn't run xdg-open ({t})", .{err});
+    openexternal.spawn(self.io, self.environ, entry.path) catch |err| {
+        switch (err) {
+            error.RemoteSession => self.buf.ed.setStatus("E: {s}", .{openexternal.remote_refusal}),
+            else => self.buf.ed.setStatus("E: couldn't run xdg-open ({t})", .{err}),
+        }
         return;
     };
     self.buf.ed.setStatus(" Opening {s} with xdg-open", .{entry.name});

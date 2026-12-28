@@ -9,7 +9,7 @@ tabs, split editor groups, multi-folder workspaces, tree-sitter
 highlighting, language servers, a drop-down shell, and unsaved changes
 that survive quitting.
 
-This page covers `zoe` 0.39.1. Every key is in the
+This page covers `zoe` 0.40.0. Every key is in the
 [zoe key reference](../zoe-keys.md).
 
 ![zoe with the file tree and two editor groups side by side](../images/zoe-split.png)
@@ -123,7 +123,7 @@ and read the key off the right-hand column.
 | `j` / `k`, arrows, `g` / `G` | Move |
 | Enter, Space, `l` | Open the file or folder |
 | Alt+Enter, Ctrl+click, Alt+click | Open in the associated program: images in `gw-view`, Markdown in `gwmd` |
-| Super+Enter, Ctrl+Alt+click, Super+click | Open with the desktop's application (`xdg-open`) |
+| Super+Enter, Ctrl+Alt+click, Super+click | Open with the desktop's application (`xdg-open`); not in a remote session |
 | `a` (or Shift+F4) | New file; a name ending in `/` makes a folder, and `sub/new.zig` makes `sub` too |
 | F7 | New folder |
 | `r` (or F2) | Rename in place |

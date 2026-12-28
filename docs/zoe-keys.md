@@ -52,7 +52,7 @@ tree's keys, the key after Ctrl+W, and the completion popup's keys.
 | `toggleTree` | Ctrl+B, Ctrl+N | Show / hide the file tree. Ctrl+B is VS Code's chord; under gmux it is the prefix, so use Ctrl+N or gmux's Ctrl+B Ctrl+B |
 | `revealInTree` | Ctrl+Shift+E | Find the focused group's file in the tree: shows the tree if hidden, opens the folders down to it and puts the cursor on it. The keyboard stays where it was |
 | `openAssociated` | Alt+Enter, in the tree | The entry under the tree's cursor in the program its extension maps to: images in `gw-view`, `.md` in `gwmd`, `.cbz` / `.cbr` in `gw-read`, or whatever `open_actions` in `zoe.conf.lua` says. A file nothing claims goes to `xdg-open`; a folder opens or closes. Ctrl+click or Alt+click too |
-| `openSystem` | Super+Enter, in the tree | The entry to `xdg-open`: the desktop's application for a file, its file manager for a folder. Ctrl+Alt+click or Super+click too |
+| `openSystem` | Super+Enter, in the tree | The entry to `xdg-open`: the desktop's application for a file, its file manager for a folder. In a remote session it only says it can't. Ctrl+Alt+click or Super+click too |
 | `toggleHidden` | Alt+H | Dotfiles and `.gitignore`d paths in the tree; dotfiles only in the finder and `/` search. Was Ctrl+H, which is now replace |
 | `toggleShell` | Ctrl+\` | Shell panel (`gw-shell`) |
 | `nextTab` / `prevTab` | Ctrl+Tab / Ctrl+Shift+Tab | Walk the tab strip |

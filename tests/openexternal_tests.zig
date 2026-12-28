@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `applib/openexternal.zig`: which link and path targets go to
-//! `xdg-open` straight away, which are asked about, and which never go.
+//! `xdg-open` straight away, which are asked about, which never go,
+//! and that none do in a remote session.
 //! The spawn itself is left to running gwmd and salacommander.
 
 const std = @import("std");
@@ -25,11 +26,13 @@ pub fn otherSchemesAskTest(_: std.Io, _: std.mem.Allocator) !void {
     try testz.expectEqual(openexternal.classify("https+x://example.org"), .ask);
 }
 
-pub fn optionLikeTargetsAreRefusedTest(io: std.Io, _: std.mem.Allocator) !void {
+pub fn optionLikeTargetsAreRefusedTest(io: std.Io, alloc: std.mem.Allocator) !void {
     try testz.expectEqual(openexternal.classify("--help"), .refuse);
     try testz.expectEqual(openexternal.classify("-x"), .refuse);
     try testz.expectEqual(openexternal.classify(""), .refuse);
-    try testz.expectError(openexternal.spawn(io, "--version"), error.RefusedTarget);
+    var env: std.process.Environ.Map = .init(alloc);
+    defer env.deinit();
+    try testz.expectError(openexternal.spawn(io, &env, "--version"), error.RefusedTarget);
 }
 
 pub fn pathsOpenTest(_: std.Io, _: std.mem.Allocator) !void {
@@ -67,4 +70,17 @@ pub fn localLaunchersAndExecutablesAskTest(io: std.Io, alloc: std.mem.Allocator)
     try testz.expectFalse(openexternal.localNeedsAsk(io, folder));
     // By its name alone, whether or not it's there.
     try testz.expectTrue(openexternal.localNeedsAsk(io, launcher));
+}
+
+/// `$GLYPHWIRE_REMOTE` is what `gw-agent` sets; empty counts as unset.
+pub fn remoteSessionNeverOpensTest(io: std.Io, alloc: std.mem.Allocator) !void {
+    var env: std.process.Environ.Map = .init(alloc);
+    defer env.deinit();
+    try testz.expectFalse(openexternal.remoteSession(&env));
+    try env.put("GLYPHWIRE_REMOTE", "");
+    try testz.expectFalse(openexternal.remoteSession(&env));
+    try env.put("GLYPHWIRE_REMOTE", "me@box");
+    try testz.expectTrue(openexternal.remoteSession(&env));
+    // A target no opener could do anything with, should this ever spawn.
+    try testz.expectError(openexternal.spawn(io, &env, "/nonexistent/glyphwire-test"), error.RemoteSession);
 }
